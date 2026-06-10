@@ -1,7 +1,7 @@
 # ADR-0008: Design the minimal in-memory queue
 
 - Date: 2026-06-10
-- Status: Accepted, amended by [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) (ID generation, retry policy, worker polling)
+- Status: Accepted, amended by [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) (ID generation, retry policy, worker polling) and [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md) (PostgreSQL durable storage)
 
 ## Context
 
@@ -11,7 +11,7 @@ proves that shape with real enqueueing, validation, worker events, and tracing
 while keeping durable persistence decisions open.
 
 The first implementation must stay single-process and non-durable. It should
-still keep storage behind a port so SQLite, PostgreSQL, or other adapters can
+still keep storage behind a port so PostgreSQL or other adapters can
 replace the in-memory store without changing job definitions or worker code.
 
 ## Decision
@@ -85,10 +85,12 @@ agnostic.
 The in-memory adapter is useful for tests, examples, and local development, but
 it is not durable and cannot coordinate work across processes.
 
-The storage port gives future SQLite and PostgreSQL adapters a narrow
-replacement point. Those adapters should expose configured layers such as
-`QffectStorageSqlite.layer(config)` and `QffectStoragePostgres.layer(config)`
-without changing application job definitions or workers.
+The storage port gives future durable adapters a narrow replacement point.
+[ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md) makes
+PostgreSQL the first production target and explicitly defers SQLite. Durable
+adapters should expose configured layers such as
+`QffectStoragePostgres.layer(config)` without changing application job
+definitions or workers.
 
 The PDF integration test uses the live arXiv network by default. That makes the
 example realistic, but the test can fail when the network or arXiv is

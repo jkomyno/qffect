@@ -1,7 +1,7 @@
 # ADR-0007: Define the high-level Effect API
 
 - Date: 2026-06-10
-- Status: Accepted, amended by [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) (ID generation, retry policy, worker polling)
+- Status: Accepted, amended by [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) (ID generation, retry policy, worker polling) and [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md) (PostgreSQL durable storage)
 
 ## Context
 
@@ -48,7 +48,7 @@ const AppLayer = Layer.mergeAll(
     jobs: [SendEmail],
     queues: [EmailQueue],
   }),
-  QffectStorageDrizzle.layer({ db }),
+  QffectStoragePostgres.layer(config),
 )
 ```
 
@@ -253,8 +253,8 @@ Package entrypoints should keep the core API separate from concrete infrastructu
 
 ```ts
 import { Qffect, defineJob, defineQueue } from 'qffect'
-import { QffectStorageDrizzle } from 'qffect/drizzle'
 import { QffectStorageMemory } from 'qffect/memory'
+import { QffectStoragePostgres } from 'qffect/postgres'
 ```
 
 Adapters implement `qffect` ports and must not expose Drizzle row types, query builders, migration types, or other infrastructure details through domain modules.

@@ -25,3 +25,4 @@ Use sequential numbers. Keep each ADR focused on one durable decision.
 | [ADR-0007](./ADR-0007-define-high-level-effect-api.md)             | Accepted | Define the high-level Effect API                        |
 | [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)           | Accepted | Design the minimal in-memory queue                      |
 | [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) | Accepted | Configure the queue runtime through injectable services |
+| [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md)    | Accepted | Productionize storage with PostgreSQL                   |
