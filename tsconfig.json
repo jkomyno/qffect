@@ -3,10 +3,10 @@
   "files": [],
   "references": [
     {
-      "path": "packages/common-utils"
+      "path": "packages/qffect"
     },
     {
-      "path": "packages/example"
+      "path": "packages/examples"
     }
   ]
 }

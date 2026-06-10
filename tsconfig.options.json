@@ -4,7 +4,15 @@
     // Use custom import conditions to resolve paths to the source directory.
     // Useful to prevent "Go to definition" from navigating to the `build` folder of an imported package from this monorepo.
     // Reference: Chapter 5 of https://colinhacks.com/essays/live-types-typescript-monorepo
-    "customConditions": ["@jkomyno/source"],
+    "customConditions": ["qffect/source"],
+    // Map `src/...` import specifiers to each package's own `src/` directory, so tests
+    // avoid long relative imports. `${configDir}` resolves to the directory of the final
+    // extending tsconfig, i.e. the package root. Mirrored at runtime by the `srcAlias`
+    // helper in `vitest.config.base.ts`.
+    "paths": {
+      "src": ["${configDir}/src/index.ts"],
+      "src/*": ["${configDir}/src/*"]
+    },
     // Enable all strict type checking options.
     "strict": true,
     // Enables project references and informs the TypeScript program where to find referenced outputs.
@@ -20,12 +28,12 @@
     "skipLibCheck": true,
     // Allow 'import x from y' when a module doesn't have a default export.
     "allowSyntheticDefaultImports": true,
-    // Emit additional JavaScript to ease support for importing CommonJS modules.
+    // Keep default-import ergonomics for dependencies that expose compatible interop metadata.
     "esModuleInterop": true,
     // Ensure that each file can be safely transpiled without relying on other imports.
     "isolatedModules": true,
-    // Enable faster .d.ts generation with Oxc (requires explicit type annotations on exports).
-    "isolatedDeclarations": true,
+    // Keep declaration generation compatible with expression-based Effect Schema class helpers.
+    "isolatedDeclarations": false,
 
     "noUnusedLocals": false,
     "noUnusedParameters": false,

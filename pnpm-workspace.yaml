@@ -4,7 +4,22 @@ packages:
 catalog:
   '@arethetypeswrong/cli': ^0.18.2
   '@changesets/cli': ^2.27.10
+  '@effect/opentelemetry': 4.0.0-beta.78
+  '@effect/platform-node': 4.0.0-beta.78
+  '@effect/vitest': 4.0.0-beta.78
+  '@opentelemetry/api': 1.9.1
+  '@opentelemetry/api-logs': 0.218.0
+  '@opentelemetry/exporter-trace-otlp-http': 0.218.0
+  '@opentelemetry/resources': 2.7.1
+  '@opentelemetry/sdk-logs': 0.218.0
+  '@opentelemetry/sdk-metrics': 2.7.1
+  '@opentelemetry/sdk-trace-base': 2.7.1
+  '@opentelemetry/sdk-trace-node': 2.7.1
+  '@opentelemetry/sdk-trace-web': 2.7.1
+  '@opentelemetry/semantic-conventions': 1.41.1
   '@types/node': 25.1.0
+  drizzle-orm: 1.0.0-rc.3
+  effect: 4.0.0-beta.78
   husky: ^9.1.7
   is-ci: ^4.1.0
   lint-staged: ^16.2.7
@@ -13,9 +28,9 @@ catalog:
   publint: ^0.3.16
   rimraf: ^6.1.2
   tsdown: ^0.22.0
-  tsx: ^4.21.0
   turbo: ^2.9.14
   typescript: ^6.0.3
+  uniku: 0.0.12
   vite: ^7.3.2
   vitest: ^4.1.7
 
@@ -29,5 +44,7 @@ overrides:
   yaml: ^2.8.3
 
 allowBuilds:
+  '@parcel/watcher': true
   esbuild: true
+  msgpackr-extract: true
 enablePrePostScripts: true

@@ -1,9 +1,9 @@
 {
   "private": true,
   "type": "module",
-  "name": "@jkomyno/pnpm-monorepo-example",
-  "description": "Practical example of a `TypeScript` monorepo with `pnpm`, `turborepo`, and `vitest`",
-  "repository": "https://github.com/jkomyno/pnpm-monorepo-example.git",
+  "name": "qffect-workspace",
+  "description": "Effect-first durable queue utility for TypeScript",
+  "repository": "https://github.com/jkomyno/qffect.git",
   "author": {
     "name": "Alberto Schiabel",
     "email": "alberto.schiabel@gmail.com"
@@ -17,22 +17,28 @@
     "clean": "turbo run clean",
     "format:ci": "oxfmt . --check",
     "format": "oxfmt .",
-    "lint:ci": "pnpm format:ci && oxlint .",
-    "lint": "pnpm format && oxlint . --fix --fix-dangerously",
+    "lint:ci": "pnpm format:ci && oxlint . --disable-nested-config",
+    "lint": "pnpm format && oxlint . --disable-nested-config --fix --fix-dangerously",
     "lint:fix": "pnpm lint",
     "test": "pnpm -r --if-present test",
     "test:unit": "pnpm -r --if-present test:unit",
     "test:integration": "pnpm -r --if-present test:integration",
+    "demo:queue": "pnpm --filter @qffect/examples demo:queue",
     "bench": "turbo run bench",
     "bench:watch": "turbo run bench:watch",
     "changeset": "changeset",
     "version-packages": "changeset version && pnpm install",
-    "release": "pnpm build && pnpm -r --filter='!@jkomyno/example' exec -- npx npm@11 publish --no-git-checks --provenance",
+    "release": "pnpm build && pnpm -r --filter='!@qffect/examples' exec -- npx npm@11 publish --no-git-checks --provenance",
     "prepare": "is-ci || husky"
+  },
+  "dependencies": {
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "catalog:",
     "@changesets/cli": "catalog:",
+    "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "husky": "catalog:",
     "is-ci": "catalog:",
@@ -42,7 +48,6 @@
     "publint": "catalog:",
     "rimraf": "catalog:",
     "tsdown": "catalog:",
-    "tsx": "catalog:",
     "turbo": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
@@ -51,7 +56,7 @@
   "pre-commit": "lint-staged",
   "lint-staged": {
     "*.{js,jsx,ts,tsx,cjs,mjs,cts,mts,json,jsonc,md,yml,yaml}": "oxfmt --check --no-error-on-unmatched-pattern",
-    "*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}": "oxlint --no-error-on-unmatched-pattern"
+    "*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}": "oxlint . --disable-nested-config --no-error-on-unmatched-pattern"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
