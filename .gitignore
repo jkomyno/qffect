@@ -281,6 +281,7 @@ dist
 .turbo
 
 build/
+packages/examples/pdf/*.pdf
 
 # Build cache manifests
 *.tsbuildinfo

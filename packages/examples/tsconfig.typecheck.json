@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.src.json",
+  "include": ["src", "__tests__", "../qffect/src"],
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"]
+  }
+}

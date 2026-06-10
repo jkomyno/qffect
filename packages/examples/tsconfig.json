@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.src.json",
+  "include": ["src", "__tests__"],
+  "compilerOptions": {
+    // Disable emitting file from a compilation.
+    "noEmit": true,
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"]
+  },
+  "references": [
+    {
+      "path": "../qffect"
+    }
+  ]
+}

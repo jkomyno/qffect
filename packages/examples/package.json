@@ -1,0 +1,31 @@
+{
+  "private": true,
+  "type": "module",
+  "name": "@qffect/examples",
+  "version": "0.1.0",
+  "description": "Reusable qffect example job definitions and runnable demos",
+  "author": {
+    "name": "Alberto Schiabel",
+    "email": "alberto.schiabel@gmail.com"
+  },
+  "main": "./build/index.mjs",
+  "module": "./build/index.mjs",
+  "types": "./build/index.d.mts",
+  "scripts": {
+    "clean": "rimraf build .turbo",
+    "build": "tsdown",
+    "build:watch": "tsdown --watch",
+    "demo:queue": "pnpm --filter qffect build && pnpm --filter @qffect/examples build && node build/index.mjs",
+    "test": "vitest run",
+    "test:integration": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.typecheck.json"
+  },
+  "dependencies": {
+    "@effect/platform-node": "catalog:",
+    "effect": "catalog:",
+    "qffect": "workspace:*"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:"
+  }
+}
