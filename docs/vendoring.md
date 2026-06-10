@@ -6,10 +6,10 @@ Do not edit files under `vendor/**`, and do not import from those paths.
 
 ## Provenance
 
-| Path                 | Source                                            | Version                  | Commit                                     |
-| -------------------- | ------------------------------------------------- | ------------------------ | ------------------------------------------ |
-| `vendor/effect`      | `https://github.com/Effect-TS/effect-smol.git`    | `effect@4.0.0-beta.78`   | `a948948de01de4a625dc2962de18c6b11c2636ef` |
-| `vendor/drizzle-orm` | `https://github.com/drizzle-team/drizzle-orm.git` | `drizzle-orm@1.0.0-rc.3` | `771c61eb2317337b86827d8c2220b11731958268` |
+| Path                 | Source                                            | Version                          | Commit                                     |
+| -------------------- | ------------------------------------------------- | -------------------------------- | ------------------------------------------ |
+| `vendor/effect`      | `https://github.com/Effect-TS/effect-smol.git`    | `effect@4.0.0-beta.78`           | `a948948de01de4a625dc2962de18c6b11c2636ef` |
+| `vendor/drizzle-orm` | `https://github.com/drizzle-team/drizzle-orm.git` | `drizzle-orm@1.0.0-rc.4-5d5b77c` | `5d5b77c4fe30a3a16f98bb663f1d7bbf6e39227c` |
 
 ## Populate References
 
