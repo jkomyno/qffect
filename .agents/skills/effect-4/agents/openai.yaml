@@ -1,0 +1,4 @@
+interface:
+  display_name: 'Effect v4'
+  short_description: 'Effect v4 patterns for qffect (effect@4.0.0-beta.x)'
+  default_prompt: 'Use the effect-4 skill whenever writing, reviewing, or migrating code that imports "effect" or "@effect/*" — v4 differs sharply from v3.'

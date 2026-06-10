@@ -1,0 +1,4 @@
+interface:
+  display_name: 'Drizzle ORM'
+  short_description: 'qffect SQL adapter guidance'
+  default_prompt: 'Use $drizzle-orm to design a qffect SQL persistence adapter that keeps Drizzle behind Effect SQL.'

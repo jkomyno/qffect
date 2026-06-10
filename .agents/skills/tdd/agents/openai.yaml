@@ -1,0 +1,4 @@
+interface:
+  display_name: 'TDD'
+  short_description: 'Effect-first red-green-refactor guidance'
+  default_prompt: 'Use $tdd to build the next qffect behavior test-first with Effect v4 and Vitest.'

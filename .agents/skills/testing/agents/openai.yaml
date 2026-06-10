@@ -1,0 +1,4 @@
+interface:
+  display_name: 'Testing'
+  short_description: 'Testing guidance for Vitest and Effect v4'
+  default_prompt: 'Use the testing skill to write, update, debug, or review tests with Vitest and Effect v4.'
