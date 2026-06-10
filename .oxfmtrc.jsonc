@@ -6,7 +6,7 @@
   "singleQuote": true,
   "semi": false,
   "sortPackageJson": false,
-  "ignorePatterns": ["**/node_modules", "**/build", "**/dist", "**/.turbo", "public"],
+  "ignorePatterns": ["**/node_modules", "**/build", "**/dist", "**/.turbo", "public", "vendor/**"],
   "overrides": [
     {
       "files": ["**/tsconfig.*.json"],

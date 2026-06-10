@@ -1,0 +1,6 @@
+[submodule "vendor/effect"]
+	path = vendor/effect
+	url = https://github.com/Effect-TS/effect-smol.git
+[submodule "vendor/drizzle-orm"]
+	path = vendor/drizzle-orm
+	url = https://github.com/drizzle-team/drizzle-orm.git

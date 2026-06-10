@@ -5,7 +5,7 @@
     "node": true,
     "vitest": true,
   },
-  "ignorePatterns": ["**/node_modules", "**/build", "**/dist", "**/.turbo", "public"],
+  "ignorePatterns": ["**/node_modules", "**/build", "**/dist", "**/.turbo", "public", "vendor/**"],
   "categories": {
     "correctness": "error",
     "suspicious": "error",
@@ -48,6 +48,8 @@
     "no-shadow-restricted-names": "error",
     "no-this-before-super": "error",
     "no-undef": "error",
+    // `_tag` is Effect's tagged-union discriminant (errors, span status, ...)
+    "no-underscore-dangle": ["error", { "allow": ["_tag"] }],
     "no-unreachable": "error",
     "no-unsafe-finally": "error",
     "no-unsafe-negation": "error",
