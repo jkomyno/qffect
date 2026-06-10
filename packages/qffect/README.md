@@ -1,0 +1,123 @@
+# qffect
+
+## Purpose
+
+`qffect` is the core queue package. It provides the public API for defining queues and jobs, enqueuing work, processing jobs, and swapping storage adapters without changing job definitions.
+
+## High-Level Behavior
+
+The runtime is Effect-first. Job inputs cross a Schema boundary before enqueueing — storage persists the input's _encoded_ (serializable) form and workers decode it back through the job's codec before running — expected failures stay in typed Effect error channels, and workers emit structured lifecycle events.
+
+`Qffect.layer({ jobs, queues })` owns the job registry, validation, tracing spans, and worker orchestration. Storage stays behind the `QffectStorage` port. The first adapter, `QffectStorageMemory`, stores records in process-local memory and is suitable for tests, demos, and local development.
+
+## Usage
+
+Define queues and jobs as data, then wire a layer:
+
+```ts
+import { Effect, Layer, Schema } from 'effect'
+import { Qffect, defineJob, defineQueue } from 'qffect'
+import { QffectStorageMemory } from 'qffect/memory'
+
+const EmailQueue = defineQueue({
+  name: 'email',
+  concurrency: 5,
+  retry: { attempts: 3, delay: '10 seconds' },
+})
+
+const SendEmail = defineJob({
+  name: 'email.send',
+  queue: EmailQueue,
+  input: Schema.Struct({ to: Schema.String }),
+  run: ({ input, ctx }) => Effect.log(`sending to ${input.to} (attempt ${ctx.attempt})`),
+})
+
+const AppLayer = Qffect.layer({
+  jobs: [SendEmail],
+  queues: [EmailQueue],
+}).pipe(Layer.provide(QffectStorageMemory))
+```
+
+Enqueue and process through the `Qffect` service:
+
+```ts
+const program = Effect.gen(function* () {
+  const qffect = yield* Qffect
+
+  yield* qffect.enqueue(
+    SendEmail,
+    { to: 'user@example.com' },
+    {
+      delay: '5 minutes',
+      idempotency: { key: 'welcome:user_123' },
+    },
+  )
+
+  // Long-running managed worker…
+  yield* qffect.runWorker({ queues: [EmailQueue], concurrency: 2 })
+})
+```
+
+`processJobs` returns the same worker as a `Stream` of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `worker.idle`) for tests, CLIs, and dashboards. `runWorker` drains that stream until interrupted. Each poll claims up to the worker's concurrency and a job's events surface as soon as that job settles. Interrupting a worker never strands claims: the job itself is interruptible, but the storage write that settles it is not, and interrupted claims are released back to `queued` without consuming an attempt.
+
+### Retries
+
+`RetryPolicy` is `{ attempts, delay? }`. `attempts` counts every run including the first; `delay` (a `Duration.Input`) is applied between a failed attempt and the retry becoming due. A job's `retry` overrides its queue's `retry`.
+
+Retries follow Effect's doctrine: **only expected (typed) failures are retried**. A defect (a thrown bug, `Effect.die`, a rejected `Effect.promise`) fails the job immediately regardless of remaining attempts, and an interrupted job releases its claim without consuming an attempt.
+
+### Configuration
+
+Cross-cutting configuration lives in Effect services and references with defaults, overridable globally with layers or locally with `Effect.provideService`:
+
+- `QffectIdGenerator` — `() => Effect.Effect<JobId>`, defaults to a ULID derived from `DateTime.now` (via `uniku/ulid`). The generator reads the Effect clock when invoked.
+- `QffectPollInterval` — `Duration`, defaults to one second. Workers sleep this long after a poll that found no due jobs; the sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
+
+```ts
+import { DateTime, Duration, Effect, Layer } from 'effect'
+import { QffectIdGenerator, QffectPollInterval } from 'qffect'
+
+const TestIds = Layer.succeed(
+  QffectIdGenerator,
+  Effect.fn('TestIds.make')(function* () {
+    const now = yield* DateTime.now
+    return `job-${DateTime.toEpochMillis(now)}`
+  }),
+)
+const FastPolling = Layer.succeed(QffectPollInterval, Duration.millis(50))
+```
+
+Because configuration is read from the calling fiber's context, provide overrides around the code that _uses_ `Qffect` (or merge them into the application layer) — not into `Qffect.layer` itself.
+
+### Concurrency
+
+Concurrency has two levels:
+
+- `defineQueue({ concurrency })` is the durable queue-level cap, enforced by the storage adapter across all workers sharing that storage.
+- `runWorker({ concurrency })` / `processJobs({ concurrency })` cap how many jobs one process runs at once. When omitted, the worker uses the sum of the selected queues' caps.
+
+### Errors
+
+All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
+
+- `InvalidDefinitionError` — `Qffect.layer` was built with an invalid definition (duplicate names, non-positive `concurrency` or `attempts`, a job on an unregistered queue); surfaces in the layer's error channel at startup.
+- `EnqueueInputError` — enqueue input failed Schema validation; `issues` lists every field-level issue.
+- `UnknownJobError` / `UnknownQueueError` — a name with no registered definition.
+- `QffectStorageError` — a storage adapter operation failed; `operation` names the failed method.
+
+`Qffect.enqueue` fails with `QffectEnqueueError`; the worker stream fails with `QffectWorkerError`. Job failures do **not** fail the worker stream — they are recorded in storage and emitted as `job.retrying` / `job.failed` events carrying a serializable `JobFailure` (`expected` | `defect` | `interrupted`).
+
+## Entrypoints
+
+- `qffect` — the core API: `Qffect`, `defineJob`, `defineQueue`, `QffectStorage` (the storage port), `QffectIdGenerator`, `QffectPollInterval`, errors, and public types.
+- `qffect/memory` — `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory.
+
+Storage adapters implement the `QffectStorage` port (`enqueue`, `claim`, `complete`, `retry`, `fail`, `release` over `StoredJobRecord`). The required state transition for each method is documented on `QffectStorageService`; the runtime owns all transition decisions (including the next attempt number), so adapters only persist them. Adapters must not leak infrastructure types into domain modules.
+
+## Development
+
+Useful package scripts:
+
+- `pnpm --filter qffect typecheck`
+- `pnpm --filter qffect test`
+- `pnpm --filter qffect build`

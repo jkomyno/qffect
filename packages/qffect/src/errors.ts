@@ -1,0 +1,54 @@
+import { Schema } from 'effect'
+
+/** Raised when the input passed to `enqueue` fails Schema validation. `issues` lists every field-level issue. */
+export class EnqueueInputError extends Schema.TaggedErrorClass<EnqueueInputError>()('EnqueueInputError', {
+  jobName: Schema.String,
+  issues: Schema.Array(Schema.String),
+}) {
+  override get message(): string {
+    return `Invalid input for job ${this.jobName}: ${this.issues.join('; ')}`
+  }
+}
+
+/** Raised when `enqueue` is called with a job name that has no registered definition. */
+export class UnknownJobError extends Schema.TaggedErrorClass<UnknownJobError>()('UnknownJobError', {
+  jobName: Schema.String,
+}) {
+  override get message(): string {
+    return `Unknown job ${this.jobName}`
+  }
+}
+
+/** Raised when the worker polls a queue name that has no registered definition. */
+export class UnknownQueueError extends Schema.TaggedErrorClass<UnknownQueueError>()('UnknownQueueError', {
+  queueName: Schema.String,
+}) {
+  override get message(): string {
+    return `Unknown queue ${this.queueName}`
+  }
+}
+
+/** Raised when a storage adapter operation fails. `operation` names the method that failed (e.g. `"enqueue"`, `"claim"`). */
+export class QffectStorageError extends Schema.TaggedErrorClass<QffectStorageError>()('QffectStorageError', {
+  message: Schema.String,
+  operation: Schema.String,
+}) {}
+
+/** Raised when `Qffect.layer` is built with an invalid queue or job definition. */
+export class InvalidDefinitionError extends Schema.TaggedErrorClass<InvalidDefinitionError>()(
+  'InvalidDefinitionError',
+  {
+    subject: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Invalid ${this.subject}: ${this.reason}`
+  }
+}
+
+/** Union of all typed errors that can surface from `Qffect.enqueue`. */
+export type QffectEnqueueError = EnqueueInputError | QffectStorageError | UnknownJobError
+
+/** Union of all typed errors that can surface from the job worker. */
+export type QffectWorkerError = QffectStorageError | UnknownQueueError

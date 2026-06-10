@@ -1,0 +1,50 @@
+{
+  "private": false,
+  "type": "module",
+  "name": "qffect",
+  "version": "0.1.0",
+  "description": "Effect-first durable queue utility for TypeScript",
+  "repository": "https://github.com/jkomyno/qffect.git",
+  "author": {
+    "name": "Alberto Schiabel",
+    "email": "alberto.schiabel@gmail.com"
+  },
+  "license": "MIT",
+  "files": [
+    "build"
+  ],
+  "main": "./build/index.mjs",
+  "module": "./build/index.mjs",
+  "types": "./build/index.d.mts",
+  "exports": {
+    ".": {
+      "qffect/source": "./src/index.ts",
+      "types": "./build/index.d.mts",
+      "import": "./build/index.mjs",
+      "default": "./build/index.mjs"
+    },
+    "./memory": {
+      "qffect/source": "./src/memory.ts",
+      "types": "./build/memory.d.mts",
+      "import": "./build/memory.mjs",
+      "default": "./build/memory.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "clean": "rimraf build .turbo",
+    "build": "tsdown",
+    "build:watch": "tsdown --watch",
+    "check:exports": "attw --pack .",
+    "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
+    "test": "vitest run",
+    "test:unit": "vitest run"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:"
+  },
+  "dependencies": {
+    "effect": "catalog:",
+    "uniku": "catalog:"
+  }
+}
