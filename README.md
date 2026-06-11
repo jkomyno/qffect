@@ -1,26 +1,82 @@
 # qffect
 
-`qffect` is an Effect-first durable queue utility for TypeScript.
+[![CI](https://github.com/jkomyno/qffect/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/jkomyno/qffect/actions/workflows/ci.yaml)
+[![npm version](https://img.shields.io/npm/v/qffect)](https://www.npmjs.com/package/qffect)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-The project is intended to model queue definitions, jobs, retries, scheduling, persistence, and workers with typed Effects, Schema-backed data boundaries, and explicit adapters for infrastructure.
+> Effect-first durable queue for TypeScript. Jobs and queues are data, payloads cross a `Schema` boundary, workers are `Stream`s of typed events, and storage hides behind a port you can swap without touching a job definition.
 
-## Status
+👉 The full manual lives in the [package README](packages/qffect/README.md).
 
-This repository contains the project conventions, architecture records, vendored source references, baseline TypeScript monorepo tooling, the single-process in-memory runtime slice, and the first PostgreSQL-backed durable storage adapter.
+> [!IMPORTANT]
+> qffect is pre-1.0 and pins `effect@4.0.0-beta.78` (the Effect v4 beta) and `drizzle-orm@1.0.0-rc.4-5d5b77c`. The API is small and tested, but expect lockstep breaking bumps until those dependencies stabilize.
 
-## Architecture Posture
+## Why
 
-- Use Effect and Schema for domain modeling, validation, execution flow, and concurrency.
-- Represent expected failures with typed errors.
-- Keep persistence and execution backends behind ports and adapters.
-- Use Drizzle ORM for SQL persistence adapters without leaking Drizzle row or query types into domain code.
-- Treat `vendor/effect` and `vendor/drizzle-orm` as read-only references.
+I built qffect for a RAG ingestion pipeline: many small jobs (fetch, parse, chunk, embed) that must survive a process restart, retry flaky upstreams, and never run twice for the same document. The pipeline was already written in Effect, and I wanted the queue to speak the same language instead of bolting a callback-shaped client onto it: typed errors that decide retries, layers for dependency injection, streams for workers, and a `TestClock` that makes retry timing testable without sleeping in tests.
+
+Predictable memory was the other constraint. A worker's footprint is bounded by its concurrency, not by the backlog: each poll claims at most `concurrency` jobs and holds one decoded payload per running job, while the backlog itself lives in storage. An ingestion burst of 100k documents should change what the database holds, not what the worker process weighs.
+
+The name comes from `q` already sounding like "queue" in English; spelling out `queue-effect` felt impersonal and a bit lame. `qffect` keeps both ideas in six letters.
+
+## Features
+
+- Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload.
+- Expected failures stay in typed Effect error channels; defects fail immediately; interruptions release claims without consuming an attempt.
+- Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`).
+- Storage behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, and versioned migrations for durability.
+- Idempotent enqueue with keys scoped per job name, plus delayed jobs.
+- Runtime policies resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
+- ESM-only, three entrypoints (`qffect`, `qffect/memory`, `qffect/postgres`).
+
+## Quick start
+
+Install, define a job, and run a worker against the in-memory adapter:
+
+```sh
+pnpm add qffect effect
+```
+
+```ts
+import { Effect, Layer, Schema } from 'effect'
+import { Qffect, defineJob, defineQueue } from 'qffect'
+import { QffectStorageMemory } from 'qffect/memory'
+
+const EmailQueue = defineQueue({ name: 'email', concurrency: 5, retry: { attempts: 3, delay: '10 seconds' } })
+
+const SendEmail = defineJob({
+  name: 'email.send',
+  queue: EmailQueue,
+  input: Schema.Struct({ to: Schema.String }),
+  run: ({ input, ctx }) => Effect.log(`sending to ${input.to} (attempt ${ctx.attempt})`),
+})
+
+const AppLayer = Qffect.layer({ jobs: [SendEmail], queues: [EmailQueue] }).pipe(Layer.provide(QffectStorageMemory))
+
+const program = Effect.gen(function* () {
+  const qffect = yield* Qffect
+  yield* qffect.enqueue(SendEmail, { to: 'user@example.com' }, { idempotency: { key: 'welcome:user_123' } })
+  yield* qffect.runWorker()
+})
+
+Effect.runPromise(program.pipe(Effect.provide(AppLayer)))
+```
+
+👉 Worker events, retries, idempotency, configuration, errors, and the PostgreSQL adapter are documented in [`packages/qffect`](packages/qffect/README.md).
+
+## Repository layout
+
+- [`packages/qffect`](packages/qffect): the published package; queue definitions, runtime service, in-memory storage adapter, and PostgreSQL storage adapter.
+- [`packages/examples`](packages/examples): private workspace package with example job definitions, a runnable demo, and integration tests.
+- [`docs/adrs`](docs/adrs): architecture decision records, from the high-level Effect API (ADR-0007) to runtime policies through Effect Config (ADR-0012).
+- [`docs/vendoring.md`](docs/vendoring.md): provenance and refresh process for the vendored references.
+- `vendor/effect`, `vendor/drizzle-orm`: read-only source references for the pinned dependency versions, kept as git submodules. A plain clone skips them; they are never imported.
 
 ## Development
 
-This repo is pinned to `pnpm@11.3.0`.
+This repo is pinned to Node.js 24.13.0 (`.nvmrc`) and `pnpm@11.3.0`:
 
-```bash
+```sh
 corepack enable
 corepack prepare pnpm@11.3.0 --activate
 pnpm install
@@ -28,22 +84,52 @@ pnpm install
 
 Common checks:
 
-```bash
+```sh
 pnpm lint:ci
 pnpm typecheck
 pnpm test
 pnpm build
 ```
 
-## Repository Layout
+Integration tests run against PostgreSQL 17, both locally and in CI:
 
-- `docs/adrs/`: architecture decision records.
-- `docs/vendoring.md`: vendored reference provenance and refresh process.
-- `packages/qffect`: queue definitions, runtime service, in-memory storage adapter, and PostgreSQL storage adapter.
-- `packages/examples`: reusable example job definitions, runnable demos, and integration tests.
-- `vendor/effect`: pinned Effect source reference.
-- `vendor/drizzle-orm`: pinned Drizzle ORM source reference.
+```sh
+docker compose up -d --wait postgres
+pnpm --filter qffect test:integration
+```
 
-## License
+Try the demo, which downloads an arXiv PDF through an in-memory queue:
 
-MIT
+```sh
+pnpm demo:queue
+```
+
+## FAQ
+
+1. Why pin an Effect v4 beta?
+
+qffect is written against the v4 generation of the Schema, Config, and Context APIs (`Schema.TaggedErrorClass`, `Context.Reference`, `Config.schema` as v4 shapes them). Building on v3 today would have meant rewriting those surfaces when v4 lands, so I chose to track the beta and absorb small breakages as they come. The pin is exact and bumps are deliberate; [ADR-0002](docs/adrs/ADR-0002-adopt-effect-v4-beta.md) records the tradeoff.
+
+2. What are the `vendor/` submodules for?
+
+Pinned, read-only copies of the Effect and Drizzle ORM sources matching the versions qffect depends on, useful for offline reference while the upstream APIs are still moving. Fetch them with `git submodule update --init` if you want them; nothing builds against them ([docs/vendoring.md](docs/vendoring.md)).
+
+3. Should I run this in production yet?
+
+The public API is small and covered by unit and PostgreSQL integration tests in CI, but the project is pre-1.0 on top of beta dependencies. Treat every minor version as potentially breaking until 1.0, and read the changelog before bumping.
+
+## 👤 Author
+
+Hi, I'm **Alberto Schiabel**, you can follow me on:
+
+- Github: [@jkomyno](https://github.com/jkomyno)
+- X: [@jkomyno](https://x.com/jkomyno)
+
+## 🦄 Show your support
+
+Give a ⭐️ if this project helped or inspired you!
+
+## 📝 License
+
+Built with ❤️ by [Alberto Schiabel](https://github.com/jkomyno).<br />
+This project is [MIT](./LICENSE) licensed.

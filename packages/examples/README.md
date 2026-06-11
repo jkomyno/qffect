@@ -1,53 +1,35 @@
 # @qffect/examples
 
-## Purpose
+Example job definitions, a runnable demo, and integration tests for [`qffect`](../qffect). This is a private workspace package, not a library: it has no exported API, and nothing outside this package consumes it.
 
-`@qffect/examples` contains reusable example job definitions, runnable demos, and integration tests for `qffect`. It is a private workspace package, not a library API.
+Job definitions live in `src/jobs/` so the demo and the integration tests exercise the same queue code without duplication.
 
-Job definitions live in `src/jobs/` so demos and integration tests exercise the same queue code without duplication.
+## The `pdf.download` job
 
-## High-Level Behavior
+[`src/jobs/download-arxiv-pdf.ts`](src/jobs/download-arxiv-pdf.ts) defines the `pdf` queue, the `pdf.download` job, its input schema, and three tagged errors (`PdfUrlError`, `PdfDownloadError`, `PdfWriteError`). The job accepts an arXiv abstract URL, derives the matching PDF URL, downloads the PDF with `fetch`, and writes it to `packages/examples/pdf`.
 
-The package currently defines one job, `pdf.download`, in `src/jobs/download-arxiv-pdf.ts`. The job accepts an arXiv abstract URL, derives the matching PDF URL, downloads the PDF with `fetch`, and writes it to `packages/examples/pdf`.
+Expected URL, download, and write failures stay in the Effect error channel as tagged errors, ready for a retry policy to act on once the queue or job declares one. The job is storage-agnostic: callers provide the `qffect` runtime and a storage adapter.
 
-The job models expected URL, download, and write failures as tagged errors in the Effect error channel. It stays storage-agnostic: callers provide a `qffect` runtime and storage adapter.
+## Demo
 
-The main demo enqueues the `pdf.download` job, processes it with the `QffectStorageMemory` layer, and writes the downloaded PDF under `packages/examples/pdf`. The integration test in `__tests__/integration/pdf-download.test.ts` runs the same job through the in-memory queue and asserts on the downloaded file.
+`src/index.ts` enqueues `pdf.download` with the URL as its idempotency key and processes it over `QffectStorageMemory`. It accepts an optional arXiv abstract URL as the first CLI argument and falls back to `https://arxiv.org/abs/1812.07625`:
 
-The demo entrypoint wires Effect v4's OTLP/HTTP exporter for logs, metrics, and spans. The core `qffect` package remains exporter-agnostic.
-
-## Entrypoints
-
-### `src/index.ts`
-
-Runs the queue demo. It accepts an optional arXiv abstract URL as the first CLI argument and falls back to `https://arxiv.org/abs/1812.07625`.
-
-This package has no exported library API. Its runnable entrypoint has this CLI shape:
-
-```ts
-type DemoQueueCommand = (arxivUrl?: string) => void
-```
-
-```bash
+```sh
 pnpm --filter @qffect/examples demo:queue
-```
-
-The root workspace also exposes the same demo:
-
-```bash
+# or, from the workspace root:
 pnpm demo:queue
 ```
 
-### `src/jobs/download-arxiv-pdf.ts`
+The demo entrypoint also wires Effect v4's OTLP/HTTP exporter for logs, metrics, and spans (pointing at `http://localhost:4318`). The core `qffect` package stays exporter-agnostic; telemetry wiring belongs to applications, and this demo shows what that looks like.
 
-Defines the `pdf.download` job, its `pdf` queue, the input schema, and the tagged error types (`PdfUrlError`, `PdfDownloadError`, `PdfWriteError`). Demos and tests import it relatively; nothing outside this package consumes it.
+The integration test in [`__tests__/integration/pdf-download.test.ts`](__tests__/integration/pdf-download.test.ts) runs the same job through the in-memory queue and asserts on the downloaded file.
 
 ## Development
 
-Useful package scripts:
+```sh
+pnpm --filter @qffect/examples typecheck
+pnpm --filter @qffect/examples test
+pnpm --filter @qffect/examples demo:queue
+```
 
-- `pnpm --filter @qffect/examples typecheck`
-- `pnpm --filter @qffect/examples test`
-- `pnpm --filter @qffect/examples demo:queue`
-
-Generated PDFs under `packages/examples/pdf` are runtime artifacts and are ignored by git.
+Downloaded PDFs under `packages/examples/pdf` are runtime artifacts and are ignored by git.

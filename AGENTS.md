@@ -6,7 +6,7 @@
 
 `qffect` is an Effect-first durable queue utility for TypeScript. The project should make queue behavior explicit through typed Effects, Schema-backed boundaries, and small infrastructure adapters.
 
-The current runtime is intentionally narrow: a single-process in-memory queue slice proves the public API, Schema-backed payload boundary, worker event stream, retry delays, idempotency, and storage port. Durable SQL-backed runtimes remain future work.
+The current runtime stays intentionally small: a single-process worker runtime proves the public API, Schema-backed payload boundary, worker event stream, retry delays, idempotency, and storage port. Two storage adapters ship today: process-local memory and PostgreSQL (leases, heartbeats, versioned migrations). Further durable backends and runtime features remain future work.
 
 ## Core Rules
 
