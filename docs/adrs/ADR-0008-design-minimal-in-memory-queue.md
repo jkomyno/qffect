@@ -89,7 +89,7 @@ The storage port gives future durable adapters a narrow replacement point.
 [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md) makes
 PostgreSQL the first production target and explicitly defers SQLite. Durable
 adapters should expose configured layers such as
-`QffectStoragePostgres.layer(config)` without changing application job
+`QffectStoragePostgres.layerConfig(config)` without changing application job
 definitions or workers.
 
 The PDF integration test uses the live arXiv network by default. That makes the

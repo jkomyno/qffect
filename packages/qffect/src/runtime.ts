@@ -6,13 +6,20 @@ import {
   Effect,
   Inspectable,
   Layer,
+  Random,
   Ref,
   Schedule,
   Schema,
   SchemaIssue,
   Stream,
 } from 'effect'
-import { EnqueueInputError, InvalidDefinitionError, UnknownJobError, UnknownQueueError } from './errors'
+import {
+  EnqueueInputError,
+  InvalidDefinitionError,
+  InvalidWorkerOptionsError,
+  UnknownJobError,
+  UnknownQueueError,
+} from './errors'
 import type { QffectEnqueueError, QffectWorkerError } from './errors'
 import { QffectIdGenerator } from './id-generator'
 import type {
@@ -75,8 +82,8 @@ export interface QffectService {
     input: Input,
     options?: EnqueueOptions,
   ) => Effect.Effect<EnqueueResult, QffectEnqueueError, QffectIdGenerator>
-  readonly processJobs: (options?: WorkerOptions) => Stream.Stream<WorkerEvent, QffectWorkerError, QffectIdGenerator>
-  readonly runWorker: (options?: WorkerOptions) => Effect.Effect<void, QffectWorkerError, QffectIdGenerator>
+  readonly processJobs: (options?: WorkerOptions) => Stream.Stream<WorkerEvent, QffectWorkerError>
+  readonly runWorker: (options?: WorkerOptions) => Effect.Effect<void, QffectWorkerError>
 }
 
 export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qffect', {
@@ -112,6 +119,27 @@ type ClaimedJobRunOutcome =
 const makeRegistry = (options: QffectOptions): Registry => ({
   jobs: new Map(options.jobs.map((job) => [job.name, job] as const)),
   queues: new Map(options.queues.map((queue) => [queue.name, queue] as const)),
+})
+
+const makeRuntimeToken = Effect.fn('Qffect.makeRuntimeToken')(function* (prefix: string) {
+  const now = yield* DateTime.now
+  const entropy = yield* Random.nextInt
+  const positiveEntropy = entropy < 0 ? -entropy : entropy
+  return `${prefix}-${DateTime.toEpochMillis(now).toString(36)}-${positiveEntropy.toString(36)}`
+})
+
+const validateWorkerTiming = Effect.fn('Qffect.validateWorkerTiming')(function* (): Effect.fn.Return<
+  void,
+  InvalidWorkerOptionsError
+> {
+  const heartbeatInterval = yield* QffectHeartbeatInterval
+  const leaseDuration = yield* QffectLeaseDuration
+  if (Duration.isGreaterThanOrEqualTo(heartbeatInterval, leaseDuration)) {
+    return yield* new InvalidWorkerOptionsError({
+      subject: 'heartbeat interval',
+      reason: 'must be shorter than the lease duration',
+    })
+  }
 })
 
 /**
@@ -237,10 +265,11 @@ const processJobs = (
   registry: Registry,
   storage: QffectStorageService,
   options?: WorkerOptions,
-): Stream.Stream<WorkerEvent, QffectWorkerError, QffectIdGenerator> =>
+): Stream.Stream<WorkerEvent, QffectWorkerError> =>
   Stream.unwrap(
     Effect.gen(function* () {
       const queues = yield* resolveWorkerQueues(registry, options)
+      yield* validateWorkerTiming()
       const concurrency = Math.max(
         1,
         options?.concurrency ?? queues.reduce((total, queue) => total + queue.concurrency, 0),
@@ -249,7 +278,7 @@ const processJobs = (
         type: 'worker.idle',
         queueNames: queues.map((queue) => queue.name),
       }
-      const workerId = options?.workerId ?? 'qffect-worker'
+      const workerId = options?.workerId ?? (yield* makeRuntimeToken('qffect-worker'))
       // The idle sleep runs at the START of the poll that follows an empty one,
       // after `worker.idle` has already been emitted. Consumers pulling a finite
       // number of events (e.g. Stream.take under TestClock) never wait on it.
@@ -284,12 +313,11 @@ const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
   limit: number,
   workerId: string,
 ) {
-  const makeLeaseToken = yield* QffectIdGenerator
   const leaseDuration = yield* QffectLeaseDuration
   const claimed: ClaimedJobRecord[] = []
   while (claimed.length < limit) {
     const now = yield* DateTime.now
-    const leaseToken = yield* makeLeaseToken()
+    const leaseToken = yield* makeRuntimeToken('qffect-lease')
     const record = yield* storage.claim({
       queues,
       now,
@@ -398,7 +426,6 @@ const claimFor = (record: ClaimedJobRecord) => ({
   jobId: record.jobId,
   workerId: record.workerId,
   leaseToken: record.leaseToken,
-  leaseExpiresAt: record.leaseExpiresAt,
 })
 
 const keepClaimAlive = Effect.fn('Qffect.keepClaimAlive')(function* (
@@ -438,14 +465,13 @@ const decodeAndRunJob = (job: AnyJobDefinition, record: StoredJobRecord, ctx: Jo
   })
 
 /** Returns an interrupted claim to `queued` without consuming an attempt, then resumes interruption. */
-const releaseClaim = (
+const releaseClaim = Effect.fn('Qffect.releaseClaim')(function* (
   storage: QffectStorageService,
   record: ClaimedJobRecord,
-): Effect.Effect<never, QffectWorkerError> =>
-  Effect.gen(function* () {
-    yield* releaseClaimForInterrupt(storage, record)
-    return yield* Effect.interrupt
-  })
+): Effect.fn.Return<never, QffectWorkerError> {
+  yield* releaseClaimForInterrupt(storage, record)
+  return yield* Effect.interrupt
+})
 
 const releaseClaimForInterrupt = Effect.fn('Qffect.releaseClaimForInterrupt')(function* (
   storage: QffectStorageService,

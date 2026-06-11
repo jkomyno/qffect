@@ -8,7 +8,6 @@ export interface JobClaim {
   readonly jobId: JobId
   readonly workerId: string
   readonly leaseToken: string
-  readonly leaseExpiresAt: DateTime.Utc
 }
 
 export type ClaimTransitionResult = 'applied' | 'stale'

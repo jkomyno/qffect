@@ -48,7 +48,7 @@ const AppLayer = Layer.mergeAll(
     jobs: [SendEmail],
     queues: [EmailQueue],
   }),
-  QffectStoragePostgres.layer(config),
+  QffectStoragePostgres.layerConfig(config),
 )
 ```
 

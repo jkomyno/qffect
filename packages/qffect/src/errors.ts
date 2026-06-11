@@ -48,8 +48,21 @@ export class InvalidDefinitionError extends Schema.TaggedErrorClass<InvalidDefin
   }
 }
 
+/** Raised when worker runtime configuration would violate durable queue invariants. */
+export class InvalidWorkerOptionsError extends Schema.TaggedErrorClass<InvalidWorkerOptionsError>()(
+  'InvalidWorkerOptionsError',
+  {
+    subject: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Invalid worker ${this.subject}: ${this.reason}`
+  }
+}
+
 /** Union of all typed errors that can surface from `Qffect.enqueue`. */
 export type QffectEnqueueError = EnqueueInputError | QffectStorageError | UnknownJobError
 
 /** Union of all typed errors that can surface from the job worker. */
-export type QffectWorkerError = QffectStorageError | UnknownQueueError
+export type QffectWorkerError = InvalidWorkerOptionsError | QffectStorageError | UnknownQueueError

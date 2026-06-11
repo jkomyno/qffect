@@ -115,7 +115,6 @@ describe('QffectStoragePostgres', () => {
         jobId: 'job-stale',
         workerId: 'worker-a',
         leaseToken: 'lease-a',
-        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
         completedAt: later,
       })
       assert.strictEqual(staleResult, 'stale')
@@ -124,7 +123,6 @@ describe('QffectStoragePostgres', () => {
         jobId: 'job-stale',
         workerId: 'worker-b',
         leaseToken: 'lease-b',
-        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
         completedAt: later,
       })
       assert.strictEqual(completed, 'applied')

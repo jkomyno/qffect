@@ -1,6 +1,7 @@
 export {
   EnqueueInputError,
   InvalidDefinitionError,
+  InvalidWorkerOptionsError,
   QffectStorageError,
   UnknownJobError,
   UnknownQueueError,

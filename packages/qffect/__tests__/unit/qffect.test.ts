@@ -1,11 +1,14 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Cause, DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream } from 'effect'
+import { Cause, DateTime, Deferred, Duration, Effect, Fiber, Layer, Schema, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import {
   EnqueueInputError,
   InvalidDefinitionError,
+  InvalidWorkerOptionsError,
   Qffect,
+  QffectHeartbeatInterval,
   QffectIdGenerator,
+  QffectLeaseDuration,
   QffectStorageError,
   QffectStorage,
   defineJob,
@@ -140,6 +143,60 @@ describe('Qffect memory runtime', () => {
       assert.strictEqual(error.jobName, 'test.succeed')
       assert.isAtLeast(error.issues.length, 1)
     }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('rejects heartbeat intervals that are not shorter than the lease duration', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+      const error = yield* qffect
+        .processJobs({ concurrency: 1 })
+        .pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.provideService(QffectHeartbeatInterval, Duration.seconds(30)),
+          Effect.provideService(QffectLeaseDuration, Duration.seconds(30)),
+          Effect.flip,
+        )
+
+      assert.instanceOf(error, InvalidWorkerOptionsError)
+      assert.strictEqual(error.subject, 'heartbeat interval')
+    }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('generates a distinct default worker id for each worker stream', () =>
+    Effect.gen(function* () {
+      const workerIds: string[] = []
+      const observingStorage = QffectStorage.of({
+        enqueue: Effect.fn('ObservingWorkerStorage.enqueue')(() =>
+          Effect.succeed({ jobId: 'observed', outcome: 'enqueued' as const }),
+        ),
+        claim: Effect.fn('ObservingWorkerStorage.claim')((request) =>
+          Effect.sync(() => {
+            workerIds.push(request.workerId)
+            return undefined
+          }),
+        ),
+        heartbeat: Effect.fn('ObservingWorkerStorage.heartbeat')(() => Effect.succeed('stale' as const)),
+        complete: Effect.fn('ObservingWorkerStorage.complete')(() => Effect.succeed('stale' as const)),
+        retry: Effect.fn('ObservingWorkerStorage.retry')(() => Effect.succeed('stale' as const)),
+        fail: Effect.fn('ObservingWorkerStorage.fail')(() => Effect.succeed('stale' as const)),
+        release: Effect.fn('ObservingWorkerStorage.release')(() => Effect.succeed('stale' as const)),
+      })
+      const layer = Qffect.layer({
+        jobs: [SucceedJob],
+        queues: [PdfQueue],
+      }).pipe(Layer.provide(Layer.succeed(QffectStorage, observingStorage)))
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runDrain)
+        yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runDrain)
+      }).pipe(Effect.provide(layer))
+
+      assert.lengthOf(workerIds, 2)
+      assert.notStrictEqual(workerIds[0], 'qffect-worker')
+      assert.notStrictEqual(workerIds[0], workerIds[1])
+    }),
   )
 
   it.effect('returns an idempotent result for duplicate keys', () =>
