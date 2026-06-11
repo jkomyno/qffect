@@ -1,7 +1,7 @@
 # ADR-0009: Configure the queue runtime through injectable services
 
 - Date: 2026-06-10
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0012](./ADR-0012-configure-runtime-policies-through-effect-config.md) (shared policy configuration)
 - Amends: [ADR-0007](./ADR-0007-define-high-level-effect-api.md), [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)
 
 ## Context

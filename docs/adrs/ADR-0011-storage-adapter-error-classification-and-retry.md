@@ -1,7 +1,7 @@
 # ADR-0011: Storage adapter error classification and retry discipline
 
 - Date: 2026-06-11
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0012](./ADR-0012-configure-runtime-policies-through-effect-config.md) (shared policy configuration)
 - Extends: [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md)
 
 ## Context
