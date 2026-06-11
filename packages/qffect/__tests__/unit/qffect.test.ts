@@ -6,11 +6,12 @@ import {
   InvalidDefinitionError,
   Qffect,
   QffectIdGenerator,
+  QffectStorageError,
   QffectStorage,
   defineJob,
   defineQueue,
 } from 'src'
-import type { ClaimedJobRecord } from 'src'
+import type { ClaimedJobRecord, StoredJobRecord } from 'src'
 import { QffectStorageMemory } from 'src/memory'
 
 const PdfQueue = defineQueue({
@@ -60,6 +61,18 @@ const layerFor = (...jobs: Parameters<typeof Qffect.layer>[0]['jobs']) =>
     jobs,
     queues: [PdfQueue],
   }).pipe(Layer.provide(QffectStorageMemory))
+
+const makeStoredRecord = (jobId: string, now: DateTime.Utc, maxAttempts = 1): StoredJobRecord => ({
+  jobId,
+  jobName: SucceedJob.name,
+  queueName: PdfQueue.name,
+  input: { value: jobId },
+  state: 'queued',
+  attempt: 1,
+  maxAttempts,
+  enqueuedAt: now,
+  runAt: now,
+})
 
 describe('Qffect memory runtime', () => {
   it.effect('rejects invalid definitions when the layer is built', () =>
@@ -139,6 +152,56 @@ describe('Qffect memory runtime', () => {
       assert.strictEqual(second.outcome, 'idempotent')
       assert.strictEqual(second.jobId, first.jobId)
     }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('rejects duplicate job ids in memory storage', () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')
+      const storage = yield* QffectStorage
+      const record = makeStoredRecord('duplicate-id', now)
+
+      yield* storage.enqueue({ record })
+      const error = yield* storage.enqueue({ record }).pipe(Effect.flip)
+
+      assert.instanceOf(error, QffectStorageError)
+      assert.strictEqual(error.operation, 'enqueue')
+    }).pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('consumes attempts when memory storage reclaims expired leases', () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')
+      const later = DateTime.addDuration(now, '2 minutes')
+      const storage = yield* QffectStorage
+      yield* storage.enqueue({ record: makeStoredRecord('memory-reclaim', now, 2) })
+
+      const first = yield* storage.claim({
+        queues: [{ name: PdfQueue.name, concurrency: 1 }],
+        now,
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+      })
+      assert.strictEqual(first?.attempt, 1)
+
+      const reclaimed = yield* storage.claim({
+        queues: [{ name: PdfQueue.name, concurrency: 1 }],
+        now: later,
+        workerId: 'worker-b',
+        leaseToken: 'lease-b',
+        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
+      })
+      assert.strictEqual(reclaimed?.attempt, 2)
+
+      const exhausted = yield* storage.claim({
+        queues: [{ name: PdfQueue.name, concurrency: 1 }],
+        now: DateTime.addDuration(later, '2 minutes'),
+        workerId: 'worker-c',
+        leaseToken: 'lease-c',
+        leaseExpiresAt: DateTime.addDuration(later, '3 minutes'),
+      })
+      assert.isUndefined(exhausted)
+    }).pipe(Effect.provide(QffectStorageMemory)),
   )
 
   it.effect('uses the ID generator provided around the enqueue call', () =>

@@ -2,7 +2,7 @@ import { and, asc, eq, gt, isNotNull, lte, or, sql } from 'drizzle-orm'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import { DateTime, Effect } from 'effect'
 import { QffectStorageError } from '../errors'
-import type { EnqueueResult, JobId } from '../model'
+import type { EnqueueResult, JobFailure, JobId } from '../model'
 import {
   QffectStorage,
   type ClaimedJobRecord,
@@ -37,6 +37,14 @@ const clearClaim = {
   leaseExpiresAt: null,
   lastHeartbeatAt: null,
 } as const
+
+const expiredLeaseFailure: JobFailure = {
+  kind: 'interrupted',
+  message: 'Lease expired before the job settled',
+}
+
+const byQueueName = (left: ClaimStorageRequest['queues'][number], right: ClaimStorageRequest['queues'][number]) =>
+  left.name.localeCompare(right.name)
 
 export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(function* () {
   const db = yield* PgDrizzle.makeWithDefaults()
@@ -88,10 +96,11 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
     claim: Effect.fn('QffectStoragePostgres.claim')(function* (
       request: ClaimStorageRequest,
     ): Effect.fn.Return<ClaimedJobRecord | undefined, QffectStorageError> {
+      const queues = request.queues.toSorted(byQueueName)
       return yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
-            for (const queue of request.queues) {
+            for (const queue of queues) {
               yield* tx.execute(sql`select pg_advisory_xact_lock(746339, hashtext(${queue.name}))`)
               const running = yield* tx.$count(
                 qffectJobs,
@@ -105,43 +114,68 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                 continue
               }
 
-              const [candidate] = yield* tx
-                .select()
-                .from(qffectJobs)
-                .where(
-                  and(
-                    eq(qffectJobs.queueName, queue.name),
-                    or(
-                      and(eq(qffectJobs.state, 'queued'), lte(qffectJobs.runAt, toDbDate(request.now))),
-                      and(eq(qffectJobs.state, 'running'), lte(qffectJobs.leaseExpiresAt, toDbDate(request.now))),
+              while (true) {
+                const [candidate] = yield* tx
+                  .select()
+                  .from(qffectJobs)
+                  .where(
+                    and(
+                      eq(qffectJobs.queueName, queue.name),
+                      or(
+                        and(eq(qffectJobs.state, 'queued'), lte(qffectJobs.runAt, toDbDate(request.now))),
+                        and(eq(qffectJobs.state, 'running'), lte(qffectJobs.leaseExpiresAt, toDbDate(request.now))),
+                      ),
                     ),
-                  ),
-                )
-                .orderBy(asc(qffectJobs.runAt), asc(qffectJobs.enqueuedAt), asc(qffectJobs.jobId))
-                .limit(1)
-                .for('update', { skipLocked: true })
+                  )
+                  .orderBy(asc(qffectJobs.runAt), asc(qffectJobs.enqueuedAt), asc(qffectJobs.jobId))
+                  .limit(1)
+                  .for('update', { skipLocked: true })
 
-              if (candidate === undefined) {
-                continue
+                if (candidate === undefined) {
+                  break
+                }
+
+                if (candidate.state === 'running' && candidate.attempt >= candidate.maxAttempts) {
+                  const failure = yield* toStoredFailure(expiredLeaseFailure)
+                  yield* tx
+                    .update(qffectJobs)
+                    .set({
+                      ...clearClaim,
+                      state: 'failed',
+                      failedAt: toDbDate(request.now),
+                      failure,
+                    })
+                    .where(
+                      and(
+                        eq(qffectJobs.jobId, candidate.jobId),
+                        eq(qffectJobs.state, 'running'),
+                        lte(qffectJobs.leaseExpiresAt, toDbDate(request.now)),
+                      ),
+                    )
+                    .returning({ jobId: qffectJobs.jobId })
+                  continue
+                }
+
+                const [claimed] = yield* tx
+                  .update(qffectJobs)
+                  .set({
+                    state: 'running',
+                    attempt: candidate.state === 'running' ? candidate.attempt + 1 : candidate.attempt,
+                    workerId: request.workerId,
+                    leaseToken: request.leaseToken,
+                    leaseExpiresAt: toDbDate(request.leaseExpiresAt),
+                    lastHeartbeatAt: toDbDate(request.now),
+                    failure: null,
+                  })
+                  .where(eq(qffectJobs.jobId, candidate.jobId))
+                  .returning()
+
+                if (claimed === undefined) {
+                  return undefined
+                }
+
+                return yield* decodeClaimedJob(claimed)
               }
-
-              const [claimed] = yield* tx
-                .update(qffectJobs)
-                .set({
-                  state: 'running',
-                  workerId: request.workerId,
-                  leaseToken: request.leaseToken,
-                  leaseExpiresAt: toDbDate(request.leaseExpiresAt),
-                  lastHeartbeatAt: toDbDate(request.now),
-                })
-                .where(eq(qffectJobs.jobId, candidate.jobId))
-                .returning()
-
-              if (claimed === undefined) {
-                return undefined
-              }
-
-              return yield* decodeClaimedJob(claimed)
             }
 
             return undefined

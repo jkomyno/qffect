@@ -1,19 +1,57 @@
 import * as Pg from '@effect/sql-pg/PgClient'
-import { Effect, Layer, Redacted } from 'effect'
+import { Duration, Effect, Layer, Redacted } from 'effect'
+import { QffectStorageError } from '../errors'
 import { QffectStorage } from '../storage'
 import { migrate } from './migrations'
 import { makeStorage } from './storage'
 
 const migratedStorage = migrate().pipe(Effect.flatMap(() => makeStorage()))
 
-export interface QffectPostgresConfig extends Pg.PgPoolConfig {}
+export interface QffectPostgresConfig {
+  readonly url?: Redacted.Redacted
+  readonly host?: string
+  readonly port?: number
+  readonly database?: string
+  readonly username?: string
+  readonly password?: Redacted.Redacted
+  readonly ssl?: boolean
+  readonly connectTimeout?: Duration.Input
+  readonly idleTimeout?: Duration.Input
+  readonly maxConnections?: number
+  readonly minConnections?: number
+  readonly connectionTTL?: Duration.Input
+  readonly applicationName?: string
+  readonly spanAttributes?: Record<string, unknown>
+  readonly runMigrations?: boolean
+}
+
+export interface QffectPostgresUrlOptions extends Omit<QffectPostgresConfig, 'url'> {}
+
+const storageLayer = (runMigrations: boolean) =>
+  Layer.effect(QffectStorage, runMigrations ? migratedStorage : makeStorage())
+
+const toPgConfig = ({ runMigrations: _runMigrations, ...config }: QffectPostgresConfig): Pg.PgPoolConfig => config
+
+const mapLayerFailures = <E>(layer: Layer.Layer<QffectStorage, E>): Layer.Layer<QffectStorage, QffectStorageError> =>
+  layer.pipe(
+    Layer.catchCause((cause) =>
+      Layer.effect(
+        QffectStorage,
+        Effect.fail(
+          new QffectStorageError({
+            cause,
+            operation: 'postgres layer',
+            message: 'PostgreSQL storage layer failed',
+          }),
+        ),
+      ),
+    ),
+  )
+
+const makeLayer = (config: QffectPostgresConfig): Layer.Layer<QffectStorage, QffectStorageError> =>
+  mapLayerFailures(storageLayer(config.runMigrations ?? true).pipe(Layer.provide(Pg.layer(toPgConfig(config)))))
 
 export const QffectStoragePostgres = {
-  migrate,
-  layer: Layer.effect(QffectStorage, makeStorage()),
-  layerWithMigrations: Layer.effect(QffectStorage, migratedStorage),
-  layerConfig: (config: QffectPostgresConfig) =>
-    Layer.effect(QffectStorage, migratedStorage).pipe(Layer.provide(Pg.layer(config))),
-  layerUrl: (url: string) =>
-    Layer.effect(QffectStorage, migratedStorage).pipe(Layer.provide(Pg.layer({ url: Redacted.make(url) }))),
+  layerConfig: makeLayer,
+  layerUrl: (url: Redacted.Redacted, options: QffectPostgresUrlOptions = {}) => makeLayer({ ...options, url }),
 } as const

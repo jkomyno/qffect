@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm'
 import { DateTime, Effect, Schema } from 'effect'
 import { QffectStorageError } from '../errors'
 import type { JobFailure } from '../model'
@@ -103,7 +104,7 @@ export const toInsert = Effect.fn('QffectStoragePostgres.toInsert')(function* (r
     jobId: record.jobId,
     jobName: record.jobName,
     queueName: record.queueName,
-    input,
+    input: input === null ? sql`'null'::jsonb` : input,
     state: record.state,
     attempt: record.attempt,
     maxAttempts: record.maxAttempts,

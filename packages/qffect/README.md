@@ -118,14 +118,16 @@ All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 PostgreSQL wiring:
 
 ```ts
-import { Layer } from 'effect'
+import { Layer, Redacted } from 'effect'
 import { Qffect } from 'qffect'
 import { QffectStoragePostgres } from 'qffect/postgres'
 
 const AppLayer = Qffect.layer({
   jobs: [SendEmail],
   queues: [EmailQueue],
-}).pipe(Layer.provide(QffectStoragePostgres.layerUrl('postgres://qffect:qffect@localhost:55432/qffect_test')))
+}).pipe(
+  Layer.provide(QffectStoragePostgres.layerUrl(Redacted.make('postgres://qffect:qffect@localhost:55432/qffect_test'))),
+)
 ```
 
 Storage adapters implement the `QffectStorage` port (`enqueue`, lease-aware `claim`, `heartbeat`, `complete`, `retry`, `fail`, `release` over `StoredJobRecord`). The required state transition for each method is documented on `QffectStorageService`; the runtime owns all transition decisions (including the next attempt number), so adapters only persist them. Durable settlement methods are conditional on the current claim's lease token, so stale workers cannot complete, retry, fail, or release records reclaimed by another worker. Adapters must not leak infrastructure types into domain modules.

@@ -1,6 +1,6 @@
 import { DateTime, Effect, Layer } from 'effect'
 import { QffectStorageError } from './errors'
-import type { EnqueueResult, JobId } from './model'
+import type { EnqueueResult, JobFailure, JobId } from './model'
 import {
   QffectStorage,
   type ClaimedJobRecord,
@@ -33,6 +33,11 @@ const hasActiveLease = (record: StoredJobRecord, now: DateTime.Utc): boolean =>
 const isClaimable = (record: StoredJobRecord, now: DateTime.Utc): boolean =>
   (record.state === 'queued' && DateTime.Order(record.runAt, now) <= 0) ||
   (record.state === 'running' && !hasActiveLease(record, now))
+
+const expiredLeaseFailure: JobFailure = {
+  kind: 'interrupted',
+  message: 'Lease expired before the job settled',
+}
 
 /**
  * In-memory storage adapter for tests, demos, and local development.
@@ -74,19 +79,31 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
 
     return QffectStorage.of({
       enqueue: Effect.fn('QffectStorageMemory.enqueue')(({ record }: EnqueueStorageRequest) =>
-        Effect.sync((): EnqueueResult => {
+        Effect.suspend((): Effect.Effect<EnqueueResult, QffectStorageError> => {
           const key = record.idempotencyKey
           if (key !== undefined) {
             const existing = idempotency.get(record.jobName)?.get(key)
             if (existing !== undefined) {
-              return { jobId: existing, outcome: 'idempotent' }
+              return Effect.succeed({ jobId: existing, outcome: 'idempotent' })
             }
+          }
+
+          if (records.has(record.jobId)) {
+            return Effect.fail(
+              new QffectStorageError({
+                operation: 'enqueue',
+                message: `Duplicate job id ${record.jobId}`,
+              }),
+            )
+          }
+
+          if (key !== undefined) {
             const keys = idempotency.get(record.jobName) ?? new Map<string, JobId>()
             keys.set(key, record.jobId)
             idempotency.set(record.jobName, keys)
           }
           records.set(record.jobId, record)
-          return { jobId: record.jobId, outcome: 'enqueued' }
+          return Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' })
         }),
       ),
       claim: Effect.fn('QffectStorageMemory.claim')((request: ClaimStorageRequest) =>
@@ -107,9 +124,20 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
             if (!isClaimable(record, request.now)) {
               continue
             }
+            if (record.state === 'running' && record.attempt >= record.maxAttempts) {
+              records.set(record.jobId, {
+                ...clearClaim(record),
+                state: 'failed',
+                failedAt: request.now,
+                failure: expiredLeaseFailure,
+              })
+              continue
+            }
+            const { failure: _failure, ...claimable } = record
             const claimed: ClaimedJobRecord = {
-              ...record,
+              ...claimable,
               state: 'running',
+              attempt: record.state === 'running' ? record.attempt + 1 : record.attempt,
               workerId: request.workerId,
               leaseToken: request.leaseToken,
               leaseExpiresAt: request.leaseExpiresAt,
