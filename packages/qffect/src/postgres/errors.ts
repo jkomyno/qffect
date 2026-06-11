@@ -1,4 +1,5 @@
-import { Effect } from 'effect'
+import * as SqlError from 'effect/unstable/sql/SqlError'
+import { Cause, Effect, Predicate } from 'effect'
 import { QffectStorageError } from '../errors'
 import type { JobId } from '../model'
 import type { ClaimTransitionResult } from '../storage'
@@ -12,6 +13,9 @@ export const sanitizeStorageCause = (cause: unknown): unknown => {
   }
   if (typeof cause === 'object') {
     return { type: Object.getPrototypeOf(cause)?.constructor?.name ?? 'Object' }
+  }
+  if (typeof cause === 'function') {
+    return '[Function]'
   }
   return String(cause)
 }
@@ -31,6 +35,18 @@ export const catchStorageError =
         error instanceof QffectStorageError ? Effect.fail(error) : Effect.fail(toStorageError(operation)(error)),
       ),
     )
+
+export const isRetryableStorageCause = (error: unknown): boolean => {
+  if (SqlError.isSqlError(error)) {
+    return error.isRetryable
+  }
+  if (!Predicate.hasProperty(error, 'cause') || !Cause.isCause(error.cause)) {
+    return false
+  }
+  return error.cause.reasons.some(
+    (reason) => Cause.isFailReason(reason) && SqlError.isSqlError(reason.error) && reason.error.isRetryable,
+  )
+}
 
 export const transitionResult = (
   _operation: string,

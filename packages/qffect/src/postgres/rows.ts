@@ -6,18 +6,16 @@ import type { ClaimedJobRecord, StoredJobRecord } from '../storage'
 import { toStorageError } from './errors'
 import { jobStates } from './schema'
 
-const JsonRecord = Schema.Json
-
 const PersistedFailure = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('expected'),
     message: Schema.String,
-    error: JsonRecord,
+    error: Schema.Json,
   }),
   Schema.Struct({
     kind: Schema.Literal('defect'),
     message: Schema.String,
-    defect: JsonRecord,
+    defect: Schema.Json,
   }),
   Schema.Struct({
     kind: Schema.Literal('interrupted'),

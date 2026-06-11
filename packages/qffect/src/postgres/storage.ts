@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, isNotNull, lte, or, sql } from 'drizzle-orm'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
-import { DateTime, Effect } from 'effect'
+import { DateTime, Duration, Effect, Schedule } from 'effect'
 import { QffectStorageError } from '../errors'
 import type { EnqueueResult, JobFailure, JobId } from '../model'
 import {
@@ -15,7 +15,7 @@ import {
   type ReleaseStorageRequest,
   type RetryStorageRequest,
 } from '../storage'
-import { catchStorageError, toStorageError, transitionResult } from './errors'
+import { catchStorageError, isRetryableStorageCause, toStorageError, transitionResult } from './errors'
 import { decodeClaimedJob, toDbDate, toInsert, toStoredFailure } from './rows'
 import { qffectJobs } from './schema'
 
@@ -45,6 +45,12 @@ const expiredLeaseFailure: JobFailure = {
 
 const byQueueName = (left: ClaimStorageRequest['queues'][number], right: ClaimStorageRequest['queues'][number]) =>
   left.name.localeCompare(right.name)
+
+const claimRetryPolicy = {
+  times: 2,
+  schedule: Schedule.spaced(Duration.millis(25)),
+  while: isRetryableStorageCause,
+} as const
 
 export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(function* () {
   const db = yield* PgDrizzle.makeWithDefaults()
@@ -181,6 +187,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
             return undefined
           }),
         )
+        .pipe(Effect.retry(claimRetryPolicy))
         .pipe(catchStorageError('claim'))
     }),
 

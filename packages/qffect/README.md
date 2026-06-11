@@ -111,11 +111,17 @@ All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 
 ## Entrypoints
 
-- `qffect` — the core API: `Qffect`, `defineJob`, `defineQueue`, `QffectStorage` (the storage port), `QffectIdGenerator`, `QffectPollInterval`, errors, and public types.
+- `qffect` — the core API: `Qffect`, `defineJob`, `defineQueue`, `QffectStorage` (the storage port), `QffectIdGenerator`, `QffectPollInterval`, `QffectLeaseDuration`, `QffectHeartbeatInterval`, errors, and public types.
 - `qffect/memory` — `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory.
 - `qffect/postgres` — `QffectStoragePostgres`, a PostgreSQL storage adapter backed by Effect SQL and Drizzle.
 
 PostgreSQL wiring:
+
+Install the optional PostgreSQL adapter peers alongside `qffect` before using this subpath:
+
+```bash
+pnpm add qffect @effect/sql-pg drizzle-orm
+```
 
 ```ts
 import { Layer, Redacted } from 'effect'

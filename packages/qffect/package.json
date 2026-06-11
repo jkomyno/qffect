@@ -48,12 +48,24 @@
     "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "devDependencies": {
-    "@effect/vitest": "catalog:"
+    "@effect/sql-pg": "catalog:",
+    "@effect/vitest": "catalog:",
+    "drizzle-orm": "catalog:"
   },
   "dependencies": {
-    "@effect/sql-pg": "catalog:",
-    "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "uniku": "catalog:"
+  },
+  "peerDependencies": {
+    "@effect/sql-pg": "catalog:",
+    "drizzle-orm": "catalog:"
+  },
+  "peerDependenciesMeta": {
+    "@effect/sql-pg": {
+      "optional": true
+    },
+    "drizzle-orm": {
+      "optional": true
+    }
   }
 }
