@@ -8,7 +8,6 @@ import {
   Layer,
   Random,
   Ref,
-  Schedule,
   Schema,
   SchemaIssue,
   Stream,
@@ -438,13 +437,11 @@ const keepClaimAlive = Effect.fn('Qffect.keepClaimAlive')(function* (
   while (true) {
     yield* Effect.sleep(interval)
     const now = yield* DateTime.now
-    const outcome = yield* storage
-      .heartbeat({
-        ...claimFor(record),
-        now,
-        leaseExpiresAt: DateTime.addDuration(now, leaseDuration),
-      })
-      .pipe(Effect.retry(Schedule.spaced(Duration.seconds(1))))
+    const outcome = yield* storage.heartbeat({
+      ...claimFor(record),
+      now,
+      leaseExpiresAt: DateTime.addDuration(now, leaseDuration),
+    })
     if (outcome === 'stale') {
       return
     }

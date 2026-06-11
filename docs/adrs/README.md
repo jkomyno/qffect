@@ -14,15 +14,16 @@ Use sequential numbers. Keep each ADR focused on one durable decision.
 
 ## Index
 
-| ADR                                                                | Status   | Title                                                   |
-| ------------------------------------------------------------------ | -------- | ------------------------------------------------------- |
-| [ADR-0001](./ADR-0001-record-architecture-decisions.md)            | Accepted | Record architecture decisions                           |
-| [ADR-0002](./ADR-0002-adopt-effect-v4-beta.md)                     | Accepted | Adopt Effect v4 beta                                    |
-| [ADR-0003](./ADR-0003-vendor-effect-reference.md)                  | Accepted | Vendor Effect as a read-only reference                  |
-| [ADR-0004](./ADR-0004-vendor-drizzle-orm-reference.md)             | Accepted | Vendor Drizzle ORM as a read-only reference             |
-| [ADR-0005](./ADR-0005-link-claude-guidance-to-agents.md)           | Accepted | Link Claude guidance to agent guidance                  |
-| [ADR-0006](./ADR-0006-initial-durable-queue-architecture.md)       | Accepted | Set the initial durable queue architecture posture      |
-| [ADR-0007](./ADR-0007-define-high-level-effect-api.md)             | Accepted | Define the high-level Effect API                        |
-| [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)           | Accepted | Design the minimal in-memory queue                      |
-| [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) | Accepted | Configure the queue runtime through injectable services |
-| [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md)    | Accepted | Productionize storage with PostgreSQL                   |
+| ADR                                                                      | Status   | Title                                                     |
+| ------------------------------------------------------------------------ | -------- | --------------------------------------------------------- |
+| [ADR-0001](./ADR-0001-record-architecture-decisions.md)                  | Accepted | Record architecture decisions                             |
+| [ADR-0002](./ADR-0002-adopt-effect-v4-beta.md)                           | Accepted | Adopt Effect v4 beta                                      |
+| [ADR-0003](./ADR-0003-vendor-effect-reference.md)                        | Accepted | Vendor Effect as a read-only reference                    |
+| [ADR-0004](./ADR-0004-vendor-drizzle-orm-reference.md)                   | Accepted | Vendor Drizzle ORM as a read-only reference               |
+| [ADR-0005](./ADR-0005-link-claude-guidance-to-agents.md)                 | Accepted | Link Claude guidance to agent guidance                    |
+| [ADR-0006](./ADR-0006-initial-durable-queue-architecture.md)             | Accepted | Set the initial durable queue architecture posture        |
+| [ADR-0007](./ADR-0007-define-high-level-effect-api.md)                   | Accepted | Define the high-level Effect API                          |
+| [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)                 | Accepted | Design the minimal in-memory queue                        |
+| [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md)       | Accepted | Configure the queue runtime through injectable services   |
+| [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md)          | Accepted | Productionize storage with PostgreSQL                     |
+| [ADR-0011](./ADR-0011-storage-adapter-error-classification-and-retry.md) | Accepted | Storage adapter error classification and retry discipline |

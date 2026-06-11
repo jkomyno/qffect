@@ -1,4 +1,4 @@
-import { Schema } from 'effect'
+import { Schema, SchemaGetter } from 'effect'
 
 /** Raised when the input passed to `enqueue` fails Schema validation. `issues` lists every field-level issue. */
 export class EnqueueInputError extends Schema.TaggedErrorClass<EnqueueInputError>()('EnqueueInputError', {
@@ -30,7 +30,13 @@ export class UnknownQueueError extends Schema.TaggedErrorClass<UnknownQueueError
 
 /** Raised when a storage adapter operation fails. `operation` names the method that failed (e.g. `"enqueue"`, `"claim"`). */
 export class QffectStorageError extends Schema.TaggedErrorClass<QffectStorageError>()('QffectStorageError', {
-  cause: Schema.optionalKey(Schema.Defect()),
+  cause: Schema.optionalKey(Schema.Defect()).pipe(
+    Schema.encodeTo(Schema.optionalKey(Schema.Defect()), {
+      // Decoding widens encoded defect JSON back to the runtime `unknown` cause type.
+      decode: SchemaGetter.passthroughSupertype<Schema.Json, unknown>(),
+      encode: SchemaGetter.omit(),
+    }),
+  ),
   message: Schema.String,
   operation: Schema.String,
 }) {}

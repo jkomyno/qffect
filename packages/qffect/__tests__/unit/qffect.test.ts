@@ -227,6 +227,25 @@ describe('Qffect memory runtime', () => {
     }).pipe(Effect.provide(QffectStorageMemory)),
   )
 
+  it('omits storage error causes from Schema encoding', () => {
+    const cause = new Error('database params: secret-token')
+    const error = new QffectStorageError({
+      cause,
+      operation: 'enqueue',
+      message: 'PostgreSQL storage operation failed: enqueue',
+    })
+
+    assert.strictEqual(error.cause, cause)
+
+    const encoded = Schema.encodeSync(QffectStorageError)(error)
+    assert.deepStrictEqual(encoded, {
+      _tag: 'QffectStorageError',
+      message: 'PostgreSQL storage operation failed: enqueue',
+      operation: 'enqueue',
+    })
+    assert.notInclude(JSON.stringify(encoded), 'secret-token')
+  })
+
   it.effect('uses runtime-provided release due time in memory storage', () =>
     Effect.gen(function* () {
       const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')

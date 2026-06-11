@@ -407,12 +407,12 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(appLayer)),
   )
 
-  it.effect('sanitizes storage error causes before crossing the adapter boundary', () =>
+  it.effect('surfaces duplicate enqueues as a QffectStorageError with a safe Schema-encoded cause', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
       const record: StoredJobRecord = {
-        ...makeRecord('job-duplicate-secret'),
-        input: { value: 'super-secret-token' },
+        ...makeRecord('job-duplicate'),
+        input: { value: 'secret' },
       }
 
       yield* storage.enqueue({ record })
@@ -420,10 +420,12 @@ describe('QffectStoragePostgres', () => {
 
       assert.instanceOf(error, QffectStorageError)
       assert.strictEqual(error.operation, 'enqueue')
-      const serializedCause = JSON.stringify(error.cause).toLowerCase()
-      assert.notInclude(serializedCause, 'super-secret-token')
-      assert.notInclude(serializedCause, 'insert')
-      assert.notInclude(serializedCause, 'qffect_jobs')
+
+      // cause is preserved at runtime, but the public encoded shape omits adapter internals.
+      assert.isDefined(error.cause)
+      const encoded = Schema.encodeSync(QffectStorageError)(error)
+      assert.notProperty(encoded, 'cause')
+      assert.notInclude(JSON.stringify(encoded), 'secret')
     }).pipe(Effect.provide(StorageLayer)),
   )
 

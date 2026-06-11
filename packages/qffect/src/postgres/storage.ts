@@ -59,9 +59,12 @@ const queuesByName = (queues: readonly ClaimStorageRequest['queues'][number][]) 
   return sorted
 }
 
-const claimRetryPolicy = {
-  times: 2,
-  schedule: Schedule.spaced(Duration.millis(25)),
+// Jittered exponential backoff: ~1s, 2s, 4s — ~7s worst case before jitter.
+// The budget must stay below leaseDuration - heartbeatInterval (20s at the
+// defaults) so heartbeat retries can never outlive the lease they renew.
+const transientRetryPolicy = {
+  times: 3,
+  schedule: Schedule.jittered(Schedule.exponential(Duration.seconds(1))),
   while: isRetryableStorageCause,
 } as const
 
@@ -77,7 +80,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         yield* db
           .insert(qffectJobs)
           .values(values)
-          .pipe(Effect.mapError(toStorageError('enqueue')))
+          .pipe(Effect.mapError((cause) => toStorageError('enqueue', cause)))
         return { jobId: record.jobId, outcome: 'enqueued' }
       }
 
@@ -89,7 +92,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
           where: isNotNull(qffectJobs.idempotencyKey),
         })
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.mapError(toStorageError('enqueue')))
+        .pipe(Effect.mapError((cause) => toStorageError('enqueue', cause)))
 
       if (inserted.length === 1) {
         return { jobId: record.jobId, outcome: 'enqueued' }
@@ -100,7 +103,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         .from(qffectJobs)
         .where(and(eq(qffectJobs.jobName, record.jobName), eq(qffectJobs.idempotencyKey, record.idempotencyKey)))
         .limit(1)
-        .pipe(Effect.mapError(toStorageError('enqueue idempotent lookup')))
+        .pipe(Effect.mapError((cause) => toStorageError('enqueue idempotent lookup', cause)))
 
       if (existing === undefined) {
         return yield* new QffectStorageError({
@@ -200,7 +203,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
             return undefined
           }),
         )
-        .pipe(Effect.retry(claimRetryPolicy))
+        .pipe(Effect.retry(transientRetryPolicy))
         .pipe(catchStorageError('claim'))
     }),
 
@@ -216,7 +219,8 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.now))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.mapError(toStorageError('heartbeat')))
+        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(catchStorageError('heartbeat'))
 
       return yield* transitionResult('heartbeat', request.jobId, rows)
     }),
@@ -233,7 +237,8 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.completedAt))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.mapError(toStorageError('complete')))
+        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(catchStorageError('complete'))
 
       return yield* transitionResult('complete', request.jobId, rows)
     }),
@@ -252,7 +257,8 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.retriedAt))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.mapError(toStorageError('retry')))
+        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(catchStorageError('retry'))
 
       return yield* transitionResult('retry', request.jobId, rows)
     }),
@@ -271,7 +277,8 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.failedAt))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.mapError(toStorageError('fail')))
+        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(catchStorageError('fail'))
 
       return yield* transitionResult('fail', request.jobId, rows)
     }),
@@ -288,7 +295,8 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.releasedAt))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.mapError(toStorageError('release')))
+        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(catchStorageError('release'))
 
       return yield* transitionResult('release', request.jobId, rows)
     }),

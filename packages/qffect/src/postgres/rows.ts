@@ -52,7 +52,7 @@ export const toDbDate = DateTime.toDateUtc
 export const decodeClaimedJob = Effect.fn('QffectStoragePostgres.decodeClaimedJob')(function* (
   row: unknown,
 ): Effect.fn.Return<ClaimedJobRecord, QffectStorageError> {
-  const decoded = yield* decodeRow(row).pipe(Effect.mapError(toStorageError('decode claimed row')))
+  const decoded = yield* decodeRow(row).pipe(Effect.mapError((cause) => toStorageError('decode claimed row', cause)))
   const record = normalizeRow(decoded)
   if (
     record.state !== 'running' ||
@@ -97,7 +97,7 @@ const normalizeRow = (row: typeof JobRow.Type): StoredJobRecord => ({
 })
 
 export const toInsert = Effect.fn('QffectStoragePostgres.toInsert')(function* (record: StoredJobRecord) {
-  const input = yield* decodeJson(record.input).pipe(Effect.mapError(toStorageError('encode input')))
+  const input = yield* decodeJson(record.input).pipe(Effect.mapError((cause) => toStorageError('encode input', cause)))
   return {
     jobId: record.jobId,
     jobName: record.jobName,
@@ -119,13 +119,13 @@ export const toStoredFailure = Effect.fn('QffectStoragePostgres.toStoredFailure'
         kind: 'expected' as const,
         message: failure.message,
         error: jsonSafe(failure.error),
-      }).pipe(Effect.mapError(toStorageError('encode failure')))
+      }).pipe(Effect.mapError((cause) => toStorageError('encode failure', cause)))
     case 'defect':
       return yield* decodePersistedFailure({
         kind: 'defect' as const,
         message: failure.message,
         defect: jsonSafe(failure.defect),
-      }).pipe(Effect.mapError(toStorageError('encode failure')))
+      }).pipe(Effect.mapError((cause) => toStorageError('encode failure', cause)))
     case 'interrupted':
       return { kind: 'interrupted' as const, message: failure.message }
   }

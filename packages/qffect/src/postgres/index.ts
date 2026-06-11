@@ -1,8 +1,7 @@
 import * as Pg from '@effect/sql-pg/PgClient'
-import { Duration, Effect, Layer, Redacted } from 'effect'
+import { Cause, Duration, Effect, Layer, Redacted } from 'effect'
 import { QffectStorageError } from '../errors'
 import { QffectStorage } from '../storage'
-import { sanitizeStorageCause } from './errors'
 import { migrate } from './migrations'
 import { makeStorage } from './storage'
 
@@ -40,7 +39,7 @@ const mapLayerFailures = <E>(layer: Layer.Layer<QffectStorage, E>): Layer.Layer<
         QffectStorage,
         Effect.fail(
           new QffectStorageError({
-            cause: sanitizeStorageCause(cause),
+            cause: Cause.squash(cause),
             operation: 'postgres layer',
             message: 'PostgreSQL storage layer failed',
           }),
