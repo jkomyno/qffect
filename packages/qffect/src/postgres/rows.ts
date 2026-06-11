@@ -1,0 +1,163 @@
+import { DateTime, Effect, Schema } from 'effect'
+import { QffectStorageError } from '../errors'
+import type { JobFailure } from '../model'
+import type { ClaimedJobRecord, StoredJobRecord } from '../storage'
+import { toStorageError } from './errors'
+import { jobStates } from './schema'
+
+const JsonRecord = Schema.Json
+
+const PersistedFailure = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('expected'),
+    message: Schema.String,
+    error: JsonRecord,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('defect'),
+    message: Schema.String,
+    defect: JsonRecord,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('interrupted'),
+    message: Schema.String,
+  }),
+])
+
+const JobRow = Schema.Struct({
+  jobId: Schema.String,
+  jobName: Schema.String,
+  queueName: Schema.String,
+  input: Schema.Json,
+  state: Schema.Literals(jobStates),
+  attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  maxAttempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  enqueuedAt: Schema.DateTimeUtcFromDate,
+  runAt: Schema.DateTimeUtcFromDate,
+  completedAt: Schema.NullOr(Schema.DateTimeUtcFromDate),
+  failedAt: Schema.NullOr(Schema.DateTimeUtcFromDate),
+  idempotencyKey: Schema.NullOr(Schema.String),
+  failure: Schema.NullOr(PersistedFailure),
+  workerId: Schema.NullOr(Schema.String),
+  leaseToken: Schema.NullOr(Schema.String),
+  leaseExpiresAt: Schema.NullOr(Schema.DateTimeUtcFromDate),
+  lastHeartbeatAt: Schema.NullOr(Schema.DateTimeUtcFromDate),
+})
+
+const decodeRow = Schema.decodeUnknownEffect(JobRow)
+const decodeJson = Schema.decodeUnknownEffect(Schema.Json)
+const decodePersistedFailure = Schema.decodeUnknownEffect(PersistedFailure)
+
+export const toDbDate = DateTime.toDateUtc
+
+export const decodeClaimedJob = Effect.fn('QffectStoragePostgres.decodeClaimedJob')(function* (
+  row: unknown,
+): Effect.fn.Return<ClaimedJobRecord, QffectStorageError> {
+  const decoded = yield* decodeRow(row).pipe(Effect.mapError(toStorageError('decode claimed row')))
+  const record = normalizeRow(decoded)
+  if (
+    record.state !== 'running' ||
+    record.workerId === undefined ||
+    record.leaseToken === undefined ||
+    record.leaseExpiresAt === undefined ||
+    record.lastHeartbeatAt === undefined
+  ) {
+    return yield* new QffectStorageError({
+      operation: 'decode claimed row',
+      message: `Claimed job ${record.jobId} is missing lease metadata`,
+    })
+  }
+  return {
+    ...record,
+    state: 'running',
+    workerId: record.workerId,
+    leaseToken: record.leaseToken,
+    leaseExpiresAt: record.leaseExpiresAt,
+    lastHeartbeatAt: record.lastHeartbeatAt,
+  }
+})
+
+const normalizeRow = (row: typeof JobRow.Type): StoredJobRecord => ({
+  jobId: row.jobId,
+  jobName: row.jobName,
+  queueName: row.queueName,
+  input: row.input,
+  state: row.state,
+  attempt: row.attempt,
+  maxAttempts: row.maxAttempts,
+  enqueuedAt: row.enqueuedAt,
+  runAt: row.runAt,
+  ...(row.idempotencyKey !== null ? { idempotencyKey: row.idempotencyKey } : undefined),
+  ...(row.failure !== null ? { failure: row.failure as JobFailure } : undefined),
+  ...(row.completedAt !== null ? { completedAt: row.completedAt } : undefined),
+  ...(row.failedAt !== null ? { failedAt: row.failedAt } : undefined),
+  ...(row.workerId !== null ? { workerId: row.workerId } : undefined),
+  ...(row.leaseToken !== null ? { leaseToken: row.leaseToken } : undefined),
+  ...(row.leaseExpiresAt !== null ? { leaseExpiresAt: row.leaseExpiresAt } : undefined),
+  ...(row.lastHeartbeatAt !== null ? { lastHeartbeatAt: row.lastHeartbeatAt } : undefined),
+})
+
+export const toInsert = Effect.fn('QffectStoragePostgres.toInsert')(function* (record: StoredJobRecord) {
+  const input = yield* decodeJson(record.input).pipe(Effect.mapError(toStorageError('encode input')))
+  return {
+    jobId: record.jobId,
+    jobName: record.jobName,
+    queueName: record.queueName,
+    input,
+    state: record.state,
+    attempt: record.attempt,
+    maxAttempts: record.maxAttempts,
+    enqueuedAt: toDbDate(record.enqueuedAt),
+    runAt: toDbDate(record.runAt),
+    idempotencyKey: record.idempotencyKey ?? null,
+  }
+})
+
+export const toStoredFailure = Effect.fn('QffectStoragePostgres.toStoredFailure')(function* (failure: JobFailure) {
+  switch (failure.kind) {
+    case 'expected':
+      return yield* decodePersistedFailure({
+        kind: 'expected' as const,
+        message: failure.message,
+        error: jsonSafe(failure.error),
+      }).pipe(Effect.mapError(toStorageError('encode failure')))
+    case 'defect':
+      return yield* decodePersistedFailure({
+        kind: 'defect' as const,
+        message: failure.message,
+        defect: jsonSafe(failure.defect),
+      }).pipe(Effect.mapError(toStorageError('encode failure')))
+    case 'interrupted':
+      return { kind: 'interrupted' as const, message: failure.message }
+  }
+})
+
+const jsonSafe = (value: unknown): Schema.Json => {
+  const seen = new WeakSet<object>()
+  const convert = (input: unknown): Schema.Json => {
+    if (input === null || typeof input === 'string' || typeof input === 'number' || typeof input === 'boolean') {
+      return input
+    }
+    if (Array.isArray(input)) {
+      return input.map(convert)
+    }
+    if (input instanceof Error) {
+      return {
+        name: input.name,
+        message: input.message,
+        ...(input.cause !== undefined ? { cause: convert(input.cause) } : undefined),
+      }
+    }
+    if (typeof input === 'object') {
+      if (seen.has(input)) {
+        return '[Circular]'
+      }
+      seen.add(input)
+      return Object.fromEntries(
+        Object.entries(input as Record<string, unknown>).map(([key, entry]) => [key, convert(entry)]),
+      )
+    }
+    return String(input)
+  }
+  return convert(value)
+}

@@ -29,6 +29,12 @@
       "import": "./build/memory.mjs",
       "default": "./build/memory.mjs"
     },
+    "./postgres": {
+      "qffect/source": "./src/postgres.ts",
+      "types": "./build/postgres.d.mts",
+      "import": "./build/postgres.mjs",
+      "default": "./build/postgres.mjs"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -38,12 +44,15 @@
     "check:exports": "attw --pack .",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "test": "vitest run",
-    "test:unit": "vitest run"
+    "test:unit": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:"
   },
   "dependencies": {
+    "@effect/sql-pg": "catalog:",
+    "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "uniku": "catalog:"
   }

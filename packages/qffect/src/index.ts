@@ -23,13 +23,27 @@ export {
   type WorkerEvent,
   type WorkerOptions,
 } from './model'
-export { Qffect, QffectPollInterval, type QffectOptions, type QffectService } from './runtime'
 export {
+  Qffect,
+  QffectHeartbeatInterval,
+  QffectLeaseDuration,
+  QffectPollInterval,
+  type QffectOptions,
+  type QffectService,
+} from './runtime'
+export {
+  type ClaimedJobRecord,
+  type ClaimTransitionResult,
   QffectStorage,
   type ClaimStorageRequest,
+  type CompleteStorageRequest,
   type EnqueueStorageRequest,
+  type FailStorageRequest,
+  type HeartbeatStorageRequest,
+  type JobClaim,
   type QffectStorageService,
   type QueueClaimPolicy,
+  type ReleaseStorageRequest,
   type RetryStorageRequest,
   type StoredJobRecord,
   type StoredJobState,

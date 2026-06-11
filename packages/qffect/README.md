@@ -8,7 +8,7 @@
 
 The runtime is Effect-first. Job inputs cross a Schema boundary before enqueueing — storage persists the input's _encoded_ (serializable) form and workers decode it back through the job's codec before running — expected failures stay in typed Effect error channels, and workers emit structured lifecycle events.
 
-`Qffect.layer({ jobs, queues })` owns the job registry, validation, tracing spans, and worker orchestration. Storage stays behind the `QffectStorage` port. The first adapter, `QffectStorageMemory`, stores records in process-local memory and is suitable for tests, demos, and local development.
+`Qffect.layer({ jobs, queues })` owns the job registry, validation, tracing spans, and worker orchestration. Storage stays behind the `QffectStorage` port. `QffectStorageMemory` stores records in process-local memory for tests, demos, and local development. `QffectStoragePostgres` provides the first durable production adapter.
 
 ## Usage
 
@@ -72,6 +72,8 @@ Cross-cutting configuration lives in Effect services and references with default
 
 - `QffectIdGenerator` — `() => Effect.Effect<JobId>`, defaults to a ULID derived from `DateTime.now` (via `uniku/ulid`). The generator reads the Effect clock when invoked.
 - `QffectPollInterval` — `Duration`, defaults to one second. Workers sleep this long after a poll that found no due jobs; the sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
+- `QffectLeaseDuration` — `Duration`, defaults to 30 seconds. Durable storage adapters use it when claiming a job.
+- `QffectHeartbeatInterval` — `Duration`, defaults to 10 seconds. Workers extend active durable claims at this interval while a job is running.
 
 ```ts
 import { DateTime, Duration, Effect, Layer } from 'effect'
@@ -111,8 +113,22 @@ All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 
 - `qffect` — the core API: `Qffect`, `defineJob`, `defineQueue`, `QffectStorage` (the storage port), `QffectIdGenerator`, `QffectPollInterval`, errors, and public types.
 - `qffect/memory` — `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory.
+- `qffect/postgres` — `QffectStoragePostgres`, a PostgreSQL storage adapter backed by Effect SQL and Drizzle.
 
-Storage adapters implement the `QffectStorage` port (`enqueue`, `claim`, `complete`, `retry`, `fail`, `release` over `StoredJobRecord`). The required state transition for each method is documented on `QffectStorageService`; the runtime owns all transition decisions (including the next attempt number), so adapters only persist them. Adapters must not leak infrastructure types into domain modules.
+PostgreSQL wiring:
+
+```ts
+import { Layer } from 'effect'
+import { Qffect } from 'qffect'
+import { QffectStoragePostgres } from 'qffect/postgres'
+
+const AppLayer = Qffect.layer({
+  jobs: [SendEmail],
+  queues: [EmailQueue],
+}).pipe(Layer.provide(QffectStoragePostgres.layerUrl('postgres://qffect:qffect@localhost:55432/qffect_test')))
+```
+
+Storage adapters implement the `QffectStorage` port (`enqueue`, lease-aware `claim`, `heartbeat`, `complete`, `retry`, `fail`, `release` over `StoredJobRecord`). The required state transition for each method is documented on `QffectStorageService`; the runtime owns all transition decisions (including the next attempt number), so adapters only persist them. Durable settlement methods are conditional on the current claim's lease token, so stale workers cannot complete, retry, fail, or release records reclaimed by another worker. Adapters must not leak infrastructure types into domain modules.
 
 ## Development
 
@@ -120,4 +136,5 @@ Useful package scripts:
 
 - `pnpm --filter qffect typecheck`
 - `pnpm --filter qffect test`
+- `docker compose up postgres -d --wait && pnpm --filter qffect test:integration`
 - `pnpm --filter qffect build`

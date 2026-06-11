@@ -1,0 +1,242 @@
+import { and, asc, eq, gt, isNotNull, lte, or, sql } from 'drizzle-orm'
+import * as PgDrizzle from 'drizzle-orm/effect-postgres'
+import { DateTime, Effect } from 'effect'
+import { QffectStorageError } from '../errors'
+import type { EnqueueResult, JobId } from '../model'
+import {
+  QffectStorage,
+  type ClaimedJobRecord,
+  type ClaimTransitionResult,
+  type ClaimStorageRequest,
+  type CompleteStorageRequest,
+  type EnqueueStorageRequest,
+  type FailStorageRequest,
+  type HeartbeatStorageRequest,
+  type ReleaseStorageRequest,
+  type RetryStorageRequest,
+} from '../storage'
+import { toStorageError, transitionResult } from './errors'
+import { decodeClaimedJob, toDbDate, toInsert, toStoredFailure } from './rows'
+import { qffectJobs } from './schema'
+
+const claimMatches = (
+  request: { readonly jobId: JobId; readonly workerId: string; readonly leaseToken: string },
+  validAt: DateTime.Utc,
+) =>
+  and(
+    eq(qffectJobs.jobId, request.jobId),
+    eq(qffectJobs.state, 'running'),
+    eq(qffectJobs.workerId, request.workerId),
+    eq(qffectJobs.leaseToken, request.leaseToken),
+    gt(qffectJobs.leaseExpiresAt, toDbDate(validAt)),
+  )
+
+const clearClaim = {
+  workerId: null,
+  leaseToken: null,
+  leaseExpiresAt: null,
+  lastHeartbeatAt: null,
+} as const
+
+export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(function* () {
+  const db = yield* PgDrizzle.makeWithDefaults()
+
+  return QffectStorage.of({
+    enqueue: Effect.fn('QffectStoragePostgres.enqueue')(function* ({
+      record,
+    }: EnqueueStorageRequest): Effect.fn.Return<EnqueueResult, QffectStorageError> {
+      const values = yield* toInsert(record)
+      if (record.idempotencyKey === undefined) {
+        yield* db
+          .insert(qffectJobs)
+          .values(values)
+          .pipe(Effect.mapError(toStorageError('enqueue')))
+        return { jobId: record.jobId, outcome: 'enqueued' }
+      }
+
+      const inserted = yield* db
+        .insert(qffectJobs)
+        .values(values)
+        .onConflictDoNothing({
+          target: [qffectJobs.jobName, qffectJobs.idempotencyKey],
+          where: isNotNull(qffectJobs.idempotencyKey),
+        })
+        .returning({ jobId: qffectJobs.jobId })
+        .pipe(Effect.mapError(toStorageError('enqueue')))
+
+      if (inserted.length === 1) {
+        return { jobId: record.jobId, outcome: 'enqueued' }
+      }
+
+      const [existing] = yield* db
+        .select({ jobId: qffectJobs.jobId })
+        .from(qffectJobs)
+        .where(and(eq(qffectJobs.jobName, record.jobName), eq(qffectJobs.idempotencyKey, record.idempotencyKey)))
+        .limit(1)
+        .pipe(Effect.mapError(toStorageError('enqueue idempotent lookup')))
+
+      if (existing === undefined) {
+        return yield* new QffectStorageError({
+          operation: 'enqueue',
+          message: `Idempotency conflict did not resolve for job ${record.jobId}`,
+        })
+      }
+
+      return { jobId: existing.jobId, outcome: 'idempotent' }
+    }),
+
+    claim: Effect.fn('QffectStoragePostgres.claim')(function* (
+      request: ClaimStorageRequest,
+    ): Effect.fn.Return<ClaimedJobRecord | undefined, QffectStorageError> {
+      return yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            for (const queue of request.queues) {
+              yield* tx.execute(sql`select pg_advisory_xact_lock(746339, hashtext(${queue.name}))`)
+              const running = yield* tx.$count(
+                qffectJobs,
+                and(
+                  eq(qffectJobs.queueName, queue.name),
+                  eq(qffectJobs.state, 'running'),
+                  gt(qffectJobs.leaseExpiresAt, toDbDate(request.now)),
+                ),
+              )
+              if (running >= queue.concurrency) {
+                continue
+              }
+
+              const [candidate] = yield* tx
+                .select()
+                .from(qffectJobs)
+                .where(
+                  and(
+                    eq(qffectJobs.queueName, queue.name),
+                    or(
+                      and(eq(qffectJobs.state, 'queued'), lte(qffectJobs.runAt, toDbDate(request.now))),
+                      and(eq(qffectJobs.state, 'running'), lte(qffectJobs.leaseExpiresAt, toDbDate(request.now))),
+                    ),
+                  ),
+                )
+                .orderBy(asc(qffectJobs.runAt), asc(qffectJobs.enqueuedAt), asc(qffectJobs.jobId))
+                .limit(1)
+                .for('update', { skipLocked: true })
+
+              if (candidate === undefined) {
+                continue
+              }
+
+              const [claimed] = yield* tx
+                .update(qffectJobs)
+                .set({
+                  state: 'running',
+                  workerId: request.workerId,
+                  leaseToken: request.leaseToken,
+                  leaseExpiresAt: toDbDate(request.leaseExpiresAt),
+                  lastHeartbeatAt: toDbDate(request.now),
+                })
+                .where(eq(qffectJobs.jobId, candidate.jobId))
+                .returning()
+
+              if (claimed === undefined) {
+                return undefined
+              }
+
+              return yield* decodeClaimedJob(claimed)
+            }
+
+            return undefined
+          }),
+        )
+        .pipe(Effect.mapError(toStorageError('claim')))
+    }),
+
+    heartbeat: Effect.fn('QffectStoragePostgres.heartbeat')(function* (
+      request: HeartbeatStorageRequest,
+    ): Effect.fn.Return<ClaimTransitionResult, QffectStorageError> {
+      const rows = yield* db
+        .update(qffectJobs)
+        .set({
+          workerId: request.workerId,
+          leaseExpiresAt: toDbDate(request.leaseExpiresAt),
+          lastHeartbeatAt: toDbDate(request.now),
+        })
+        .where(claimMatches(request, request.now))
+        .returning({ jobId: qffectJobs.jobId })
+        .pipe(Effect.mapError(toStorageError('heartbeat')))
+
+      return yield* transitionResult('heartbeat', request.jobId, rows)
+    }),
+
+    complete: Effect.fn('QffectStoragePostgres.complete')(function* (
+      request: CompleteStorageRequest,
+    ): Effect.fn.Return<ClaimTransitionResult, QffectStorageError> {
+      const rows = yield* db
+        .update(qffectJobs)
+        .set({
+          ...clearClaim,
+          state: 'completed',
+          completedAt: toDbDate(request.completedAt),
+        })
+        .where(claimMatches(request, request.completedAt))
+        .returning({ jobId: qffectJobs.jobId })
+        .pipe(Effect.mapError(toStorageError('complete')))
+
+      return yield* transitionResult('complete', request.jobId, rows)
+    }),
+
+    retry: Effect.fn('QffectStoragePostgres.retry')(function* (
+      request: RetryStorageRequest,
+    ): Effect.fn.Return<ClaimTransitionResult, QffectStorageError> {
+      const rows = yield* db
+        .update(qffectJobs)
+        .set({
+          ...clearClaim,
+          state: 'queued',
+          attempt: request.attempt,
+          runAt: toDbDate(request.runAt),
+          failure: null,
+        })
+        .where(claimMatches(request, request.retriedAt))
+        .returning({ jobId: qffectJobs.jobId })
+        .pipe(Effect.mapError(toStorageError('retry')))
+
+      return yield* transitionResult('retry', request.jobId, rows)
+    }),
+
+    fail: Effect.fn('QffectStoragePostgres.fail')(function* (
+      request: FailStorageRequest,
+    ): Effect.fn.Return<ClaimTransitionResult, QffectStorageError> {
+      const failure = yield* toStoredFailure(request.failure)
+      const rows = yield* db
+        .update(qffectJobs)
+        .set({
+          ...clearClaim,
+          state: 'failed',
+          failedAt: toDbDate(request.failedAt),
+          failure,
+        })
+        .where(claimMatches(request, request.failedAt))
+        .returning({ jobId: qffectJobs.jobId })
+        .pipe(Effect.mapError(toStorageError('fail')))
+
+      return yield* transitionResult('fail', request.jobId, rows)
+    }),
+
+    release: Effect.fn('QffectStoragePostgres.release')(function* (
+      request: ReleaseStorageRequest,
+    ): Effect.fn.Return<ClaimTransitionResult, QffectStorageError> {
+      const rows = yield* db
+        .update(qffectJobs)
+        .set({
+          ...clearClaim,
+          state: 'queued',
+          runAt: toDbDate(request.releasedAt),
+        })
+        .where(claimMatches(request, request.releasedAt))
+        .returning({ jobId: qffectJobs.jobId })
+        .pipe(Effect.mapError(toStorageError('release')))
+
+      return yield* transitionResult('release', request.jobId, rows)
+    }),
+  })
+})

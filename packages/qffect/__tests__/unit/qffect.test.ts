@@ -1,7 +1,16 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Cause, DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
-import { EnqueueInputError, InvalidDefinitionError, Qffect, QffectIdGenerator, defineJob, defineQueue } from 'src'
+import {
+  EnqueueInputError,
+  InvalidDefinitionError,
+  Qffect,
+  QffectIdGenerator,
+  QffectStorage,
+  defineJob,
+  defineQueue,
+} from 'src'
+import type { ClaimedJobRecord } from 'src'
 import { QffectStorageMemory } from 'src/memory'
 
 const PdfQueue = defineQueue({
@@ -190,6 +199,70 @@ describe('Qffect memory runtime', () => {
       const claimed = events.find((event) => event.type === 'job.claimed')
       assert.strictEqual(claimed?.jobId, result.jobId)
     }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('emits job.lost and keeps polling when settlement finds a stale claim', () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')
+      const record: ClaimedJobRecord = {
+        jobId: 'job-lost',
+        jobName: SucceedJob.name,
+        queueName: PdfQueue.name,
+        input: { value: 'lost' },
+        state: 'running',
+        attempt: 1,
+        maxAttempts: 1,
+        enqueuedAt: now,
+        runAt: now,
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+        lastHeartbeatAt: now,
+      }
+      let claimed = false
+      const staleStorage = QffectStorage.of({
+        enqueue: Effect.fn('StaleSettlementStorage.enqueue')(() =>
+          Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' as const }),
+        ),
+        claim: Effect.fn('StaleSettlementStorage.claim')(() =>
+          Effect.sync(() => {
+            if (claimed) {
+              return undefined
+            }
+            claimed = true
+            return record
+          }),
+        ),
+        heartbeat: Effect.fn('StaleSettlementStorage.heartbeat')(() => Effect.succeed('applied' as const)),
+        complete: Effect.fn('StaleSettlementStorage.complete')(() => Effect.succeed('stale' as const)),
+        retry: Effect.fn('StaleSettlementStorage.retry')(() => Effect.succeed('stale' as const)),
+        fail: Effect.fn('StaleSettlementStorage.fail')(() => Effect.succeed('stale' as const)),
+        release: Effect.fn('StaleSettlementStorage.release')(() => Effect.succeed('stale' as const)),
+      })
+
+      const layer = Qffect.layer({
+        jobs: [SucceedJob],
+        queues: [PdfQueue],
+      }).pipe(Layer.provide(Layer.succeed(QffectStorage, staleStorage)))
+
+      const events = yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        return yield* qffect
+          .processJobs({ concurrency: 1, workerId: 'worker-a' })
+          .pipe(Stream.take(4), Stream.runCollect)
+      }).pipe(Effect.provide(layer))
+
+      assert.deepStrictEqual(
+        events.map((event) => event.type),
+        ['job.claimed', 'job.started', 'job.lost', 'worker.idle'],
+      )
+      const lost = events[2]
+      assert.strictEqual(lost?.type, 'job.lost')
+      if (lost?.type === 'job.lost') {
+        assert.strictEqual(lost.reason, 'stale-claim')
+        assert.strictEqual(lost.jobId, record.jobId)
+      }
+    }),
   )
 
   it.effect('emits typed failure events without failing the stream', () =>

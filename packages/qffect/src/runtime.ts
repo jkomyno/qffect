@@ -7,6 +7,7 @@ import {
   Inspectable,
   Layer,
   Ref,
+  Schedule,
   Schema,
   SchemaIssue,
   Stream,
@@ -28,6 +29,7 @@ import type {
 } from './model'
 import type { QueueClaimPolicy, StoredJobRecord } from './storage'
 import { QffectStorage, type QffectStorageService } from './storage'
+import type { ClaimedJobRecord } from './storage'
 
 /**
  * How long a worker sleeps after a poll that found no due jobs. Override with
@@ -37,6 +39,28 @@ export const QffectPollInterval: Context.Reference<Duration.Duration> = Context.
   'qffect/PollInterval',
   {
     defaultValue: () => Duration.seconds(1),
+  },
+)
+
+/**
+ * How long a durable claim stays valid without a heartbeat. Override with
+ * `Layer.succeed(QffectLeaseDuration, ...)` or `Effect.provideService`.
+ */
+export const QffectLeaseDuration: Context.Reference<Duration.Duration> = Context.Reference<Duration.Duration>(
+  'qffect/LeaseDuration',
+  {
+    defaultValue: () => Duration.seconds(30),
+  },
+)
+
+/**
+ * How often a running worker extends its current durable claim lease. Override
+ * with `Layer.succeed(QffectHeartbeatInterval, ...)` or `Effect.provideService`.
+ */
+export const QffectHeartbeatInterval: Context.Reference<Duration.Duration> = Context.Reference<Duration.Duration>(
+  'qffect/HeartbeatInterval',
+  {
+    defaultValue: () => Duration.seconds(10),
   },
 )
 
@@ -51,8 +75,8 @@ export interface QffectService {
     input: Input,
     options?: EnqueueOptions,
   ) => Effect.Effect<EnqueueResult, QffectEnqueueError, QffectIdGenerator>
-  readonly processJobs: (options?: WorkerOptions) => Stream.Stream<WorkerEvent, QffectWorkerError>
-  readonly runWorker: (options?: WorkerOptions) => Effect.Effect<void, QffectWorkerError>
+  readonly processJobs: (options?: WorkerOptions) => Stream.Stream<WorkerEvent, QffectWorkerError, QffectIdGenerator>
+  readonly runWorker: (options?: WorkerOptions) => Effect.Effect<void, QffectWorkerError, QffectIdGenerator>
 }
 
 export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qffect', {
@@ -79,6 +103,11 @@ interface Registry {
   readonly jobs: ReadonlyMap<string, AnyJobDefinition>
   readonly queues: ReadonlyMap<string, QueueDefinition>
 }
+
+type ClaimedJobRunOutcome =
+  | { readonly _tag: 'JobSucceeded' }
+  | { readonly _tag: 'JobFailed'; readonly cause: Cause.Cause<unknown> }
+  | { readonly _tag: 'ClaimLost' }
 
 const makeRegistry = (options: QffectOptions): Registry => ({
   jobs: new Map(options.jobs.map((job) => [job.name, job] as const)),
@@ -208,7 +237,7 @@ const processJobs = (
   registry: Registry,
   storage: QffectStorageService,
   options?: WorkerOptions,
-): Stream.Stream<WorkerEvent, QffectWorkerError> =>
+): Stream.Stream<WorkerEvent, QffectWorkerError, QffectIdGenerator> =>
   Stream.unwrap(
     Effect.gen(function* () {
       const queues = yield* resolveWorkerQueues(registry, options)
@@ -220,6 +249,7 @@ const processJobs = (
         type: 'worker.idle',
         queueNames: queues.map((queue) => queue.name),
       }
+      const workerId = options?.workerId ?? 'qffect-worker'
       // The idle sleep runs at the START of the poll that follows an empty one,
       // after `worker.idle` has already been emitted. Consumers pulling a finite
       // number of events (e.g. Stream.take under TestClock) never wait on it.
@@ -233,7 +263,7 @@ const processJobs = (
         if (yield* Ref.getAndSet(wasIdle, false)) {
           yield* Effect.sleep(yield* QffectPollInterval)
         }
-        const claimed = yield* claimDueJobs(storage, queues, concurrency)
+        const claimed = yield* claimDueJobs(storage, queues, concurrency, workerId)
         if (claimed.length === 0) {
           yield* Ref.set(wasIdle, true)
           return Stream.fromIterable([idleEvent])
@@ -252,11 +282,21 @@ const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
   storage: QffectStorageService,
   queues: readonly QueueClaimPolicy[],
   limit: number,
+  workerId: string,
 ) {
-  const claimed: StoredJobRecord[] = []
+  const makeLeaseToken = yield* QffectIdGenerator
+  const leaseDuration = yield* QffectLeaseDuration
+  const claimed: ClaimedJobRecord[] = []
   while (claimed.length < limit) {
     const now = yield* DateTime.now
-    const record = yield* storage.claim({ queues, now })
+    const leaseToken = yield* makeLeaseToken()
+    const record = yield* storage.claim({
+      queues,
+      now,
+      workerId,
+      leaseToken,
+      leaseExpiresAt: DateTime.addDuration(now, leaseDuration),
+    })
     if (record === undefined) {
       break
     }
@@ -273,7 +313,7 @@ const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
  * consume queue capacity forever.
  */
 const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
-  (registry: Registry, storage: QffectStorageService, record: StoredJobRecord) =>
+  (registry: Registry, storage: QffectStorageService, record: ClaimedJobRecord) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const job = registry.jobs.get(record.jobName)
@@ -285,8 +325,9 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
             message: `Unknown job ${record.jobName}`,
             error: new UnknownJobError({ jobName: record.jobName }),
           }
-          yield* storage.fail(record.jobId, failure)
-          return [failedEvent(record, failure)]
+          const failedAt = yield* DateTime.now
+          const outcome = yield* storage.fail({ ...claimFor(record), failedAt, failure })
+          return [outcome === 'stale' ? lostEvent(record) : failedEvent(record, failure)]
         }
 
         const startedAt = yield* DateTime.now
@@ -300,16 +341,20 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
           ...(record.idempotencyKey !== undefined ? { idempotencyKey: record.idempotencyKey } : undefined),
         }
 
-        const terminal = yield* restore(decodeAndRunJob(job, record, ctx)).pipe(
-          Effect.withSpan(`qffect run ${record.jobName}`, { attributes: jobSpanAttributes(record) }),
-          Effect.matchCauseEffect({
-            onFailure: (cause) =>
-              Cause.hasInterruptsOnly(cause)
-                ? releaseClaim(storage, record)
-                : recordFailure(storage, job, record, cause),
-            onSuccess: () => recordCompletion(storage, record),
-          }),
-        )
+        const outcome = yield* restore(
+          Effect.raceFirst(
+            restore(decodeAndRunJob(job, record, ctx)).pipe(
+              Effect.withSpan(`qffect run ${record.jobName}`, { attributes: jobSpanAttributes(record) }),
+              Effect.matchCauseEffect({
+                onFailure: (cause) => Effect.succeed({ _tag: 'JobFailed' as const, cause }),
+                onSuccess: () => Effect.succeed({ _tag: 'JobSucceeded' as const }),
+              }),
+            ),
+            keepClaimAlive(storage, record).pipe(Effect.map(() => ({ _tag: 'ClaimLost' as const }))),
+          ),
+        ).pipe(Effect.onInterrupt(() => releaseClaimForInterrupt(storage, record)))
+
+        const terminal = yield* handleRunOutcome(storage, job, record, outcome)
 
         return [
           {
@@ -331,6 +376,53 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
     ),
 )
 
+const handleRunOutcome = Effect.fn('Qffect.handleRunOutcome')(function* (
+  storage: QffectStorageService,
+  job: AnyJobDefinition,
+  record: ClaimedJobRecord,
+  outcome: ClaimedJobRunOutcome,
+): Effect.fn.Return<WorkerEvent, QffectWorkerError> {
+  switch (outcome._tag) {
+    case 'JobSucceeded':
+      return yield* recordCompletion(storage, record)
+    case 'JobFailed':
+      return yield* Cause.hasInterruptsOnly(outcome.cause)
+        ? releaseClaim(storage, record)
+        : recordFailure(storage, job, record, outcome.cause)
+    case 'ClaimLost':
+      return lostEvent(record)
+  }
+})
+
+const claimFor = (record: ClaimedJobRecord) => ({
+  jobId: record.jobId,
+  workerId: record.workerId,
+  leaseToken: record.leaseToken,
+  leaseExpiresAt: record.leaseExpiresAt,
+})
+
+const keepClaimAlive = Effect.fn('Qffect.keepClaimAlive')(function* (
+  storage: QffectStorageService,
+  record: ClaimedJobRecord,
+): Effect.fn.Return<void, QffectWorkerError> {
+  const interval = yield* QffectHeartbeatInterval
+  const leaseDuration = yield* QffectLeaseDuration
+  while (true) {
+    yield* Effect.sleep(interval)
+    const now = yield* DateTime.now
+    const outcome = yield* storage
+      .heartbeat({
+        ...claimFor(record),
+        now,
+        leaseExpiresAt: DateTime.addDuration(now, leaseDuration),
+      })
+      .pipe(Effect.retry(Schedule.spaced(Duration.seconds(1))))
+    if (outcome === 'stale') {
+      return
+    }
+  }
+})
+
 /**
  * Decodes the persisted (encoded) input through the job's own codec, then
  * runs the job. A decode failure — e.g. a schema that evolved since the
@@ -348,14 +440,30 @@ const decodeAndRunJob = (job: AnyJobDefinition, record: StoredJobRecord, ctx: Jo
 /** Returns an interrupted claim to `queued` without consuming an attempt, then resumes interruption. */
 const releaseClaim = (
   storage: QffectStorageService,
-  record: StoredJobRecord,
-): Effect.Effect<never, QffectWorkerError> => storage.release(record.jobId).pipe(Effect.flatMap(() => Effect.interrupt))
+  record: ClaimedJobRecord,
+): Effect.Effect<never, QffectWorkerError> =>
+  Effect.gen(function* () {
+    yield* releaseClaimForInterrupt(storage, record)
+    return yield* Effect.interrupt
+  })
+
+const releaseClaimForInterrupt = Effect.fn('Qffect.releaseClaimForInterrupt')(function* (
+  storage: QffectStorageService,
+  record: ClaimedJobRecord,
+): Effect.fn.Return<void, QffectWorkerError> {
+  const releasedAt = yield* DateTime.now
+  yield* storage.release({ ...claimFor(record), releasedAt })
+})
 
 const recordCompletion = Effect.fn('Qffect.recordCompletion')(function* (
   storage: QffectStorageService,
-  record: StoredJobRecord,
+  record: ClaimedJobRecord,
 ): Effect.fn.Return<WorkerEvent, QffectWorkerError> {
-  yield* storage.complete(record.jobId)
+  const completedAt = yield* DateTime.now
+  const outcome = yield* storage.complete({ ...claimFor(record), completedAt })
+  if (outcome === 'stale') {
+    return lostEvent(record)
+  }
   return {
     type: 'job.completed',
     jobId: record.jobId,
@@ -368,7 +476,7 @@ const recordCompletion = Effect.fn('Qffect.recordCompletion')(function* (
 const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
   storage: QffectStorageService,
   job: AnyJobDefinition,
-  record: StoredJobRecord,
+  record: ClaimedJobRecord,
   cause: Cause.Cause<unknown>,
 ): Effect.fn.Return<WorkerEvent, QffectWorkerError> {
   const failure = jobFailureFromCause(cause)
@@ -378,14 +486,26 @@ const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
   // remaining attempts. (Pure interruptions never reach this function: the
   // worker releases those claims without consuming an attempt.)
   if (failure.kind !== 'expected' || record.attempt >= record.maxAttempts) {
-    yield* storage.fail(record.jobId, failure)
+    const failedAt = yield* DateTime.now
+    const outcome = yield* storage.fail({ ...claimFor(record), failedAt, failure })
+    if (outcome === 'stale') {
+      return lostEvent(record)
+    }
     return failedEvent(record, failure)
   }
 
   const now = yield* DateTime.now
   const delay = job.retry?.delay ?? job.queue.retry?.delay
   const nextRunAt = delay !== undefined ? DateTime.addDuration(now, delay) : now
-  yield* storage.retry(record.jobId, { attempt: record.attempt + 1, runAt: nextRunAt })
+  const outcome = yield* storage.retry({
+    ...claimFor(record),
+    retriedAt: now,
+    attempt: record.attempt + 1,
+    runAt: nextRunAt,
+  })
+  if (outcome === 'stale') {
+    return lostEvent(record)
+  }
   return {
     type: 'job.retrying',
     jobId: record.jobId,
@@ -403,6 +523,15 @@ const failedEvent = (record: StoredJobRecord, failure: JobFailure): WorkerEvent 
   queueName: record.queueName,
   attempt: record.attempt,
   failure,
+})
+
+const lostEvent = (record: StoredJobRecord): WorkerEvent => ({
+  type: 'job.lost',
+  jobId: record.jobId,
+  jobName: record.jobName,
+  queueName: record.queueName,
+  attempt: record.attempt,
+  reason: 'stale-claim',
 })
 
 const ensureRegisteredJob = (registry: Registry, jobName: string): Effect.Effect<AnyJobDefinition, UnknownJobError> => {

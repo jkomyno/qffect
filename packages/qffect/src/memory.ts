@@ -3,11 +3,36 @@ import { QffectStorageError } from './errors'
 import type { EnqueueResult, JobId } from './model'
 import {
   QffectStorage,
+  type ClaimedJobRecord,
+  type ClaimTransitionResult,
   type ClaimStorageRequest,
+  type CompleteStorageRequest,
   type EnqueueStorageRequest,
+  type FailStorageRequest,
+  type HeartbeatStorageRequest,
+  type JobClaim,
+  type ReleaseStorageRequest,
   type RetryStorageRequest,
   type StoredJobRecord,
 } from './storage'
+
+const clearClaim = (record: StoredJobRecord): StoredJobRecord => {
+  const {
+    lastHeartbeatAt: _lastHeartbeatAt,
+    leaseExpiresAt: _leaseExpiresAt,
+    leaseToken: _leaseToken,
+    workerId: _workerId,
+    ...rest
+  } = record
+  return rest
+}
+
+const hasActiveLease = (record: StoredJobRecord, now: DateTime.Utc): boolean =>
+  record.leaseExpiresAt !== undefined && DateTime.Order(record.leaseExpiresAt, now) > 0
+
+const isClaimable = (record: StoredJobRecord, now: DateTime.Utc): boolean =>
+  (record.state === 'queued' && DateTime.Order(record.runAt, now) <= 0) ||
+  (record.state === 'running' && !hasActiveLease(record, now))
 
 /**
  * In-memory storage adapter for tests, demos, and local development.
@@ -25,17 +50,26 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
     const idempotency = new Map<string, Map<string, JobId>>()
 
     const transition = (
-      operation: string,
-      jobId: JobId,
+      _operation: string,
+      claim: JobClaim,
+      validAt: DateTime.Utc,
       update: (record: StoredJobRecord) => StoredJobRecord,
-    ): Effect.Effect<void, QffectStorageError> =>
+    ): Effect.Effect<ClaimTransitionResult, QffectStorageError> =>
       Effect.suspend(() => {
-        const record = records.get(jobId)
+        const record = records.get(claim.jobId)
         if (!record) {
-          return Effect.fail(new QffectStorageError({ operation, message: `Unknown job ${jobId}` }))
+          return Effect.succeed('stale')
         }
-        records.set(jobId, update(record))
-        return Effect.void
+        if (
+          record.state !== 'running' ||
+          record.workerId !== claim.workerId ||
+          record.leaseToken !== claim.leaseToken ||
+          !hasActiveLease(record, validAt)
+        ) {
+          return Effect.succeed('stale')
+        }
+        records.set(claim.jobId, update(record))
+        return Effect.succeed('applied')
       })
 
     return QffectStorage.of({
@@ -56,27 +90,31 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
         }),
       ),
       claim: Effect.fn('QffectStorageMemory.claim')((request: ClaimStorageRequest) =>
-        Effect.sync((): StoredJobRecord | undefined => {
+        Effect.sync((): ClaimedJobRecord | undefined => {
           // Remaining claimable slots per requested queue, after running jobs.
           const capacity = new Map(request.queues.map((queue) => [queue.name, queue.concurrency] as const))
           for (const record of records.values()) {
-            if (record.state === 'running' && capacity.has(record.queueName)) {
+            if (record.state === 'running' && hasActiveLease(record, request.now) && capacity.has(record.queueName)) {
               capacity.set(record.queueName, (capacity.get(record.queueName) ?? 0) - 1)
             }
           }
 
           for (const record of records.values()) {
-            if (record.state !== 'queued') {
-              continue
-            }
             const remaining = capacity.get(record.queueName)
             if (remaining === undefined || remaining <= 0) {
               continue
             }
-            if (DateTime.Order(record.runAt, request.now) > 0) {
+            if (!isClaimable(record, request.now)) {
               continue
             }
-            const claimed: StoredJobRecord = { ...record, state: 'running' }
+            const claimed: ClaimedJobRecord = {
+              ...record,
+              state: 'running',
+              workerId: request.workerId,
+              leaseToken: request.leaseToken,
+              leaseExpiresAt: request.leaseExpiresAt,
+              lastHeartbeatAt: request.now,
+            }
             records.set(claimed.jobId, claimed)
             return claimed
           }
@@ -84,31 +122,46 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           return undefined
         }),
       ),
-      complete: Effect.fn('QffectStorageMemory.complete')((jobId: JobId) =>
-        transition('complete', jobId, (record) => ({
+      heartbeat: Effect.fn('QffectStorageMemory.heartbeat')((request: HeartbeatStorageRequest) =>
+        transition('heartbeat', request, request.now, (record) => ({
           ...record,
+          workerId: request.workerId,
+          leaseToken: request.leaseToken,
+          leaseExpiresAt: request.leaseExpiresAt,
+          lastHeartbeatAt: request.now,
+        })),
+      ),
+      complete: Effect.fn('QffectStorageMemory.complete')((request: CompleteStorageRequest) =>
+        transition('complete', request, request.completedAt, (record) => ({
+          ...clearClaim(record),
           state: 'completed',
+          completedAt: request.completedAt,
         })),
       ),
-      retry: Effect.fn('QffectStorageMemory.retry')((jobId: JobId, retry: RetryStorageRequest) =>
-        transition('retry', jobId, (record) => ({
-          ...record,
-          state: 'queued',
-          attempt: retry.attempt,
-          runAt: retry.runAt,
-        })),
+      retry: Effect.fn('QffectStorageMemory.retry')((retry: RetryStorageRequest) =>
+        transition('retry', retry, retry.retriedAt, (record) => {
+          const { failure: _failure, ...retryable } = clearClaim(record)
+          return {
+            ...retryable,
+            state: 'queued',
+            attempt: retry.attempt,
+            runAt: retry.runAt,
+          }
+        }),
       ),
-      fail: Effect.fn('QffectStorageMemory.fail')((jobId: JobId, failure) =>
-        transition('fail', jobId, (record) => ({
-          ...record,
+      fail: Effect.fn('QffectStorageMemory.fail')((request: FailStorageRequest) =>
+        transition('fail', request, request.failedAt, (record) => ({
+          ...clearClaim(record),
           state: 'failed',
-          failure,
+          failedAt: request.failedAt,
+          failure: request.failure,
         })),
       ),
-      release: Effect.fn('QffectStorageMemory.release')((jobId: JobId) =>
-        transition('release', jobId, (record) => ({
-          ...record,
+      release: Effect.fn('QffectStorageMemory.release')((request: ReleaseStorageRequest) =>
+        transition('release', request, request.releasedAt, (record) => ({
+          ...clearClaim(record),
           state: 'queued',
+          runAt: request.releasedAt,
         })),
       ),
     })

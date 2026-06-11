@@ -6,7 +6,7 @@ The project is intended to model queue definitions, jobs, retries, scheduling, p
 
 ## Status
 
-This repository contains the project conventions, architecture records, vendored source references, baseline TypeScript monorepo tooling, and the first single-process in-memory runtime slice. Durable SQL-backed runtimes are still future work.
+This repository contains the project conventions, architecture records, vendored source references, baseline TypeScript monorepo tooling, the single-process in-memory runtime slice, and the first PostgreSQL-backed durable storage adapter.
 
 ## Architecture Posture
 
@@ -39,7 +39,7 @@ pnpm build
 
 - `docs/adrs/`: architecture decision records.
 - `docs/vendoring.md`: vendored reference provenance and refresh process.
-- `packages/qffect`: queue definitions, runtime service, and in-memory storage adapter.
+- `packages/qffect`: queue definitions, runtime service, in-memory storage adapter, and PostgreSQL storage adapter.
 - `packages/examples`: reusable example job definitions, runnable demos, and integration tests.
 - `vendor/effect`: pinned Effect source reference.
 - `vendor/drizzle-orm`: pinned Drizzle ORM source reference.

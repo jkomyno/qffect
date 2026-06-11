@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: qffect_test
+      POSTGRES_PASSWORD: qffect
+      POSTGRES_USER: qffect
+    ports:
+      - '55432:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U qffect -d qffect_test']
+      interval: 2s
+      timeout: 5s
+      retries: 20

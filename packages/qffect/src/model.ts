@@ -122,6 +122,14 @@ export type WorkerEvent =
       readonly failure: JobFailure
     }
   | {
+      readonly type: 'job.lost'
+      readonly jobId: JobId
+      readonly jobName: string
+      readonly queueName: string
+      readonly attempt: number
+      readonly reason: 'stale-claim'
+    }
+  | {
       readonly type: 'worker.idle'
       readonly queueNames: readonly string[]
     }
@@ -131,6 +139,8 @@ export interface WorkerOptions {
   readonly queues?: readonly QueueDefinition[]
   /** Local processing parallelism; defaults to the sum of the polled queues' concurrency. */
   readonly concurrency?: number
+  /** Durable worker identity stored with claims; defaults to `"qffect-worker"`. */
+  readonly workerId?: string
 }
 
 /**

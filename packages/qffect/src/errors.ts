@@ -30,6 +30,7 @@ export class UnknownQueueError extends Schema.TaggedErrorClass<UnknownQueueError
 
 /** Raised when a storage adapter operation fails. `operation` names the method that failed (e.g. `"enqueue"`, `"claim"`). */
 export class QffectStorageError extends Schema.TaggedErrorClass<QffectStorageError>()('QffectStorageError', {
+  cause: Schema.optionalKey(Schema.Defect()),
   message: Schema.String,
   operation: Schema.String,
 }) {}
