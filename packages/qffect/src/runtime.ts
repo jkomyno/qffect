@@ -628,17 +628,10 @@ const renderFailureValue = (value: unknown): string => {
     const fields = Inspectable.toStringUnknown(value, 0)
     return fields === '{}' ? head : `${head} ${fields}`
   }
-  if (isErrorLike(value)) {
-    // Error-shaped values that do not extend Error, e.g. SchemaError.
+  if (Schema.isSchemaError(value)) {
+    // SchemaError does not extend Error, but its `message` getter already
+    // renders the full issue tree — better than a structural dump.
     return `${value.name}: ${value.message}`
   }
   return Inspectable.toStringUnknown(value, 0)
 }
-
-const isErrorLike = (value: unknown): value is { readonly name: string; readonly message: string } =>
-  typeof value === 'object' &&
-  value !== null &&
-  'name' in value &&
-  'message' in value &&
-  typeof value.name === 'string' &&
-  typeof value.message === 'string'
