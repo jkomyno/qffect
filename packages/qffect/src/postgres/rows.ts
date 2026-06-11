@@ -143,9 +143,15 @@ const jsonSafe = (value: unknown): Schema.Json => {
       return input.map(convert)
     }
     if (input instanceof Error) {
+      const fields = Object.fromEntries(
+        Object.entries(input as unknown as Record<string, unknown>)
+          .filter(([key]) => key !== 'cause')
+          .map(([key, entry]) => [key, convert(entry)]),
+      )
       return {
         name: input.name,
         message: input.message,
+        ...fields,
         ...(input.cause !== undefined ? { cause: convert(input.cause) } : undefined),
       }
     }
