@@ -46,6 +46,19 @@ const expiredLeaseFailure: JobFailure = {
 const byQueueName = (left: ClaimStorageRequest['queues'][number], right: ClaimStorageRequest['queues'][number]) =>
   left.name.localeCompare(right.name)
 
+const queuesByName = (queues: readonly ClaimStorageRequest['queues'][number][]) => {
+  const sorted: ClaimStorageRequest['queues'][number][] = []
+  for (const queue of queues) {
+    const index = sorted.findIndex((existing) => byQueueName(queue, existing) < 0)
+    if (index === -1) {
+      sorted.push(queue)
+    } else {
+      sorted.splice(index, 0, queue)
+    }
+  }
+  return sorted
+}
+
 const claimRetryPolicy = {
   times: 2,
   schedule: Schedule.spaced(Duration.millis(25)),
@@ -102,7 +115,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
     claim: Effect.fn('QffectStoragePostgres.claim')(function* (
       request: ClaimStorageRequest,
     ): Effect.fn.Return<ClaimedJobRecord | undefined, QffectStorageError> {
-      const queues = request.queues.toSorted(byQueueName)
+      const queues = queuesByName(request.queues)
       return yield* db
         .transaction((tx) =>
           Effect.gen(function* () {

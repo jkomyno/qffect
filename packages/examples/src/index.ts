@@ -81,6 +81,8 @@ const formatWorkerEvent = (event: WorkerEvent): string => {
       return `Retrying ${event.jobName} ${event.jobId} at ${DateTime.formatIso(event.nextRunAt)}`
     case 'job.failed':
       return `Failed ${event.jobName} ${event.jobId}: ${event.failure.message}`
+    case 'job.lost':
+      return `Lost ${event.jobName} ${event.jobId}: ${event.reason}`
     case 'worker.idle':
       return `Worker idle for ${event.queueNames.join(', ')}`
   }
