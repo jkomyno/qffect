@@ -19,9 +19,9 @@ export interface QffectRuntimePolicy {
 }
 
 /**
- * Retry budget storage adapters apply to transient infrastructure failures.
- * Which failures count as transient stays adapter-owned: the adapter brings
- * the predicate, this policy brings the timing.
+ * The retry budget storage adapters apply to transient infrastructure
+ * failures. Which failures count as transient stays adapter-owned: the
+ * adapter brings the predicate, this policy brings the timing.
  */
 export interface StorageTransientRetryPolicy {
   readonly times: number
@@ -203,8 +203,8 @@ export const QffectRuntimePolicies = {
   /** Built-in defaults for every shared policy value. */
   defaults,
   /**
-   * Resolves `QFFECT_*` policies from the ambient `ConfigProvider` — process
-   * env unless overridden — when the layer is built. `Qffect.layer` installs
+   * Resolves `QFFECT_*` policies from the ambient `ConfigProvider` (process
+   * env unless overridden) when the layer is built. `Qffect.layer` installs
    * this, so deployments configure policies without code changes.
    */
   layerConfig,

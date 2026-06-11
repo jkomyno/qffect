@@ -45,21 +45,34 @@ import type { QueueClaimPolicy, StoredJobRecord } from './storage'
 import { QffectStorage, type QffectStorageService } from './storage'
 import type { ClaimedJobRecord } from './storage'
 
+/** The runtime registry: every job and every queue this `Qffect` instance may touch. */
 export interface QffectOptions {
   readonly jobs: readonly AnyJobDefinition[]
   readonly queues: readonly QueueDefinition[]
 }
 
+/** The runtime API exposed by the `Qffect` service. */
 export interface QffectService {
+  /**
+   * Validates `input` against the job's codec, encodes it, and stores a
+   * `queued` record. Reports whether a new record was created or an existing
+   * one was found under the same idempotency key.
+   */
   readonly enqueue: <Input>(
     job: JobDefinition<string, Input, unknown>,
     input: Input,
     options?: EnqueueOptions,
   ) => Effect.Effect<EnqueueResult, QffectEnqueueError, QffectIdGenerator>
+  /** The worker as a `Stream` of `WorkerEvent`s. Nothing is claimed until the stream is consumed. */
   readonly processJobs: (options?: WorkerOptions) => Stream.Stream<WorkerEvent, QffectWorkerError>
+  /** The long-running managed worker: drains `processJobs` until interrupted. */
   readonly runWorker: (options?: WorkerOptions) => Effect.Effect<void, QffectWorkerError>
 }
 
+/**
+ * The qffect runtime service: enqueue jobs and run workers against whatever
+ * `QffectStorage` layer is provided.
+ */
 export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qffect', {
   make: (options: QffectOptions): Effect.Effect<QffectService, InvalidDefinitionError, QffectStorage> =>
     Effect.gen(function* () {
@@ -75,6 +88,12 @@ export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qff
       }
     }),
 }) {
+  /**
+   * Builds the runtime layer: validates the registered definitions, installs
+   * the default `QffectIdGenerator`, and resolves `QFFECT_*` runtime policies
+   * through `QffectRuntimePolicies.layerConfig`. Requires a `QffectStorage`
+   * layer (`qffect/memory`, `qffect/postgres`, or a custom adapter).
+   */
   static layer(
     options: QffectOptions,
   ): Layer.Layer<
@@ -278,7 +297,7 @@ const processJobs = (
       // Each poll claims up to `concurrency` due jobs and runs them as a
       // stream, so a job's events surface as soon as that job settles instead
       // of after the whole batch. Claiming pauses until the batch finishes;
-      // continuous per-slot claiming is deferred to the durable runtime pass.
+      // continuous per-slot claiming is intentionally not implemented yet.
       const poll = Effect.gen(function* () {
         if (yield* Ref.getAndSet(wasIdle, false)) {
           yield* Effect.sleep(yield* QffectPollInterval)

@@ -93,9 +93,9 @@ export interface HeartbeatStorageRequest extends JobClaim {
  */
 export interface QffectStorageService {
   /**
-   * Inserts a `queued` record, or — when the record carries an
-   * `idempotencyKey` already known for the same `jobName` — inserts nothing
-   * and reports the existing job. Idempotency keys are scoped per job name.
+   * Inserts a `queued` record. When the record carries an `idempotencyKey`
+   * already known for the same `jobName`, it inserts nothing and reports the
+   * existing job instead. Idempotency keys are scoped per job name.
    */
   readonly enqueue: (request: EnqueueStorageRequest) => Effect.Effect<EnqueueResult, QffectStorageError>
   /**
@@ -126,4 +126,9 @@ export interface QffectStorageService {
   readonly release: (request: ReleaseStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
 }
 
+/**
+ * Context tag for the storage port. Built-in layers: `QffectStorageMemory`
+ * (`qffect/memory`) and `QffectStoragePostgres` (`qffect/postgres`); custom
+ * adapters implement `QffectStorageService`.
+ */
 export class QffectStorage extends Context.Service<QffectStorage, QffectStorageService>()('qffect/QffectStorage') {}

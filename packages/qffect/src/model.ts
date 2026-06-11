@@ -15,6 +15,7 @@ export interface RetryPolicy {
   readonly delay?: Duration.Input
 }
 
+/** A named queue. Jobs bind to it at definition time; storage adapters enforce its `concurrency` across workers. */
 export interface QueueDefinition<Name extends string = string> {
   readonly name: Name
   /** Maximum number of jobs from this queue running at the same time, across all claims. */
@@ -23,6 +24,7 @@ export interface QueueDefinition<Name extends string = string> {
   readonly retry?: RetryPolicy
 }
 
+/** Read-only execution context handed to a job's `run` alongside the decoded input. */
 export interface JobContext {
   readonly jobId: JobId
   readonly jobName: string
@@ -33,11 +35,13 @@ export interface JobContext {
   readonly idempotencyKey?: string
 }
 
+/** Arguments to `JobDefinition.run`: the decoded `input` and the run's `ctx`. */
 export interface JobRunArgs<Input> {
   readonly input: Input
   readonly ctx: JobContext
 }
 
+/** A named job bound to a queue: `input` guards the Schema boundary, `run` does the work. */
 export interface JobDefinition<Name extends string = string, Input = unknown, Error = never> {
   readonly name: Name
   readonly queue: QueueDefinition
@@ -45,19 +49,26 @@ export interface JobDefinition<Name extends string = string, Input = unknown, Er
   readonly retry?: RetryPolicy
   /**
    * The runtime runs jobs with an empty context, so `run` cannot require
-   * services — close over dependencies (or wire them through layers that
+   * services; close over dependencies (or wire them through layers that
    * build the job definition) instead.
    */
   readonly run: (args: JobRunArgs<Input>) => Effect.Effect<void, Error>
 }
 
+/** Per-enqueue options. */
 export interface EnqueueOptions {
+  /** Initial delay before the job becomes due. Defaults to due immediately. */
   readonly delay?: Duration.Input
   readonly idempotency?: {
+    /** Deduplication key, scoped per job name. */
     readonly key: string
   }
 }
 
+/**
+ * What `enqueue` did: `'enqueued'` stored a new record, `'idempotent'` found
+ * an existing job under the same idempotency key and reports its `jobId`.
+ */
 export type EnqueueResult =
   | {
       readonly jobId: JobId
@@ -68,6 +79,7 @@ export type EnqueueResult =
       readonly outcome: 'idempotent'
     }
 
+/** Serializable record of why a job attempt failed: an expected (typed) error, a defect, or an interruption. */
 export type JobFailure =
   | {
       readonly kind: 'expected'
@@ -84,6 +96,17 @@ export type JobFailure =
       readonly message: string
     }
 
+/**
+ * Lifecycle event emitted by the worker stream returned from `processJobs`.
+ *
+ * A job this worker runs surfaces as `job.claimed`, then `job.started`, then
+ * one settlement event: `job.completed`, `job.retrying` (failed with attempts
+ * left; due again at `nextRunAt`), `job.failed` (terminal, carrying the
+ * `JobFailure`), or `job.lost` (the claim went stale mid-run). A claim for a
+ * job name outside this worker's registry is released and surfaces as a
+ * single `job.lost` event instead. `worker.idle` marks a poll that claimed
+ * nothing.
+ */
 export type WorkerEvent =
   | {
       readonly type: 'job.claimed'
@@ -127,6 +150,7 @@ export type WorkerEvent =
       readonly jobName: string
       readonly queueName: string
       readonly attempt: number
+      /** `'stale-claim'`: another worker reclaimed the record. `'unknown-job'`: the job name is outside this worker's registry, so the claim was released. */
       readonly reason: 'stale-claim' | 'unknown-job'
     }
   | {
@@ -134,6 +158,7 @@ export type WorkerEvent =
       readonly queueNames: readonly string[]
     }
 
+/** Tuning for one worker stream. */
 export interface WorkerOptions {
   /** Queues to poll; defaults to every registered queue. */
   readonly queues?: readonly QueueDefinition[]
@@ -156,9 +181,11 @@ export interface AnyJobDefinition {
   readonly run: (args: JobRunArgs<never>) => Effect.Effect<void, unknown>
 }
 
+/** Declares a queue. An identity helper: it adds no behavior, only pins the `Name` literal for inference. */
 export const defineQueue = <const Name extends string>(definition: QueueDefinition<Name>): QueueDefinition<Name> =>
   definition
 
+/** Declares a job. An identity helper: it infers `Input` from the schema and `Error` from `run`. */
 export const defineJob = <const Name extends string, Input, Error = never>(
   definition: JobDefinition<Name, Input, Error>,
 ): JobDefinition<Name, Input, Error> => definition
