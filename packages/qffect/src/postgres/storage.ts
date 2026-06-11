@@ -15,7 +15,7 @@ import {
   type ReleaseStorageRequest,
   type RetryStorageRequest,
 } from '../storage'
-import { toStorageError, transitionResult } from './errors'
+import { catchStorageError, toStorageError, transitionResult } from './errors'
 import { decodeClaimedJob, toDbDate, toInsert, toStoredFailure } from './rows'
 import { qffectJobs } from './schema'
 
@@ -181,7 +181,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
             return undefined
           }),
         )
-        .pipe(Effect.mapError(toStorageError('claim')))
+        .pipe(catchStorageError('claim'))
     }),
 
     heartbeat: Effect.fn('QffectStoragePostgres.heartbeat')(function* (
@@ -264,7 +264,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         .set({
           ...clearClaim,
           state: 'queued',
-          runAt: toDbDate(request.releasedAt),
+          runAt: toDbDate(request.runAt),
         })
         .where(claimMatches(request, request.releasedAt))
         .returning({ jobId: qffectJobs.jobId })

@@ -61,6 +61,12 @@ The schema must enforce `idempotency_key` uniqueness per `job_name` with a
 partial unique index for non-null keys. Claim and recovery queries must be
 indexed by queue, state, due time, and lease expiry.
 
+Migrations are versioned in `qffect_schema_migrations` and guarded by a
+PostgreSQL advisory lock. The public layer runs migrations by default, while
+production callers that apply migrations in their own release process may
+disable that startup step with `{ runMigrations: false }`. In both modes, the
+adapter checks for schema drift before returning `QffectStorage`.
+
 Claiming must be transactional. A worker may claim only due records for queues
 that still have free durable capacity. PostgreSQL row locks and `SKIP LOCKED`
 should be used so competing workers do not block each other or claim the same
@@ -73,6 +79,11 @@ the claim operation. A stale worker must not complete, retry, fail, or release a
 record after another worker has reclaimed it. If the current `QffectStorage`
 port cannot express this safely, the port must be amended before shipping the
 PostgreSQL adapter as production-ready.
+
+Lease, heartbeat, and due-time comparisons use timestamps supplied by the
+runtime's Effect clock. Workers sharing one PostgreSQL database must run with
+reasonably synchronized clocks; skew larger than the configured lease and
+heartbeat budget can make claims recover too early or too late.
 
 Adapter methods map infrastructure failures to qffect-owned typed storage
 errors before crossing the port boundary:

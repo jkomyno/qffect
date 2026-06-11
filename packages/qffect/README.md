@@ -58,7 +58,7 @@ const program = Effect.gen(function* () {
 })
 ```
 
-`processJobs` returns the same worker as a `Stream` of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`) for tests, CLIs, and dashboards. `runWorker` drains that stream until interrupted. Each poll claims up to the worker's concurrency and a job's events surface as soon as that job settles. Interrupting a worker never strands claims: the job itself is interruptible, but the storage write that settles it is not, and interrupted claims are released back to `queued` without consuming an attempt.
+`processJobs` returns the same worker as a `Stream` of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`) for tests, CLIs, and dashboards. `runWorker` drains that stream until interrupted. Each poll claims up to the worker's concurrency and a job's events surface as soon as that job settles. Interrupting a worker never strands claims: the job itself is interruptible, but the storage write that settles it is not, and interrupted claims are released back to `queued` without consuming an attempt. `job.lost` means the worker no longer owns the claim, either because another worker reclaimed it (`stale-claim`) or because this worker saw a job name outside its registry and released it for a better-matched worker (`unknown-job`).
 
 ### Retries
 
@@ -131,6 +131,10 @@ const AppLayer = Qffect.layer({
 ```
 
 Storage adapters implement the `QffectStorage` port (`enqueue`, lease-aware `claim`, `heartbeat`, `complete`, `retry`, `fail`, `release` over `StoredJobRecord`). The required state transition for each method is documented on `QffectStorageService`; the runtime owns all transition decisions (including the next attempt number), so adapters only persist them. Durable settlement methods are conditional on the current claim's lease token, so stale workers cannot complete, retry, fail, or release records reclaimed by another worker. Adapters must not leak infrastructure types into domain modules.
+
+`QffectStoragePostgres.layerConfig` / `layerUrl` run qffect's built-in versioned migrations by default. Production deployments that apply migrations out of band can pass `{ runMigrations: false }`; in that mode, the adapter validates the existing schema when it starts. The migration runner uses a PostgreSQL advisory lock and records applied versions in `qffect_schema_migrations`.
+
+PostgreSQL lease and due-time comparisons use timestamps supplied by the qffect runtime's Effect clock. Workers sharing a database should run on reasonably synchronized clocks; skew larger than the lease and heartbeat budget can cause premature or delayed claim recovery.
 
 ## Development
 

@@ -134,35 +134,49 @@ export const toStoredFailure = Effect.fn('QffectStoragePostgres.toStoredFailure'
 })
 
 const jsonSafe = (value: unknown): Schema.Json => {
-  const seen = new WeakSet<object>()
+  const stack = new WeakSet<object>()
   const convert = (input: unknown): Schema.Json => {
     if (input === null || typeof input === 'string' || typeof input === 'number' || typeof input === 'boolean') {
       return input
     }
     if (Array.isArray(input)) {
-      return input.map(convert)
+      if (stack.has(input)) {
+        return '[Circular]'
+      }
+      stack.add(input)
+      const converted = input.map(convert)
+      stack.delete(input)
+      return converted
     }
     if (input instanceof Error) {
+      if (stack.has(input)) {
+        return '[Circular]'
+      }
+      stack.add(input)
       const fields = Object.fromEntries(
         Object.entries(input as unknown as Record<string, unknown>)
           .filter(([key]) => key !== 'cause')
           .map(([key, entry]) => [key, convert(entry)]),
       )
-      return {
+      const converted = {
         name: input.name,
         message: input.message,
         ...fields,
         ...(input.cause !== undefined ? { cause: convert(input.cause) } : undefined),
       }
+      stack.delete(input)
+      return converted
     }
     if (typeof input === 'object') {
-      if (seen.has(input)) {
+      if (stack.has(input)) {
         return '[Circular]'
       }
-      seen.add(input)
-      return Object.fromEntries(
+      stack.add(input)
+      const converted = Object.fromEntries(
         Object.entries(input as Record<string, unknown>).map(([key, entry]) => [key, convert(entry)]),
       )
+      stack.delete(input)
+      return converted
     }
     return String(input)
   }

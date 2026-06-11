@@ -189,7 +189,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
         transition('release', request, request.releasedAt, (record) => ({
           ...clearClaim(record),
           state: 'queued',
-          runAt: request.releasedAt,
+          runAt: request.runAt,
         })),
       ),
     })

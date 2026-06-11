@@ -346,16 +346,17 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
       Effect.gen(function* () {
         const job = registry.jobs.get(record.jobName)
         if (job === undefined) {
-          // Shared storage can hold records enqueued by a runtime with more
-          // registered jobs; fail the record instead of killing the worker.
-          const failure: JobFailure = {
-            kind: 'expected',
-            message: `Unknown job ${record.jobName}`,
-            error: new UnknownJobError({ jobName: record.jobName }),
-          }
-          const failedAt = yield* DateTime.now
-          const outcome = yield* storage.fail({ ...claimFor(record), failedAt, failure })
-          return [outcome === 'stale' ? lostEvent(record) : failedEvent(record, failure)]
+          // Shared storage can hold records enqueued by runtimes with a wider
+          // registry. Release the claim instead of permanently failing data
+          // this worker is not authoritative enough to interpret.
+          const releasedAt = yield* DateTime.now
+          const pollInterval = yield* QffectPollInterval
+          const outcome = yield* storage.release({
+            ...claimFor(record),
+            releasedAt,
+            runAt: DateTime.addDuration(releasedAt, pollInterval),
+          })
+          return [outcome === 'stale' ? lostEvent(record) : lostEvent(record, 'unknown-job')]
         }
 
         const startedAt = yield* DateTime.now
@@ -478,7 +479,7 @@ const releaseClaimForInterrupt = Effect.fn('Qffect.releaseClaimForInterrupt')(fu
   record: ClaimedJobRecord,
 ): Effect.fn.Return<void, QffectWorkerError> {
   const releasedAt = yield* DateTime.now
-  yield* storage.release({ ...claimFor(record), releasedAt })
+  yield* storage.release({ ...claimFor(record), releasedAt, runAt: releasedAt })
 })
 
 const recordCompletion = Effect.fn('Qffect.recordCompletion')(function* (
@@ -551,13 +552,13 @@ const failedEvent = (record: StoredJobRecord, failure: JobFailure): WorkerEvent 
   failure,
 })
 
-const lostEvent = (record: StoredJobRecord): WorkerEvent => ({
+const lostEvent = (record: StoredJobRecord, reason: 'stale-claim' | 'unknown-job' = 'stale-claim'): WorkerEvent => ({
   type: 'job.lost',
   jobId: record.jobId,
   jobName: record.jobName,
   queueName: record.queueName,
   attempt: record.attempt,
-  reason: 'stale-claim',
+  reason,
 })
 
 const ensureRegisteredJob = (registry: Registry, jobName: string): Effect.Effect<AnyJobDefinition, UnknownJobError> => {

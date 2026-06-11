@@ -127,7 +127,7 @@ export type WorkerEvent =
       readonly jobName: string
       readonly queueName: string
       readonly attempt: number
-      readonly reason: 'stale-claim'
+      readonly reason: 'stale-claim' | 'unknown-job'
     }
   | {
       readonly type: 'worker.idle'
@@ -139,7 +139,7 @@ export interface WorkerOptions {
   readonly queues?: readonly QueueDefinition[]
   /** Local processing parallelism; defaults to the sum of the polled queues' concurrency. */
   readonly concurrency?: number
-  /** Durable worker identity stored with claims; defaults to `"qffect-worker"`. */
+  /** Durable worker identity stored with claims; defaults to a generated per-stream token. */
   readonly workerId?: string
 }
 

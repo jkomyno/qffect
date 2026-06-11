@@ -9,12 +9,14 @@ import {
   QffectHeartbeatInterval,
   QffectIdGenerator,
   QffectLeaseDuration,
+  QffectPollInterval,
   QffectStorageError,
   QffectStorage,
   defineJob,
   defineQueue,
 } from 'src'
 import type { ClaimedJobRecord, StoredJobRecord } from 'src'
+import type { ReleaseStorageRequest } from 'src'
 import { QffectStorageMemory } from 'src/memory'
 
 const PdfQueue = defineQueue({
@@ -225,6 +227,51 @@ describe('Qffect memory runtime', () => {
     }).pipe(Effect.provide(QffectStorageMemory)),
   )
 
+  it.effect('uses runtime-provided release due time in memory storage', () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')
+      const dueAgainAt = DateTime.addDuration(now, '5 minutes')
+      const storage = yield* QffectStorage
+      yield* storage.enqueue({ record: makeStoredRecord('memory-release-deferred', now) })
+
+      const first = yield* storage.claim({
+        queues: [{ name: PdfQueue.name, concurrency: 1 }],
+        now,
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+      })
+      assert.isDefined(first)
+
+      const release = yield* storage.release({
+        jobId: 'memory-release-deferred',
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        releasedAt: now,
+        runAt: dueAgainAt,
+      })
+      assert.strictEqual(release, 'applied')
+
+      const beforeDue = yield* storage.claim({
+        queues: [{ name: PdfQueue.name, concurrency: 1 }],
+        now: DateTime.addDuration(now, '4 minutes'),
+        workerId: 'worker-b',
+        leaseToken: 'lease-b',
+        leaseExpiresAt: DateTime.addDuration(now, '6 minutes'),
+      })
+      assert.isUndefined(beforeDue)
+
+      const afterDue = yield* storage.claim({
+        queues: [{ name: PdfQueue.name, concurrency: 1 }],
+        now: dueAgainAt,
+        workerId: 'worker-c',
+        leaseToken: 'lease-c',
+        leaseExpiresAt: DateTime.addDuration(now, '7 minutes'),
+      })
+      assert.strictEqual(afterDue?.jobId, 'memory-release-deferred')
+    }).pipe(Effect.provide(QffectStorageMemory)),
+  )
+
   it.effect('consumes attempts when memory storage reclaims expired leases', () =>
     Effect.gen(function* () {
       const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')
@@ -382,6 +429,76 @@ describe('Qffect memory runtime', () => {
         assert.strictEqual(lost.reason, 'stale-claim')
         assert.strictEqual(lost.jobId, record.jobId)
       }
+    }),
+  )
+
+  it.effect('releases unknown jobs instead of failing them permanently', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      const now = DateTime.makeUnsafe('2024-01-02T03:04:05.006Z')
+      const record: ClaimedJobRecord = {
+        jobId: 'unknown-job',
+        jobName: 'test.unknown',
+        queueName: PdfQueue.name,
+        input: { value: 'unknown' },
+        state: 'running',
+        attempt: 1,
+        maxAttempts: 1,
+        enqueuedAt: now,
+        runAt: now,
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+        lastHeartbeatAt: now,
+      }
+      let claimed = false
+      let releaseRequest: ReleaseStorageRequest | undefined
+      const partialRegistryStorage = QffectStorage.of({
+        enqueue: Effect.fn('PartialRegistryStorage.enqueue')(() =>
+          Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' as const }),
+        ),
+        claim: Effect.fn('PartialRegistryStorage.claim')(() =>
+          Effect.sync(() => {
+            if (claimed) {
+              return undefined
+            }
+            claimed = true
+            return record
+          }),
+        ),
+        heartbeat: Effect.fn('PartialRegistryStorage.heartbeat')(() => Effect.succeed('applied' as const)),
+        complete: Effect.fn('PartialRegistryStorage.complete')(() => Effect.die('unknown job should not complete')),
+        retry: Effect.fn('PartialRegistryStorage.retry')(() => Effect.die('unknown job should not retry')),
+        fail: Effect.fn('PartialRegistryStorage.fail')(() => Effect.die('unknown job should not fail')),
+        release: Effect.fn('PartialRegistryStorage.release')((request) =>
+          Effect.sync(() => {
+            releaseRequest = request
+            return 'applied' as const
+          }),
+        ),
+      })
+      const layer = Qffect.layer({
+        jobs: [SucceedJob],
+        queues: [PdfQueue],
+      }).pipe(Layer.provide(Layer.succeed(QffectStorage, partialRegistryStorage)))
+
+      const events = yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        return yield* qffect
+          .processJobs({ concurrency: 1, workerId: 'worker-a' })
+          .pipe(Stream.take(1), Stream.runCollect, Effect.provideService(QffectPollInterval, Duration.seconds(3)))
+      }).pipe(Effect.provide(layer))
+
+      assert.strictEqual(events[0]?.type, 'job.lost')
+      if (events[0]?.type === 'job.lost') {
+        assert.strictEqual(events[0].reason, 'unknown-job')
+        assert.strictEqual(events[0].jobId, record.jobId)
+      }
+      if (releaseRequest === undefined) {
+        assert.fail('expected the unknown job claim to be released')
+      }
+      assert.strictEqual(DateTime.toEpochMillis(releaseRequest.releasedAt), fixedEpochMillis)
+      assert.strictEqual(DateTime.toEpochMillis(releaseRequest.runAt), fixedEpochMillis + 3_000)
     }),
   )
 

@@ -1,7 +1,7 @@
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import { Effect } from 'effect'
 import { QffectStorageError } from '../errors'
-import { toStorageError } from './errors'
+import { catchStorageError } from './errors'
 import {
   createMigrationTable,
   markMigrationApplied,
@@ -44,9 +44,5 @@ export const migrate = Effect.fn('QffectStoragePostgres.migrate')(function* () {
         }
       }),
     )
-    .pipe(
-      Effect.catch((error) =>
-        error instanceof QffectStorageError ? Effect.fail(error) : Effect.fail(toStorageError('migrate')(error)),
-      ),
-    )
+    .pipe(catchStorageError('migrate'))
 })

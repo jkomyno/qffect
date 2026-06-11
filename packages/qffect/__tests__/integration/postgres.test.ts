@@ -1,7 +1,7 @@
 import * as Pg from '@effect/sql-pg/PgClient'
 import { assert, beforeEach, describe, it } from '@effect/vitest'
 import { DateTime, Effect, Layer, Redacted, Schema, Stream } from 'effect'
-import { Qffect, QffectStorage, defineJob, defineQueue } from 'src'
+import { Qffect, QffectStorage, QffectStorageError, defineJob, defineQueue } from 'src'
 import type { StoredJobRecord } from 'src'
 import { QffectStoragePostgres } from 'src/postgres'
 import { migrate } from 'src/postgres/migrations'
@@ -62,8 +62,18 @@ const FailingJob = defineJob({
   run: () => Effect.fail(new PostgresJobFailed({ reason: 'stored failure' })),
 })
 
+const SharedFailureJob = defineJob({
+  name: 'postgres.shared-failure',
+  queue: TestQueue,
+  input: Input,
+  run: () => {
+    const shared = { token: 'same-reference' }
+    return Effect.fail({ left: shared, right: shared })
+  },
+})
+
 const appLayer = Qffect.layer({
-  jobs: [SucceedJob, OtherJob, NullJob, FailingJob],
+  jobs: [SucceedJob, OtherJob, NullJob, FailingJob, SharedFailureJob],
   queues: [TestQueue],
 }).pipe(Layer.provide(StorageLayer))
 
@@ -280,6 +290,7 @@ describe('QffectStoragePostgres', () => {
         workerId: 'worker-a',
         leaseToken: 'lease-a',
         releasedAt: later,
+        runAt: later,
       })
       const heartbeat = yield* storage.heartbeat({
         jobId: 'job-stale-settlements',
@@ -290,6 +301,49 @@ describe('QffectStoragePostgres', () => {
       })
 
       assert.deepStrictEqual([fail, retry, release, heartbeat], ['stale', 'stale', 'stale', 'stale'])
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('uses runtime-provided release due time', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      yield* storage.enqueue({ record: makeRecord('job-release-deferred') })
+
+      const first = yield* storage.claim({
+        queues: [{ name: TestQueue.name, concurrency: 1 }],
+        now: fixed,
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+      })
+      assert.isDefined(first)
+
+      const release = yield* storage.release({
+        jobId: 'job-release-deferred',
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        releasedAt: fixed,
+        runAt: later,
+      })
+      assert.strictEqual(release, 'applied')
+
+      const beforeDue = yield* storage.claim({
+        queues: [{ name: TestQueue.name, concurrency: 1 }],
+        now: DateTime.addDuration(fixed, '1 minute'),
+        workerId: 'worker-b',
+        leaseToken: 'lease-b',
+        leaseExpiresAt: DateTime.addDuration(fixed, '3 minutes'),
+      })
+      assert.isUndefined(beforeDue)
+
+      const afterDue = yield* storage.claim({
+        queues: [{ name: TestQueue.name, concurrency: 1 }],
+        now: later,
+        workerId: 'worker-c',
+        leaseToken: 'lease-c',
+        leaseExpiresAt: DateTime.addDuration(fixed, '4 minutes'),
+      })
+      assert.strictEqual(afterDue?.jobId, 'job-release-deferred')
     }).pipe(Effect.provide(StorageLayer)),
   )
 
@@ -353,6 +407,26 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(appLayer)),
   )
 
+  it.effect('sanitizes storage error causes before crossing the adapter boundary', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const record: StoredJobRecord = {
+        ...makeRecord('job-duplicate-secret'),
+        input: { value: 'super-secret-token' },
+      }
+
+      yield* storage.enqueue({ record })
+      const error = yield* storage.enqueue({ record }).pipe(Effect.flip)
+
+      assert.instanceOf(error, QffectStorageError)
+      assert.strictEqual(error.operation, 'enqueue')
+      const serializedCause = JSON.stringify(error.cause).toLowerCase()
+      assert.notInclude(serializedCause, 'super-secret-token')
+      assert.notInclude(serializedCause, 'insert')
+      assert.notInclude(serializedCause, 'qffect_jobs')
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
   it.effect('consumes attempts when reclaiming expired leases and stops at max attempts', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
@@ -410,6 +484,34 @@ describe('QffectStoragePostgres', () => {
       assert.include(rows[0]?.failure.message, 'PostgresJobFailed')
       assert.strictEqual(rows[0]?.failure.error._tag, 'PostgresJobFailed')
       assert.strictEqual(rows[0]?.failure.error.reason, 'stored failure')
+    }).pipe(Effect.provide(Layer.mergeAll(appLayer, PgLayer))),
+  )
+
+  it.effect('preserves repeated references while sanitizing persisted failures', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+      const pg = yield* Pg.PgClient
+      yield* qffect.enqueue(SharedFailureJob, { value: 'shared' })
+
+      const events = yield* qffect
+        .processJobs({ concurrency: 1, workerId: 'shared-failure-test' })
+        .pipe(Stream.take(3), Stream.runCollect)
+      assert.strictEqual(events[2]?.type, 'job.failed')
+
+      const rows = yield* pg<{
+        failure: {
+          kind: string
+          error: { left?: { token?: string } | string; right?: { token?: string } | string }
+        }
+      }>`
+        select failure
+        from qffect_jobs
+        where job_name = ${SharedFailureJob.name}
+      `
+
+      assert.strictEqual(rows[0]?.failure.kind, 'expected')
+      assert.deepStrictEqual(rows[0]?.failure.error.left, { token: 'same-reference' })
+      assert.deepStrictEqual(rows[0]?.failure.error.right, { token: 'same-reference' })
     }).pipe(Effect.provide(Layer.mergeAll(appLayer, PgLayer))),
   )
 })

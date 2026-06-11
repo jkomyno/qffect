@@ -78,6 +78,8 @@ export interface FailStorageRequest extends JobClaim {
 
 export interface ReleaseStorageRequest extends JobClaim {
   readonly releasedAt: DateTime.Utc
+  /** When the released job becomes claimable again. */
+  readonly runAt: DateTime.Utc
 }
 
 export interface HeartbeatStorageRequest extends JobClaim {
@@ -117,8 +119,9 @@ export interface QffectStorageService {
   /**
    * Transitions a `running` record back to `queued` without consuming an
    * attempt. The runtime calls this when a worker is interrupted before the
-   * job settles, so the claim does not hold queue capacity forever. The write
-   * is conditional on the current lease token.
+   * job settles, or when it finds a claim for a job this worker does not know
+   * how to run, so the claim does not hold queue capacity forever. The write is
+   * conditional on the current lease token; the runtime owns the next due time.
    */
   readonly release: (request: ReleaseStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
 }
