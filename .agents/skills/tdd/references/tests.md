@@ -8,6 +8,7 @@ Good tests exercise a public behavior through a public API or service port. They
 
 ```ts
 import { assert, describe, it } from '@effect/vitest'
+import { assertTrue } from '@effect/vitest/utils'
 import { Effect, Exit, Schema } from 'effect'
 
 class EmptyName extends Schema.TaggedErrorClass<EmptyName>()('EmptyName', {
@@ -33,7 +34,9 @@ describe('Name.make', () => {
   it.effect('rejects blank names as a typed failure', () =>
     Effect.gen(function* () {
       const exit = yield* Effect.exit(makeName('   '))
-      assert.isTrue(Exit.isFailure(exit))
+      // Assertion function, not assert.isTrue: the check narrows `exit`, so
+      // scenario assertions never need a conditional around them.
+      assertTrue(Exit.isFailure(exit))
 
       const input = yield* makeName('   ').pipe(Effect.catchTag('EmptyName', (error) => Effect.succeed(error.input)))
       assert.strictEqual(input, '   ')

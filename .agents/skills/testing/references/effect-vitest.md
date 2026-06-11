@@ -7,6 +7,7 @@ If `@effect/vitest` is not already installed, add it at the same beta version as
 Use the v4 surface from the pinned vendor source:
 
 - `import { assert, describe, it, layer } from "@effect/vitest"`
+- `import { assertTrue, assertDefined, assertInstanceOf, assertSome, assertNone } from "@effect/vitest/utils"` — narrowing assertion functions (`asserts` signatures)
 - `import { TestClock, FastCheck } from "effect/testing"`
 - `it.effect(...)` for Effects with test services and automatic scoping.
 - `it.live(...)` only when the test intentionally uses live runtime services.
@@ -17,6 +18,7 @@ Do not teach stale APIs such as `it.scoped` or `it.scopedLive`; they are not exp
 
 ```ts
 import { assert, describe, it } from '@effect/vitest'
+import { assertTrue } from '@effect/vitest/utils'
 import { Effect, Exit, Schema } from 'effect'
 
 class DivideByZero extends Schema.TaggedErrorClass<DivideByZero>()('DivideByZero', {
@@ -41,7 +43,7 @@ describe('divide', () => {
   it.effect('exposes typed failures', () =>
     Effect.gen(function* () {
       const exit = yield* Effect.exit(divide(6, 0))
-      assert.isTrue(Exit.isFailure(exit))
+      assertTrue(Exit.isFailure(exit))
 
       const recovered = yield* divide(6, 0).pipe(
         Effect.catchTag('DivideByZero', (error) => Effect.succeed(error.divisor)),
@@ -50,4 +52,24 @@ describe('divide', () => {
     }),
   )
 })
+```
+
+## Type-Safe Narrowing Assertions
+
+Never wrap assertions in a conditional: `if (event?.type === 'job.failed') { assert... }` silently asserts nothing when the guard is false, and the guard usually exists only because a preceding `assert.strictEqual(event?.type, 'job.failed')` did not narrow. The functions in `@effect/vitest/utils` are TypeScript assertion functions, so the check itself narrows and the follow-up assertions run unconditionally — the same idiom the Effect repo uses in its own test suite (`assertTrue(r._tag === "Failure")`).
+
+```ts
+import { assert } from '@effect/vitest'
+import { assertDefined, assertTrue } from '@effect/vitest/utils'
+
+declare const event: { type: 'job.failed'; attempt: number } | { type: 'job.completed' } | undefined
+declare const request: { runAt: number } | undefined
+
+// `asserts self`: narrows `event` to the 'job.failed' member (and non-undefined).
+assertTrue(event?.type === 'job.failed')
+assert.strictEqual(event.attempt, 1)
+
+// `asserts a is Exclude<A, undefined>`: replaces `if (x === undefined) assert.fail(...)`.
+assertDefined(request)
+assert.strictEqual(request.runAt, 0)
 ```

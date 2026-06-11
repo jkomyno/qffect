@@ -38,7 +38,8 @@ New production files should usually ship with sibling or package-local tests in 
 4. Avoid mocking internal modules just to assert call plumbing.
 5. Keep unit tests deterministic. No live network, real timers, random data without a seeded generator, or process-wide state that leaks between tests.
 6. Expected failures are data. For Effect code, model failures in the typed error channel and read [effect-vitest.md](references/effect-vitest.md) for exact assertion APIs.
-7. After one or two failed fix attempts, reassess whether the test reveals a product bug, a stale assertion, or low-value coupling.
+7. Assert type-safely; never branch in a test body. An `if` wrapped around assertions silently skips them when its guard is false. When an assertion must also narrow a union or strip `undefined`, use the narrowing assertion functions from `@effect/vitest/utils` (`assertTrue`, `assertDefined`, `assertInstanceOf`, ...) and assert the scenario's fields unconditionally — see [effect-vitest.md](references/effect-vitest.md).
+8. After one or two failed fix attempts, reassess whether the test reveals a product bug, a stale assertion, or low-value coupling.
 
 ## Reference Map
 

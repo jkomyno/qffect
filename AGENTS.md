@@ -25,6 +25,11 @@ The current runtime is intentionally narrow: a single-process in-memory queue sl
 - Do not use `bun` or `bunx` unless the user explicitly requests it.
 - Prefer `pnpm`, `node`, and built ESM artifacts for local scripts and demos.
 
+## Testing Rules
+
+- Assert type-safely; do not branch in test cases. An `if` wrapped around assertions silently skips them when its guard is false, and a guard that repeats a preceding assertion only exists because the assertion did not narrow.
+- When an assertion must also narrow (a discriminated union member, an `undefined`, an error class), use the narrowing assertion functions from `@effect/vitest/utils` — `assertTrue(x?.type === '...')`, `assertDefined`, `assertInstanceOf`, `assertSome`, and friends — then assert the scenario's fields unconditionally.
+
 ## Vendored References
 
 - `vendor/effect` is a read-only source reference for the pinned Effect version.
