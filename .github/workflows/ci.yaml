@@ -25,6 +25,20 @@ permissions:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: qffect_test
+          POSTGRES_PASSWORD: qffect
+          POSTGRES_USER: qffect
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U qffect -d qffect_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
 
     strategy:
       matrix:
@@ -54,6 +68,9 @@ jobs:
 
       - name: '🧳 Run unit tests'
         run: pnpm test:unit
+
+      - name: 'Run qffect PostgreSQL integration tests'
+        run: pnpm --filter qffect test:integration
 
       - name: '📦 pkg.pr.new (preview release)'
         if: github.event_name == 'pull_request'

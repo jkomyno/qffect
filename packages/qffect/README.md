@@ -138,5 +138,5 @@ Useful package scripts:
 
 - `pnpm --filter qffect typecheck`
 - `pnpm --filter qffect test`
-- `docker compose up postgres -d --wait && pnpm --filter qffect test:integration`
+- `docker compose up -d --wait postgres && pnpm --filter qffect test:integration`
 - `pnpm --filter qffect build`

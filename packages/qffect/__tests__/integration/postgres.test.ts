@@ -67,6 +67,23 @@ const makeRecord = (jobId: string, maxAttempts = 1): StoredJobRecord => ({
 describe('QffectStoragePostgres', () => {
   beforeEach(() => Effect.runPromise(resetStorage.pipe(Effect.provide(PgLayer))))
 
+  it.effect('records schema migrations once across repeated runs', () =>
+    Effect.gen(function* () {
+      const pg = yield* Pg.PgClient
+
+      yield* migrate()
+      yield* migrate()
+
+      const versions = yield* pg<{ version: number }>`
+        select version
+        from qffect_schema_migrations
+        order by version
+      `
+
+      assert.deepStrictEqual(versions, [{ version: 1 }])
+    }).pipe(Effect.provide(PgLayer)),
+  )
+
   it.effect('supports idempotent enqueue through the runtime', () =>
     Effect.gen(function* () {
       const qffect = yield* Qffect
