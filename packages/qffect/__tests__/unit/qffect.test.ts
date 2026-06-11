@@ -1,4 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
+import { assertDefined, assertTrue } from '@effect/vitest/utils'
 import {
   Cause,
   Config,
@@ -142,10 +143,8 @@ describe('Qffect memory runtime', () => {
         // attempt, so a fresh worker picks it up and completes it.
         const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
         const completed = events[2]
-        assert.strictEqual(completed?.type, 'job.completed')
-        if (completed?.type === 'job.completed') {
-          assert.strictEqual(completed.attempt, 1)
-        }
+        assertTrue(completed?.type === 'job.completed')
+        assert.strictEqual(completed.attempt, 1)
       }).pipe(Effect.provide(layerFor(SlowJob)))
     }),
   )
@@ -659,11 +658,9 @@ describe('Qffect memory runtime', () => {
         ['job.claimed', 'job.started', 'job.lost', 'worker.idle'],
       )
       const lost = events[2]
-      assert.strictEqual(lost?.type, 'job.lost')
-      if (lost?.type === 'job.lost') {
-        assert.strictEqual(lost.reason, 'stale-claim')
-        assert.strictEqual(lost.jobId, record.jobId)
-      }
+      assertTrue(lost?.type === 'job.lost')
+      assert.strictEqual(lost.reason, 'stale-claim')
+      assert.strictEqual(lost.jobId, record.jobId)
     }),
   )
 
@@ -724,14 +721,11 @@ describe('Qffect memory runtime', () => {
           .pipe(Stream.take(1), Stream.runCollect, Effect.provideService(QffectPollInterval, Duration.seconds(3)))
       }).pipe(Effect.provide(layer))
 
-      assert.strictEqual(events[0]?.type, 'job.lost')
-      if (events[0]?.type === 'job.lost') {
-        assert.strictEqual(events[0].reason, 'unknown-job')
-        assert.strictEqual(events[0].jobId, record.jobId)
-      }
-      if (releaseRequest === undefined) {
-        assert.fail('expected the unknown job claim to be released')
-      }
+      const lost = events[0]
+      assertTrue(lost?.type === 'job.lost')
+      assert.strictEqual(lost.reason, 'unknown-job')
+      assert.strictEqual(lost.jobId, record.jobId)
+      assertDefined(releaseRequest)
       assert.strictEqual(DateTime.toEpochMillis(releaseRequest.releasedAt), fixedEpochMillis)
       assert.strictEqual(DateTime.toEpochMillis(releaseRequest.runAt), fixedEpochMillis + 3_000)
     }),
@@ -750,13 +744,11 @@ describe('Qffect memory runtime', () => {
         .pipe(Stream.take(3), Stream.runCollect)
       const failed = events[2]
 
-      assert.strictEqual(failed?.type, 'job.failed')
-      if (failed?.type === 'job.failed') {
-        assert.strictEqual(failed.failure.kind, 'expected')
-        assert.include(failed.failure.message, 'UnitJobFailed')
-        assert.include(failed.failure.message, 'boom')
-        assert.include(failed.failure.message, '"_tag":"UnitJobFailed"')
-      }
+      assertTrue(failed?.type === 'job.failed')
+      assert.strictEqual(failed.failure.kind, 'expected')
+      assert.include(failed.failure.message, 'UnitJobFailed')
+      assert.include(failed.failure.message, 'boom')
+      assert.include(failed.failure.message, '"_tag":"UnitJobFailed"')
     }).pipe(Effect.provide(layerFor(FailingJob))),
   )
 
@@ -782,10 +774,8 @@ describe('Qffect memory runtime', () => {
 
         const firstRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
         const retrying = firstRun[2]
-        assert.strictEqual(retrying?.type, 'job.retrying')
-        if (retrying?.type === 'job.retrying') {
-          assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 5 * 60_000)
-        }
+        assertTrue(retrying?.type === 'job.retrying')
+        assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 5 * 60_000)
 
         // The retry is not due yet, so the next poll comes up idle.
         const beforeDue = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runCollect)
@@ -794,10 +784,8 @@ describe('Qffect memory runtime', () => {
         yield* TestClock.setTime(fixedEpochMillis + 5 * 60_000)
         const secondRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
         const completed = secondRun[2]
-        assert.strictEqual(completed?.type, 'job.completed')
-        if (completed?.type === 'job.completed') {
-          assert.strictEqual(completed.attempt, 2)
-        }
+        assertTrue(completed?.type === 'job.completed')
+        assert.strictEqual(completed.attempt, 2)
       }).pipe(Effect.provide(layerFor(RetryJob)))
     }),
   )
@@ -833,18 +821,14 @@ describe('Qffect memory runtime', () => {
 
           const firstRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
           const retrying = firstRun[2]
-          assert.strictEqual(retrying?.type, 'job.retrying')
-          if (retrying?.type === 'job.retrying') {
-            assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 2_000)
-          }
+          assertTrue(retrying?.type === 'job.retrying')
+          assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 2_000)
 
           yield* TestClock.setTime(fixedEpochMillis + 2_000)
           const secondRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
           const completed = secondRun[2]
-          assert.strictEqual(completed?.type, 'job.completed')
-          if (completed?.type === 'job.completed') {
-            assert.strictEqual(completed.attempt, 2)
-          }
+          assertTrue(completed?.type === 'job.completed')
+          assert.strictEqual(completed.attempt, 2)
         }).pipe(Effect.provide(policyLayer))
       }).pipe(Effect.provide(layerFor(DefaultRetryJob)))
     }),
@@ -875,10 +859,8 @@ describe('Qffect memory runtime', () => {
         // The global default grants a single attempt; the queue policy grants
         // a second one and schedules it with the queue's delay.
         const retrying = events[2]
-        assert.strictEqual(retrying?.type, 'job.retrying')
-        if (retrying?.type === 'job.retrying') {
-          assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 4_000)
-        }
+        assertTrue(retrying?.type === 'job.retrying')
+        assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 4_000)
       }).pipe(Effect.provide(layer))
     }),
   )
@@ -910,10 +892,8 @@ describe('Qffect memory runtime', () => {
         // the job's `retry` has no `delay`, so the retry is immediate — the
         // queue's 5 second delay does not leak through.
         const retrying = events[2]
-        assert.strictEqual(retrying?.type, 'job.retrying')
-        if (retrying?.type === 'job.retrying') {
-          assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis)
-        }
+        assertTrue(retrying?.type === 'job.retrying')
+        assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis)
       }).pipe(Effect.provide(layer))
     }),
   )
@@ -936,11 +916,9 @@ describe('Qffect memory runtime', () => {
         // retry policy, a defect must fail the job on its first attempt.
         const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
         const failed = events[2]
-        assert.strictEqual(failed?.type, 'job.failed')
-        if (failed?.type === 'job.failed') {
-          assert.strictEqual(failed.failure.kind, 'defect')
-          assert.strictEqual(failed.attempt, 1)
-        }
+        assertTrue(failed?.type === 'job.failed')
+        assert.strictEqual(failed.failure.kind, 'defect')
+        assert.strictEqual(failed.attempt, 1)
 
         // The job is settled: the next poll has nothing left to claim.
         const afterFailure = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runCollect)
@@ -962,11 +940,9 @@ describe('Qffect memory runtime', () => {
         .pipe(Stream.take(3), Stream.runCollect)
       const failed = events[2]
 
-      assert.strictEqual(failed?.type, 'job.failed')
-      if (failed?.type === 'job.failed') {
-        assert.strictEqual(failed.failure.kind, 'defect')
-        assert.include(failed.failure.message, 'defect')
-      }
+      assertTrue(failed?.type === 'job.failed')
+      assert.strictEqual(failed.failure.kind, 'defect')
+      assert.include(failed.failure.message, 'defect')
     }).pipe(Effect.provide(layerFor(MixedFailureJob))),
   )
 
