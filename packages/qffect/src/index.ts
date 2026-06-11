@@ -38,10 +38,10 @@ export {
   type StorageTransientRetryPolicy,
 } from './policy'
 export {
-  type ClaimedJobRecord,
-  type ClaimTransitionResult,
   QffectStorage,
+  type ClaimedJobRecord,
   type ClaimStorageRequest,
+  type ClaimTransitionResult,
   type CompleteStorageRequest,
   type EnqueueStorageRequest,
   type FailStorageRequest,

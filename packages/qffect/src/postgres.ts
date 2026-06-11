@@ -1,1 +1,1 @@
-export { QffectStoragePostgres, type QffectPostgresConfig } from './postgres/index'
+export { QffectStoragePostgres, type QffectPostgresConfig, type QffectPostgresUrlOptions } from './postgres/index'
