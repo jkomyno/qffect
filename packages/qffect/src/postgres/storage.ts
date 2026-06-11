@@ -1,8 +1,9 @@
 import { and, asc, eq, gt, isNotNull, lte, or, sql } from 'drizzle-orm'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
-import { DateTime, Duration, Effect, Schedule } from 'effect'
+import { DateTime, Effect } from 'effect'
 import { QffectStorageError } from '../errors'
 import type { EnqueueResult, JobFailure, JobId } from '../model'
+import { makeStorageTransientRetrySchedule, QffectStorageTransientRetryPolicy } from '../policy'
 import {
   QffectStorage,
   type ClaimedJobRecord,
@@ -59,14 +60,23 @@ const queuesByName = (queues: readonly ClaimStorageRequest['queues'][number][]) 
   return sorted
 }
 
-// Jittered exponential backoff: ~1s, 2s, 4s — ~7s worst case before jitter.
-// The budget must stay below leaseDuration - heartbeatInterval (20s at the
-// defaults) so heartbeat retries can never outlive the lease they renew.
-const transientRetryPolicy = {
-  times: 3,
-  schedule: Schedule.jittered(Schedule.exponential(Duration.seconds(1))),
-  while: isRetryableStorageCause,
-} as const
+// The shared policy brings the budget (times, base delay, jitter) — the
+// policy layer keeps its worst case below `leaseDuration - heartbeatInterval`
+// so heartbeat retries can never outlive the lease they renew. Only the
+// `while` predicate stays adapter-owned: which Postgres failures count as
+// transient is something only this adapter can know.
+//
+// The policy is read from the calling fiber on every operation — not
+// snapshotted at layer construction — so an override provided closest to the
+// call wins over broader layers, exactly like the other policy references.
+const retryTransient = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.flatMap(QffectStorageTransientRetryPolicy, (policy) =>
+    Effect.retry(effect, {
+      times: policy.times,
+      schedule: makeStorageTransientRetrySchedule(policy),
+      while: isRetryableStorageCause,
+    }),
+  )
 
 export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(function* () {
   const db = yield* PgDrizzle.makeWithDefaults()
@@ -203,7 +213,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
             return undefined
           }),
         )
-        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(retryTransient)
         .pipe(catchStorageError('claim'))
     }),
 
@@ -219,7 +229,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.now))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(retryTransient)
         .pipe(catchStorageError('heartbeat'))
 
       return yield* transitionResult('heartbeat', request.jobId, rows)
@@ -237,7 +247,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.completedAt))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(retryTransient)
         .pipe(catchStorageError('complete'))
 
       return yield* transitionResult('complete', request.jobId, rows)
@@ -257,7 +267,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.retriedAt))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(retryTransient)
         .pipe(catchStorageError('retry'))
 
       return yield* transitionResult('retry', request.jobId, rows)
@@ -277,7 +287,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.failedAt))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(retryTransient)
         .pipe(catchStorageError('fail'))
 
       return yield* transitionResult('fail', request.jobId, rows)
@@ -295,7 +305,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         })
         .where(claimMatches(request, request.releasedAt))
         .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.retry(transientRetryPolicy))
+        .pipe(retryTransient)
         .pipe(catchStorageError('release'))
 
       return yield* transitionResult('release', request.jobId, rows)

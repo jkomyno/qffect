@@ -48,6 +48,9 @@ const mapLayerFailures = <E>(layer: Layer.Layer<QffectStorage, E>): Layer.Layer<
     ),
   )
 
+// No policy layer here: the adapter reads QffectStorageTransientRetryPolicy
+// from the calling fiber per operation, so config-resolved values arrive
+// through `Qffect.layer` (which merges the policy layer into its output).
 const makeLayer = (config: QffectPostgresConfig): Layer.Layer<QffectStorage, QffectStorageError> =>
   mapLayerFailures(storageLayer(config.runMigrations ?? true).pipe(Layer.provide(Pg.layer(toPgConfig(config)))))
 
