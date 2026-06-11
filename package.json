@@ -28,7 +28,7 @@
     "bench:watch": "turbo run bench:watch",
     "changeset": "changeset",
     "version-packages": "changeset version && pnpm install",
-    "release": "pnpm build && pnpm -r --filter='!@qffect/examples' exec -- npx npm@11 publish --no-git-checks --provenance",
+    "release": "pnpm build && pnpm -r publish --no-git-checks --provenance",
     "prepare": "is-ci || husky"
   },
   "dependencies": {

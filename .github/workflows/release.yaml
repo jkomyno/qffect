@@ -17,8 +17,8 @@ env:
 
 jobs:
   release:
-    # Disabled by default in this template.
-    # To enable: set up npm trusted publishing (OIDC), remove this guard,
+    # Disabled until npm trusted publishing (OIDC) is configured for qffect.
+    # To enable: set up trusted publishing on npmjs.com, remove this guard,
     # and uncomment the Changesets step below.
     if: false
     name: Version & Publish

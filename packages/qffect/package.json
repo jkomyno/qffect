@@ -3,15 +3,38 @@
   "type": "module",
   "name": "qffect",
   "version": "0.1.0",
-  "description": "Effect-first durable queue utility for TypeScript",
-  "repository": "https://github.com/jkomyno/qffect.git",
+  "description": "Effect-first durable queue for TypeScript: typed jobs, Schema-backed payloads, swappable storage adapters",
+  "keywords": [
+    "effect",
+    "queue",
+    "job-queue",
+    "background-jobs",
+    "worker",
+    "postgres",
+    "durable",
+    "retry",
+    "idempotency",
+    "typescript"
+  ],
+  "homepage": "https://github.com/jkomyno/qffect#readme",
+  "bugs": "https://github.com/jkomyno/qffect/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jkomyno/qffect.git",
+    "directory": "packages/qffect"
+  },
   "author": {
     "name": "Alberto Schiabel",
     "email": "alberto.schiabel@gmail.com"
   },
   "license": "MIT",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=24"
+  },
   "files": [
-    "build"
+    "build",
+    "src"
   ],
   "main": "./build/index.mjs",
   "module": "./build/index.mjs",
@@ -41,7 +64,7 @@
     "clean": "rimraf build .turbo",
     "build": "tsdown",
     "build:watch": "tsdown --watch",
-    "check:exports": "attw --pack .",
+    "check:exports": "attw --pack . --profile esm-only",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "test": "vitest run",
     "test:unit": "vitest run",
