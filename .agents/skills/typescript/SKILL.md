@@ -37,6 +37,7 @@ Use this skill for typecheck failures, declaration emit constraints, exported AP
 - Let domain modules receive parsed, branded, and validated values instead of raw transport shapes.
 - Keep Drizzle row types, query builder types, and migration details inside persistence adapters.
 - Do not make public APIs accept `unknown`, JSON blobs, or database rows when a Schema-backed domain type can express the contract.
+- Domain errors that wrap infrastructure failures must preserve a live `cause` for OTel tracing (`Cause.pretty` reads it). For public Schema-encoded errors, omit or redact the encoded cause instead of trusting infrastructure error messages to be safe. Never pre-sanitize the cause value at construction time; make the schema's encoded shape safe.
 
 ## Effect-First Async
 

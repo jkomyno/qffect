@@ -16,6 +16,48 @@ This repository pins `effect@4.0.0-beta.78`; all `@effect/*` packages share one 
 - No `Date.now()`/`new Date()` (use `Clock`/`DateTime`), no `process.env` reads outside adapters (use `Config`), no `Math.random()` (use `Random`).
 - Map domain errors at boundaries with `Match.type<E>()` + `Match.tag(...)` + `Match.exhaustive` so unhandled tags are compile errors.
 
+## Error modeling at infrastructure boundaries
+
+Domain errors that wrap infrastructure failures (SQL, HTTP, file I/O) must preserve a live `cause` for tracing. Do not assume the schema-encoded `cause` is safe to publish: SQL and SDK errors can include bound params, headers, payloads, or other caller data in `error.message`.
+
+```typescript
+class StorageError extends Schema.TaggedErrorClass<StorageError>()('StorageError', {
+  cause: Schema.optionalKey(Schema.Defect()).pipe(
+    Schema.encodeTo(Schema.optionalKey(Schema.Defect()), {
+      decode: SchemaGetter.passthroughSupertype<Schema.Json, unknown>(),
+      encode: SchemaGetter.omit(),
+    }),
+  ),
+  message: Schema.String,
+  operation: Schema.String,
+}) {}
+
+// Construct: pass the raw caught value directly — no sanitization
+const err = new StorageError({ cause: caughtValue, operation: 'enqueue', message: '...' })
+```
+
+**Why `cause` must stay:**
+
+- `Cause.pretty(exit.cause, { renderErrorCause: true })` walks the `.cause` chain to produce `exception.stacktrace`. Without `cause` on the domain error, OTel traces show only the static domain message — the infrastructure root cause disappears.
+- Public typed-error serialization must not expose raw infrastructure causes. Use `SchemaGetter.omit()` or an explicit redacted encoded shape for public errors; keep the raw cause only on the runtime instance.
+
+**Never pre-sanitize the cause** at construction time (e.g. `cause: sanitizeCause(e)`). That strips the live runtime object and defeats `Cause.pretty`. Make the schema's encoded shape safe instead.
+
+**At `Layer.catchCause` boundaries**, use `Cause.squash` to collapse a full `Cause<E>` to its most meaningful value:
+
+```typescript
+layer.pipe(
+  Layer.catchCause((cause) =>
+    Layer.effect(
+      MyService,
+      Effect.fail(new StorageError({ cause: Cause.squash(cause), operation: 'layer init', message: '...' })),
+    ),
+  ),
+)
+```
+
+`Cause.squash` handles typed failures, defects, and interrupts — always extracting a single meaningful value from the cause tree.
+
 ## Top v3 → v4 traps
 
 | v3 (training-data habit)                                               | v4 (this codebase)                                                                                                                                                                    |
