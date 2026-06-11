@@ -283,5 +283,8 @@ dist
 build/
 packages/examples/pdf/*.pdf
 
+# Local review feedback artifact used by agents; not part of the shipped package.
+packages/examples/src/GOAL.md
+
 # Build cache manifests
 *.tsbuildinfo
