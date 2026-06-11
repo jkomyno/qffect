@@ -62,7 +62,7 @@ const program = Effect.gen(function* () {
 
 ### Retries
 
-`RetryPolicy` is `{ attempts, delay? }`. `attempts` counts every run including the first; `delay` (a `Duration.Input`) is applied between a failed attempt and the retry becoming due. A job's `retry` overrides its queue's `retry`.
+`RetryPolicy` is `{ attempts, delay? }`. `attempts` counts every run including the first; `delay` (a `Duration.Input`) is applied between a failed attempt and the retry becoming due. A job's `retry` overrides its queue's `retry`; a queue retry policy overrides the global default retry policy.
 
 Retries follow Effect's doctrine: **only expected (typed) failures are retried**. A defect (a thrown bug, `Effect.die`, a rejected `Effect.promise`) fails the job immediately regardless of remaining attempts, and an interrupted job releases its claim without consuming an attempt.
 
@@ -71,9 +71,26 @@ Retries follow Effect's doctrine: **only expected (typed) failures are retried**
 Cross-cutting configuration lives in Effect services and references with defaults, overridable globally with layers or locally with `Effect.provideService`:
 
 - `QffectIdGenerator` — `() => Effect.Effect<JobId>`, defaults to a ULID derived from `DateTime.now` (via `uniku/ulid`). The generator reads the Effect clock when invoked.
+- `QffectDefaultJobRetryPolicy` — `RetryPolicy`, defaults to one attempt and a zero retry delay. Used when neither a job nor its queue declares `retry`.
+- `QffectStorageTransientRetryPolicy` — the retry budget durable storage adapters apply to transient infrastructure failures, defaults to three jittered exponential retries with a one-second base delay. Which failures count as transient stays adapter-owned.
 - `QffectPollInterval` — `Duration`, defaults to one second. Workers sleep this long after a poll that found no due jobs; the sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
 - `QffectLeaseDuration` — `Duration`, defaults to 30 seconds. Durable storage adapters use it when claiming a job.
 - `QffectHeartbeatInterval` — `Duration`, defaults to 10 seconds. Workers extend active durable claims at this interval while a job is running.
+
+`Qffect.layer` installs `QffectRuntimePolicies.layerConfig`, which reads these deployment variables from `process.env` (storage adapters pick the values up from the calling fiber at operation time):
+
+| Variable                                    | Default      |
+| ------------------------------------------- | ------------ |
+| `QFFECT_DEFAULT_JOB_ATTEMPTS`               | `1`          |
+| `QFFECT_DEFAULT_JOB_RETRY_DELAY`            | `0 millis`   |
+| `QFFECT_STORAGE_TRANSIENT_RETRY_TIMES`      | `3`          |
+| `QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY` | `1 second`   |
+| `QFFECT_STORAGE_TRANSIENT_RETRY_JITTER`     | `true`       |
+| `QFFECT_POLL_INTERVAL`                      | `1 second`   |
+| `QFFECT_LEASE_DURATION`                     | `30 seconds` |
+| `QFFECT_HEARTBEAT_INTERVAL`                 | `10 seconds` |
+
+Missing variables use built-in defaults; present but malformed values fail policy layer construction, as do values that break a cross-policy invariant (`heartbeatInterval` must stay shorter than `leaseDuration`, and the worst-case storage retry budget must fit inside their difference). Tests and embedding applications can resolve the same schema against an explicit Effect `ConfigProvider` with `QffectRuntimePolicies.layerProvider(provider)`.
 
 ```ts
 import { DateTime, Duration, Effect, Layer } from 'effect'
@@ -89,7 +106,7 @@ const TestIds = Layer.succeed(
 const FastPolling = Layer.succeed(QffectPollInterval, Duration.millis(50))
 ```
 
-Because configuration is read from the calling fiber's context, provide overrides around the code that _uses_ `Qffect` (or merge them into the application layer) — not into `Qffect.layer` itself.
+Because configuration is read from the calling fiber's context, provide overrides around the code that _uses_ `Qffect` (or merge them into the application layer) — not into `Qffect.layer` itself. Precedence is by proximity: a programmatic `Effect.provideService` or `Layer.succeed` closest to the call wins over the config-derived layer, which in turn only fills in what `QFFECT_*` variables and built-in defaults provide.
 
 ### Concurrency
 
@@ -103,6 +120,7 @@ Concurrency has two levels:
 All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 
 - `InvalidDefinitionError` — `Qffect.layer` was built with an invalid definition (duplicate names, non-positive `concurrency` or `attempts`, a job on an unregistered queue); surfaces in the layer's error channel at startup.
+- `InvalidRuntimePolicyError` — resolved runtime policy values break a cross-policy invariant (e.g. a heartbeat interval at or above the lease duration); surfaces in the policy layer's error channel at startup.
 - `EnqueueInputError` — enqueue input failed Schema validation; `issues` lists every field-level issue.
 - `UnknownJobError` / `UnknownQueueError` — a name with no registered definition.
 - `QffectStorageError` — a storage adapter operation failed; `operation` names the failed method.
@@ -111,7 +129,7 @@ All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 
 ## Entrypoints
 
-- `qffect` — the core API: `Qffect`, `defineJob`, `defineQueue`, `QffectStorage` (the storage port), `QffectIdGenerator`, `QffectPollInterval`, `QffectLeaseDuration`, `QffectHeartbeatInterval`, errors, and public types.
+- `qffect` — the core API: `Qffect`, `defineJob`, `defineQueue`, `QffectStorage` (the storage port), `QffectIdGenerator`, `QffectRuntimePolicies`, the runtime policy references, errors, and public types.
 - `qffect/memory` — `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory.
 - `qffect/postgres` — `QffectStoragePostgres`, a PostgreSQL storage adapter backed by Effect SQL and Drizzle.
 

@@ -32,21 +32,21 @@ available, and allow deployment-specific `QFFECT_` environment overrides.
 ## Decision
 
 Introduce a shared qffect runtime policy configuration surface for runtime and
-backend policies. A future implementation will resolve that surface once in an
-Effect layer with Effect v4 `Config` against the active `ConfigProvider`,
-validate the resolved values, and expose the normalized result through
-qffect-owned Effect services or references. Runtime code consumes those typed
-qffect values; it must not read `process.env`, parse raw strings, or call
-`Config` directly inside enqueue, claim, heartbeat, or worker loops.
+backend policies. The implementation resolves that surface in an Effect layer
+with Effect v4 `Config`, validates the resolved values, and exposes the
+normalized result through the qffect-owned Effect references — context keys
+with built-in defaults. Runtime code consumes those typed qffect values; it
+must not read `process.env`, parse raw strings, or call `Config` directly
+inside enqueue, claim, heartbeat, or worker loops.
 
 The config schema is Effect v4-native. It may use `Config.schema` or
 `Config.all`, `Config.duration` for duration fields, `Config.boolean` for
 boolean fields, and Schema checks for integer ranges and cross-field validation.
-Default environment resolution uses a constant-case `ConfigProvider` and a
-`qffect` path, so camel-case policy names map to the `QFFECT_` variables listed
-below. Tests and embedding applications may replace the `ConfigProvider`
-(`fromUnknown`, `.env`, directory-backed, or custom providers), but qffect's
-policy schema remains the parser and validator.
+Default environment resolution reads the `QFFECT_` variables listed below.
+Tests and embedding applications may pass an explicit `ConfigProvider`
+(`fromUnknown`, `.env`, directory-backed, or custom providers) through
+`QffectRuntimePolicies.layerProvider(provider)`, but qffect's policy schema
+remains the parser and validator.
 
 Missing config values use built-in defaults. Present but invalid config values
 fail configuration resolution instead of being ignored, clamped, or replaced by
@@ -137,7 +137,8 @@ Invalid `QFFECT_` environment values become startup/configuration failures. This
 is intentional: a present malformed value means the deployment is
 misconfigured, not that qffect should silently fall back to defaults.
 
-This ADR does not implement the config service, change runtime defaults, add
-migrations, or update public README examples. Those belong in a later
-implementation slice with tests for defaults, environment overrides,
-programmatic overrides, precedence, invalid config, and timing invariants.
+The initial implementation adds the config-backed policy layer, policy services,
+default job retry fallback, storage transient retry policy wiring, README
+coverage, and tests for defaults, environment overrides, programmatic
+overrides, precedence, invalid config, and timing invariants. It does not add
+migrations or change the persisted storage schema.
