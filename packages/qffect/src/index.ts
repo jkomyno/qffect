@@ -1,6 +1,7 @@
 export {
   EnqueueInputError,
   InvalidDefinitionError,
+  InvalidRuntimePolicyError,
   InvalidWorkerOptionsError,
   QffectStorageError,
   UnknownJobError,
@@ -24,14 +25,18 @@ export {
   type WorkerEvent,
   type WorkerOptions,
 } from './model'
+export { Qffect, type QffectOptions, type QffectService } from './runtime'
 export {
-  Qffect,
+  makeStorageTransientRetrySchedule,
+  QffectDefaultJobRetryPolicy,
   QffectHeartbeatInterval,
   QffectLeaseDuration,
   QffectPollInterval,
-  type QffectOptions,
-  type QffectService,
-} from './runtime'
+  QffectRuntimePolicies,
+  QffectStorageTransientRetryPolicy,
+  type QffectRuntimePolicy,
+  type StorageTransientRetryPolicy,
+} from './policy'
 export {
   type ClaimedJobRecord,
   type ClaimTransitionResult,

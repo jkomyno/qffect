@@ -67,6 +67,19 @@ export class InvalidWorkerOptionsError extends Schema.TaggedErrorClass<InvalidWo
   }
 }
 
+/** Raised when qffect runtime policy configuration violates shared runtime invariants. */
+export class InvalidRuntimePolicyError extends Schema.TaggedErrorClass<InvalidRuntimePolicyError>()(
+  'InvalidRuntimePolicyError',
+  {
+    subject: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Invalid runtime policy ${this.subject}: ${this.reason}`
+  }
+}
+
 /** Union of all typed errors that can surface from `Qffect.enqueue`. */
 export type QffectEnqueueError = EnqueueInputError | QffectStorageError | UnknownJobError
 

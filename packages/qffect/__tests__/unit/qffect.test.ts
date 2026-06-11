@@ -1,17 +1,33 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Cause, DateTime, Deferred, Duration, Effect, Fiber, Layer, Schema, Stream } from 'effect'
+import {
+  Cause,
+  Config,
+  ConfigProvider,
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Schema,
+  Stream,
+} from 'effect'
 import { TestClock } from 'effect/testing'
 import {
   EnqueueInputError,
   InvalidDefinitionError,
+  InvalidRuntimePolicyError,
   InvalidWorkerOptionsError,
   Qffect,
+  QffectDefaultJobRetryPolicy,
   QffectHeartbeatInterval,
   QffectIdGenerator,
   QffectLeaseDuration,
   QffectPollInterval,
+  QffectRuntimePolicies,
   QffectStorageError,
   QffectStorage,
+  QffectStorageTransientRetryPolicy,
   defineJob,
   defineQueue,
 } from 'src'
@@ -163,6 +179,206 @@ describe('Qffect memory runtime', () => {
       assert.instanceOf(error, InvalidWorkerOptionsError)
       assert.strictEqual(error.subject, 'heartbeat interval')
     }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('loads runtime policy references from QFFECT environment config', () =>
+    Effect.gen(function* () {
+      const defaultRetry = yield* QffectDefaultJobRetryPolicy
+      const storageRetry = yield* QffectStorageTransientRetryPolicy
+      const pollInterval = yield* QffectPollInterval
+      const leaseDuration = yield* QffectLeaseDuration
+      const heartbeatInterval = yield* QffectHeartbeatInterval
+
+      assert.strictEqual(defaultRetry.attempts, 4)
+      assert.strictEqual(Duration.toMillis(defaultRetry.delay ?? Duration.zero), 250)
+      assert.strictEqual(storageRetry.times, 2)
+      assert.strictEqual(Duration.toMillis(storageRetry.baseDelay), 500)
+      assert.isFalse(storageRetry.jitter)
+      assert.strictEqual(Duration.toMillis(pollInterval), 1_500)
+      assert.strictEqual(Duration.toMillis(leaseDuration), 10_000)
+      assert.strictEqual(Duration.toMillis(heartbeatInterval), 2_000)
+    }).pipe(
+      Effect.provide(
+        QffectRuntimePolicies.layerProvider(
+          ConfigProvider.fromEnv({
+            env: {
+              QFFECT_DEFAULT_JOB_ATTEMPTS: '4',
+              QFFECT_DEFAULT_JOB_RETRY_DELAY: '250 millis',
+              QFFECT_STORAGE_TRANSIENT_RETRY_TIMES: '2',
+              QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY: '500 millis',
+              QFFECT_STORAGE_TRANSIENT_RETRY_JITTER: 'false',
+              QFFECT_POLL_INTERVAL: '1500 millis',
+              QFFECT_LEASE_DURATION: '10 seconds',
+              QFFECT_HEARTBEAT_INTERVAL: '2 seconds',
+            },
+          }),
+        ),
+      ),
+    ),
+  )
+
+  it.effect('rejects invalid runtime policy config while building the policy layer', () =>
+    Effect.gen(function* () {
+      const provider = ConfigProvider.fromEnv({
+        env: {
+          QFFECT_HEARTBEAT_INTERVAL: '30 seconds',
+          QFFECT_LEASE_DURATION: '30 seconds',
+        },
+      })
+      const error = yield* Effect.gen(function* () {
+        yield* QffectPollInterval
+      }).pipe(Effect.provide(QffectRuntimePolicies.layerProvider(provider)), Effect.flip)
+
+      assert.instanceOf(error, InvalidRuntimePolicyError)
+      assert.strictEqual(error.subject, 'heartbeatInterval')
+    }),
+  )
+
+  it.effect('does not fall back to defaults for malformed runtime policy config', () =>
+    Effect.gen(function* () {
+      const provider = ConfigProvider.fromEnv({
+        env: {
+          QFFECT_DEFAULT_JOB_ATTEMPTS: 'not-an-int',
+        },
+      })
+      const error = yield* Effect.gen(function* () {
+        yield* QffectDefaultJobRetryPolicy
+      }).pipe(Effect.provide(QffectRuntimePolicies.layerProvider(provider)), Effect.flip)
+
+      assert.instanceOf(error, Config.ConfigError)
+    }),
+  )
+
+  it.effect('rejects out-of-range runtime policy config through Schema-backed config validation', () =>
+    Effect.gen(function* () {
+      const provider = ConfigProvider.fromEnv({
+        env: {
+          QFFECT_DEFAULT_JOB_ATTEMPTS: '0',
+        },
+      })
+      const error = yield* Effect.gen(function* () {
+        yield* QffectDefaultJobRetryPolicy
+      }).pipe(Effect.provide(QffectRuntimePolicies.layerProvider(provider)), Effect.flip)
+
+      assert.instanceOf(error, Config.ConfigError)
+    }),
+  )
+
+  it.effect('rejects storage retry budgets that exceed the heartbeat lease envelope', () =>
+    Effect.gen(function* () {
+      // 10s base * (2^3 - 1) * 1.2 jitter = 84s worst case, far beyond the
+      // default 30s lease minus 10s heartbeat envelope.
+      const provider = ConfigProvider.fromEnv({
+        env: {
+          QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY: '10 seconds',
+        },
+      })
+      const error = yield* Effect.gen(function* () {
+        yield* QffectStorageTransientRetryPolicy
+      }).pipe(Effect.provide(QffectRuntimePolicies.layerProvider(provider)), Effect.flip)
+
+      assert.instanceOf(error, InvalidRuntimePolicyError)
+      assert.strictEqual(error.subject, 'storageTransientRetryBudget')
+    }),
+  )
+
+  it.effect('falls back to built-in policy defaults when nothing is provided', () =>
+    Effect.gen(function* () {
+      const defaultRetry = yield* QffectDefaultJobRetryPolicy
+      const pollInterval = yield* QffectPollInterval
+
+      assert.strictEqual(defaultRetry.attempts, QffectRuntimePolicies.defaults.defaultJobAttempts)
+      assert.strictEqual(Duration.toMillis(pollInterval), 1_000)
+    }),
+  )
+
+  it.effect('lets programmatic overrides win over config-derived policy values', () =>
+    Effect.gen(function* () {
+      const pollInterval = yield* QffectPollInterval
+      assert.strictEqual(Duration.toMillis(pollInterval), 3_000)
+    }).pipe(
+      // Innermost provision wins: the value provided closest to the read
+      // beats the config-derived layer wrapped around it.
+      Effect.provideService(QffectPollInterval, Duration.seconds(3)),
+      Effect.provide(
+        QffectRuntimePolicies.layerProvider(ConfigProvider.fromEnv({ env: { QFFECT_POLL_INTERVAL: '30 seconds' } })),
+      ),
+    ),
+  )
+
+  it.effect('rejects zero, negative, and non-finite policy durations', () =>
+    Effect.gen(function* () {
+      const invalidEnvs: ReadonlyArray<Record<string, string>> = [
+        { QFFECT_POLL_INTERVAL: '0 seconds' },
+        { QFFECT_LEASE_DURATION: '-1 seconds' },
+        { QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY: 'Infinity' },
+      ]
+      for (const env of invalidEnvs) {
+        const error = yield* Effect.gen(function* () {
+          yield* QffectPollInterval
+        }).pipe(Effect.provide(QffectRuntimePolicies.layerProvider(ConfigProvider.fromEnv({ env }))), Effect.flip)
+
+        assert.instanceOf(error, Config.ConfigError)
+      }
+    }),
+  )
+
+  it.effect('accepts a zero default retry delay and sub-millisecond retry base delays', () =>
+    Effect.gen(function* () {
+      const defaultRetry = yield* QffectDefaultJobRetryPolicy
+      const storageRetry = yield* QffectStorageTransientRetryPolicy
+
+      // Zero is meaningful for the retry delay (retry immediately), and a
+      // nanos-backed base delay must pass the budget check, not crash it.
+      assert.strictEqual(Duration.toMillis(defaultRetry.delay ?? Duration.seconds(1)), 0)
+      assert.strictEqual(Duration.toMillis(storageRetry.baseDelay), 0.5)
+    }).pipe(
+      Effect.provide(
+        QffectRuntimePolicies.layerProvider(
+          ConfigProvider.fromEnv({
+            env: {
+              QFFECT_DEFAULT_JOB_RETRY_DELAY: '0 millis',
+              QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY: '500 micros',
+            },
+          }),
+        ),
+      ),
+    ),
+  )
+
+  it.effect('resolves QFFECT config through the policy layer that Qffect.layer installs', () =>
+    Effect.gen(function* () {
+      let attempts = 0
+      const ConfiguredRetryJob = defineJob({
+        name: 'test.layer-config-retry',
+        queue: PdfQueue,
+        input: Input,
+        run: () =>
+          Effect.suspend(() => {
+            attempts += 1
+            return attempts === 1 ? Effect.fail(new UnitJobFailed({ reason: 'first attempt' })) : Effect.void
+          }),
+      })
+      // No explicit policy layer on purpose: the env-derived attempts must
+      // flow through the config layer `Qffect.layer` itself installs.
+      const layer = Qffect.layer({ jobs: [ConfiguredRetryJob], queues: [PdfQueue] }).pipe(
+        Layer.provide(QffectStorageMemory),
+        Layer.provide(
+          Layer.succeed(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { QFFECT_DEFAULT_JOB_ATTEMPTS: '2' } }),
+          ),
+        ),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(ConfiguredRetryJob, { value: 'retry' })
+        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        // With the built-in default of a single attempt this would be `job.failed`.
+        assert.strictEqual(events[2]?.type, 'job.retrying')
+      }).pipe(Effect.provide(layer))
+    }),
   )
 
   it.effect('generates a distinct default worker id for each worker stream', () =>
@@ -583,6 +799,122 @@ describe('Qffect memory runtime', () => {
           assert.strictEqual(completed.attempt, 2)
         }
       }).pipe(Effect.provide(layerFor(RetryJob)))
+    }),
+  )
+
+  it.effect('uses the global runtime retry policy when job and queue omit retry', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      let attempts = 0
+      const DefaultRetryJob = defineJob({
+        name: 'test.default-retry',
+        queue: PdfQueue,
+        input: Input,
+        run: () =>
+          Effect.suspend(() => {
+            attempts += 1
+            return attempts === 1 ? Effect.fail(new UnitJobFailed({ reason: 'first default attempt' })) : Effect.void
+          }),
+      })
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const policyLayer = QffectRuntimePolicies.layerProvider(
+          ConfigProvider.fromEnv({
+            env: {
+              QFFECT_DEFAULT_JOB_ATTEMPTS: '2',
+              QFFECT_DEFAULT_JOB_RETRY_DELAY: '2 seconds',
+            },
+          }),
+        )
+
+        yield* Effect.gen(function* () {
+          yield* qffect.enqueue(DefaultRetryJob, { value: 'retry' })
+
+          const firstRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+          const retrying = firstRun[2]
+          assert.strictEqual(retrying?.type, 'job.retrying')
+          if (retrying?.type === 'job.retrying') {
+            assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 2_000)
+          }
+
+          yield* TestClock.setTime(fixedEpochMillis + 2_000)
+          const secondRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+          const completed = secondRun[2]
+          assert.strictEqual(completed?.type, 'job.completed')
+          if (completed?.type === 'job.completed') {
+            assert.strictEqual(completed.attempt, 2)
+          }
+        }).pipe(Effect.provide(policyLayer))
+      }).pipe(Effect.provide(layerFor(DefaultRetryJob)))
+    }),
+  )
+
+  it.effect('prefers a queue retry policy over the global default when the job omits retry', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      const RetryQueue = defineQueue({
+        name: 'test.queue-retry',
+        concurrency: 1,
+        retry: { attempts: 2, delay: '4 seconds' },
+      })
+      const QueuePolicyJob = defineJob({
+        name: 'test.queue-policy',
+        queue: RetryQueue,
+        input: Input,
+        run: () => Effect.fail(new UnitJobFailed({ reason: 'always' })),
+      })
+      const layer = Qffect.layer({ jobs: [QueuePolicyJob], queues: [RetryQueue] }).pipe(
+        Layer.provide(QffectStorageMemory),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(QueuePolicyJob, { value: 'queue' })
+        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        // The global default grants a single attempt; the queue policy grants
+        // a second one and schedules it with the queue's delay.
+        const retrying = events[2]
+        assert.strictEqual(retrying?.type, 'job.retrying')
+        if (retrying?.type === 'job.retrying') {
+          assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 4_000)
+        }
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect('does not inherit the queue retry delay when the job declares its own retry policy', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      const DelayedQueue = defineQueue({
+        name: 'test.delayed-queue',
+        concurrency: 1,
+        retry: { attempts: 3, delay: '5 seconds' },
+      })
+      const JobPolicyJob = defineJob({
+        name: 'test.job-policy',
+        queue: DelayedQueue,
+        input: Input,
+        retry: { attempts: 2 },
+        run: () => Effect.fail(new UnitJobFailed({ reason: 'always' })),
+      })
+      const layer = Qffect.layer({ jobs: [JobPolicyJob], queues: [DelayedQueue] }).pipe(
+        Layer.provide(QffectStorageMemory),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(JobPolicyJob, { value: 'job' })
+        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        // A retry policy is overridden whole, never merged field by field:
+        // the job's `retry` has no `delay`, so the retry is immediate — the
+        // queue's 5 second delay does not leak through.
+        const retrying = events[2]
+        assert.strictEqual(retrying?.type, 'job.retrying')
+        if (retrying?.type === 'job.retrying') {
+          assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis)
+        }
+      }).pipe(Effect.provide(layer))
     }),
   )
 

@@ -1,5 +1,6 @@
 import {
   Cause,
+  Config,
   Context,
   DateTime,
   Duration,
@@ -19,7 +20,7 @@ import {
   UnknownJobError,
   UnknownQueueError,
 } from './errors'
-import type { QffectEnqueueError, QffectWorkerError } from './errors'
+import type { InvalidRuntimePolicyError, QffectEnqueueError, QffectWorkerError } from './errors'
 import { QffectIdGenerator } from './id-generator'
 import type {
   AnyJobDefinition,
@@ -33,42 +34,16 @@ import type {
   WorkerEvent,
   WorkerOptions,
 } from './model'
+import {
+  QffectDefaultJobRetryPolicy,
+  QffectHeartbeatInterval,
+  QffectLeaseDuration,
+  QffectPollInterval,
+  QffectRuntimePolicies,
+} from './policy'
 import type { QueueClaimPolicy, StoredJobRecord } from './storage'
 import { QffectStorage, type QffectStorageService } from './storage'
 import type { ClaimedJobRecord } from './storage'
-
-/**
- * How long a worker sleeps after a poll that found no due jobs. Override with
- * `Layer.succeed(QffectPollInterval, ...)` or `Effect.provideService`.
- */
-export const QffectPollInterval: Context.Reference<Duration.Duration> = Context.Reference<Duration.Duration>(
-  'qffect/PollInterval',
-  {
-    defaultValue: () => Duration.seconds(1),
-  },
-)
-
-/**
- * How long a durable claim stays valid without a heartbeat. Override with
- * `Layer.succeed(QffectLeaseDuration, ...)` or `Effect.provideService`.
- */
-export const QffectLeaseDuration: Context.Reference<Duration.Duration> = Context.Reference<Duration.Duration>(
-  'qffect/LeaseDuration',
-  {
-    defaultValue: () => Duration.seconds(30),
-  },
-)
-
-/**
- * How often a running worker extends its current durable claim lease. Override
- * with `Layer.succeed(QffectHeartbeatInterval, ...)` or `Effect.provideService`.
- */
-export const QffectHeartbeatInterval: Context.Reference<Duration.Duration> = Context.Reference<Duration.Duration>(
-  'qffect/HeartbeatInterval',
-  {
-    defaultValue: () => Duration.seconds(10),
-  },
-)
 
 export interface QffectOptions {
   readonly jobs: readonly AnyJobDefinition[]
@@ -100,8 +75,20 @@ export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qff
       }
     }),
 }) {
-  static layer(options: QffectOptions): Layer.Layer<Qffect | QffectIdGenerator, InvalidDefinitionError, QffectStorage> {
-    return Layer.effect(Qffect, Qffect.make(options)).pipe(Layer.provideMerge(QffectIdGenerator.layer))
+  static layer(
+    options: QffectOptions,
+  ): Layer.Layer<
+    Qffect | QffectIdGenerator,
+    Config.ConfigError | InvalidDefinitionError | InvalidRuntimePolicyError,
+    QffectStorage
+  > {
+    // The policy layer is *merged* (not just provided): workers read the
+    // policy references from their own fiber context at call time, so the
+    // config-resolved values must travel with the layer output.
+    return Layer.effect(Qffect, Qffect.make(options)).pipe(
+      Layer.provideMerge(QffectIdGenerator.layer),
+      Layer.provideMerge(QffectRuntimePolicies.layerConfig),
+    )
   }
 }
 
@@ -218,7 +205,7 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
       input: encoded,
       state: 'queued',
       attempt: 1,
-      maxAttempts: definition.retry?.attempts ?? definition.queue.retry?.attempts ?? 1,
+      maxAttempts: (yield* resolveRetryPolicy(definition)).attempts,
       enqueuedAt: now,
       runAt: options?.delay !== undefined ? DateTime.addDuration(now, options.delay) : now,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : undefined),
@@ -236,6 +223,11 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
   })
 
   return result
+})
+
+/** A job's `retry` overrides its queue's `retry`; the runtime-wide default is the final fallback. */
+const resolveRetryPolicy = Effect.fn('Qffect.resolveRetryPolicy')(function* (job: AnyJobDefinition) {
+  return job.retry ?? job.queue.retry ?? (yield* QffectDefaultJobRetryPolicy)
 })
 
 const formatSchemaIssues = SchemaIssue.makeFormatterStandardSchemaV1()
@@ -519,7 +511,7 @@ const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
   }
 
   const now = yield* DateTime.now
-  const delay = job.retry?.delay ?? job.queue.retry?.delay
+  const delay = (yield* resolveRetryPolicy(job)).delay
   const nextRunAt = delay !== undefined ? DateTime.addDuration(now, delay) : now
   const outcome = yield* storage.retry({
     ...claimFor(record),

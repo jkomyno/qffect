@@ -9,5 +9,6 @@ export default defineConfig({
     ...baseTestConfig,
     name: 'unit',
     include: ['__tests__/unit/**/*.test.ts'],
+    setupFiles: ['__tests__/setup-policy-env.ts'],
   },
 })
