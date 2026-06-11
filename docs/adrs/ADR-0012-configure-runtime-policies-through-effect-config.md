@@ -17,6 +17,13 @@ backend-local hardcoded constants. Future backends would have to copy those
 defaults or invent their own, and deployments would have no uniform way to
 change operational timing without replacing services by hand.
 
+The current `Context.Reference` values remain useful as Effect-native
+programmatic override points for tests, embedded runtimes, and request-local
+experiments. They are not, by themselves, a deployment configuration boundary:
+they do not parse environment input, express source precedence, validate
+cross-field timing invariants, or make storage retry budgets consistent across
+adapters.
+
 qffect needs one shared policy surface for defaults that affect runtime
 behavior across memory, PostgreSQL, and future storage adapters. The surface
 must preserve sane built-in defaults, keep programmatic Effect overrides
@@ -24,19 +31,34 @@ available, and allow deployment-specific `QFFECT_` environment overrides.
 
 ## Decision
 
-Introduce a shared qffect policy configuration surface for runtime and backend
-policies. A future implementation will resolve that surface with Effect v4
-`Config` against the active `ConfigProvider`, validate the resolved values, and
-expose the normalized result through qffect-owned Effect context/layers.
+Introduce a shared qffect runtime policy configuration surface for runtime and
+backend policies. A future implementation will resolve that surface once in an
+Effect layer with Effect v4 `Config` against the active `ConfigProvider`,
+validate the resolved values, and expose the normalized result through
+qffect-owned Effect services or references. Runtime code consumes those typed
+qffect values; it must not read `process.env`, parse raw strings, or call
+`Config` directly inside enqueue, claim, heartbeat, or worker loops.
+
+The config schema is Effect v4-native. It may use `Config.schema` or
+`Config.all`, `Config.duration` for duration fields, `Config.boolean` for
+boolean fields, and Schema checks for integer ranges and cross-field validation.
+Default environment resolution uses a constant-case `ConfigProvider` and a
+`qffect` path, so camel-case policy names map to the `QFFECT_` variables listed
+below. Tests and embedding applications may replace the `ConfigProvider`
+(`fromUnknown`, `.env`, directory-backed, or custom providers), but qffect's
+policy schema remains the parser and validator.
 
 Missing config values use built-in defaults. Present but invalid config values
-fail configuration resolution instead of being ignored or clamped. This follows
-Effect `Config.withDefault` semantics: defaults cover missing data, not malformed
-data.
+fail configuration resolution instead of being ignored, clamped, or replaced by
+defaults. This follows Effect `Config.withDefault` semantics: defaults cover
+missing data, not malformed data. Raw config and schema failures surface as
+Effect `ConfigError`s during layer construction. Cross-field policy invariant
+failures that are not expressible as single-field config validation should use a
+qffect-owned Schema-backed tagged error and also fail during layer construction.
 
-Programmatic policy layers or context values take precedence when callers
-provide them explicitly. Environment-derived config is the default deployment
-input and overrides only missing built-in defaults. Backend-specific code may
+Explicit programmatic qffect policy layers or context values take precedence
+when callers provide them. Config-derived values are the default deployment
+input and override only missing built-in defaults. Backend-specific code may
 keep backend-specific retryability predicates, because only an adapter can know
 which infrastructure failures are transient, but it must not keep private
 hardcoded values for shared policies.
@@ -58,17 +80,24 @@ Duration environment values use Effect's duration config parsing, so values
 such as `500 millis`, `1 second`, and `30 seconds` are valid. Boolean values
 use Effect's boolean config parsing.
 
-Resolution precedence is:
+Default job retry resolution is:
 
 1. A job retry policy overrides its queue retry policy.
 2. A queue retry policy overrides the global default job retry policy.
-3. Programmatic policy layer/context overrides environment-derived config.
-4. Environment-derived config overrides missing built-in defaults.
-5. Adapter retryability classification remains adapter-owned.
 
 The global default job retry policy is the fallback used when neither the job
 nor its queue declares `retry`. It is composed from `defaultJobAttempts` and
 `defaultJobRetryDelay`.
+
+Policy value source precedence is:
+
+1. Explicit programmatic qffect policy layers or context values.
+2. Values resolved from the active `ConfigProvider`.
+3. Built-in qffect defaults.
+
+Adapter retryability classification remains adapter-owned and is not a policy
+source. The shared policy controls retry budgets and timing; the adapter still
+decides which infrastructure causes may use that budget.
 
 Validation must reject:
 
@@ -82,8 +111,8 @@ Validation must reject:
 
 The storage transient retry budget constraint preserves the ADR-0011 safety
 property: heartbeat retry must not outlive the lease it is trying to renew.
-Changing retry count, base delay, or jitter must keep the resolved schedule
-well below `leaseDuration - heartbeatInterval`.
+Changing retry count, base delay, or jitter must keep a conservative maximum
+schedule budget well below `leaseDuration - heartbeatInterval`.
 
 Every backend must consume the shared policy values for the policies it
 implements. The memory backend uses the runtime defaults for job retry, polling,

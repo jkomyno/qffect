@@ -122,11 +122,12 @@ explicitly classified in `isRetryableStorageCause`; the default is
 permanent (no retry).
 
 Future adapters must implement the same discipline. The form — a predicate
-over the raw infrastructure error, a small retry count, a short fixed delay
-— is the expected shape. Adapters that cannot distinguish transient from
-permanent at their error layer must document why and what approximation
-they use instead.
+over the raw infrastructure error and a small bounded retry budget — is the
+expected shape. Adapters that cannot distinguish transient from permanent at
+their error layer must document why and what approximation they use instead.
 
-The retry count and delay are not configurable at the port level. They are
-adapter-internal constants tuned to the specific backend's error recovery
-characteristics. The runtime has no knob for them.
+The retry count and delay are not configurable at the storage port level.
+[ADR-0012](./ADR-0012-configure-runtime-policies-through-effect-config.md)
+amends this decision so shared retry budget and timing values come from the
+runtime policy surface instead of private adapter constants. The retryability
+predicate stays adapter-owned.
