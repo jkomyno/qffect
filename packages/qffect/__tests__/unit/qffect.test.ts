@@ -11,6 +11,7 @@ import {
   Effect,
   Fiber,
   Layer,
+  Option,
   Random,
   Schema,
   Stream,
@@ -224,9 +225,9 @@ describe('Qffect memory runtime', () => {
     }).pipe(Effect.provide(layerFor(SucceedJob))),
   )
 
-  it.effect('releases claimed jobs when the worker is interrupted mid-run', () =>
+  it.effect('releases claimed jobs when a concurrent worker is interrupted mid-run', () =>
     Effect.gen(function* () {
-      const started = yield* Deferred.make<void>()
+      const bothStarted = yield* Deferred.make<void>()
       let runs = 0
       const SlowJob = defineJob({
         name: 'test.slow',
@@ -236,30 +237,166 @@ describe('Qffect memory runtime', () => {
       const SlowHandler = defineHandler(SlowJob, () =>
         Effect.gen(function* () {
           runs += 1
-          if (runs === 1) {
-            yield* Deferred.succeed(started, void 0)
+          if (runs === 2) {
+            yield* Deferred.succeed(bothStarted, void 0)
+          }
+          if (runs <= 2) {
             yield* Effect.never
           }
         }),
       )
+      const layer = Qffect.layer({ jobs: [SlowJob], queues: [PdfQueue] }).pipe(Layer.provideMerge(QffectStorageMemory))
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
-        yield* qffect.enqueue(SlowJob, { value: 'slow' })
+        const first = yield* qffect.enqueue(SlowJob, { value: 'slow-1' })
+        const second = yield* qffect.enqueue(SlowJob, { value: 'slow-2' })
 
-        const worker = yield* Effect.forkChild(qffect.runWorker({ concurrency: 1, handlers: [SlowHandler] }))
-        yield* Deferred.await(started)
+        const worker = yield* Effect.forkChild(qffect.runWorker({ concurrency: 2, handlers: [SlowHandler] }))
+        yield* Deferred.await(bothStarted)
         yield* Fiber.interrupt(worker)
 
-        // The interrupted claim went back to `queued` without consuming an
-        // attempt, so a fresh worker picks it up and completes it.
-        const events = yield* qffect
-          .processJobs({ concurrency: 1, handlers: [SlowHandler] })
-          .pipe(Stream.take(3), Stream.runCollect)
-        const completed = events[2]
-        assertTrue(completed?.type === 'job.completed')
-        assert.strictEqual(completed.attempt, 1)
-      }).pipe(Effect.provide(layerFor(SlowJob)))
+        // The interrupted claims went back to `queued` before interrupt
+        // returned, without consuming attempts.
+        const storage = yield* QffectStorage
+        const now = yield* DateTime.now
+        const reclaimed = yield* storage.claimBatch({
+          queues: [{ name: PdfQueue.name, concurrency: PdfQueue.concurrency }],
+          now,
+          workerId: 'worker-after-interrupt',
+          leaseToken: 'lease-after-interrupt',
+          leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+          maxCount: 2,
+        })
+        assert.deepStrictEqual(
+          reclaimed.map((record) => record.jobId).toSorted(),
+          [first.jobId, second.jobId].toSorted(),
+        )
+        assert.deepStrictEqual(
+          reclaimed.map((record) => record.attempt),
+          [1, 1],
+        )
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect('drains in-flight claims when a finite consumer closes the worker stream mid-poll', () =>
+    Effect.gen(function* () {
+      const slowStarted = yield* Deferred.make<void>()
+      const FastJob = defineJob({
+        name: 'test.finite-fast',
+        queue: PdfQueue,
+        input: Input,
+      })
+      const SlowJob = defineJob({
+        name: 'test.finite-slow',
+        queue: PdfQueue,
+        input: Input,
+      })
+      const FastHandler = defineHandler(FastJob, () => Effect.void)
+      const SlowHandler = defineHandler(SlowJob, () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(slowStarted, void 0)
+          yield* Effect.never
+        }),
+      )
+      const layer = Qffect.layer({ jobs: [FastJob, SlowJob], queues: [PdfQueue] }).pipe(
+        Layer.provideMerge(QffectStorageMemory),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(FastJob, { value: 'fast' })
+        const slow = yield* qffect.enqueue(SlowJob, { value: 'slow' })
+
+        const consumer = yield* qffect
+          .processJobs({ concurrency: 2, handlers: [FastHandler, SlowHandler] })
+          .pipe(Stream.take(1), Stream.runCollect, Effect.forkChild)
+        yield* Deferred.await(slowStarted)
+        const events = yield* Fiber.join(consumer)
+        assert.lengthOf(events, 1)
+
+        const storage = yield* QffectStorage
+        const now = yield* DateTime.now
+        const reclaimed = yield* storage.claimBatch({
+          queues: [{ name: PdfQueue.name, concurrency: PdfQueue.concurrency }],
+          now,
+          workerId: 'worker-after-finite-consumer',
+          leaseToken: 'lease-after-finite-consumer',
+          leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+          maxCount: 2,
+        })
+        assert.deepStrictEqual(
+          reclaimed.map((record) => record.jobId),
+          [slow.jobId],
+        )
+        assert.strictEqual(reclaimed[0]?.attempt, 1)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect('releases claimed jobs when interruption lands after claimBatch returns to storage', () =>
+    Effect.gen(function* () {
+      const claimBlocked = yield* Deferred.make<void>()
+      const claimMayReturn = yield* Deferred.make<void>()
+      const interruptReturned = yield* Deferred.make<void>()
+      const SlowJob = defineJob({
+        name: 'test.claim-window',
+        queue: PdfQueue,
+        input: Input,
+      })
+      const SlowHandler = defineHandler(SlowJob, () => Effect.never)
+      const BlockingClaimStorage = Layer.effect(
+        QffectStorage,
+        Effect.gen(function* () {
+          const memory = yield* QffectStorage
+          return QffectStorage.of({
+            ...memory,
+            claimBatch: (request) =>
+              memory.claimBatch(request).pipe(
+                Effect.tap(() => Deferred.succeed(claimBlocked, void 0)),
+                Effect.tap(() => Deferred.await(claimMayReturn)),
+              ),
+          })
+        }).pipe(Effect.provide(QffectStorageMemory)),
+      )
+      const layer = Qffect.layer({ jobs: [SlowJob], queues: [PdfQueue] }).pipe(Layer.provideMerge(BlockingClaimStorage))
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const first = yield* qffect.enqueue(SlowJob, { value: 'blocked-1' })
+        const second = yield* qffect.enqueue(SlowJob, { value: 'blocked-2' })
+
+        const worker = yield* Effect.forkChild(qffect.runWorker({ concurrency: 2, handlers: [SlowHandler] }))
+        yield* Deferred.await(claimBlocked)
+        const interrupt = yield* Fiber.interrupt(worker).pipe(
+          Effect.tap(() => Deferred.succeed(interruptReturned, void 0)),
+          Effect.forkChild,
+        )
+        const returnedBeforeClaimFinished = yield* Deferred.poll(interruptReturned)
+        assertTrue(Option.isNone(returnedBeforeClaimFinished))
+        yield* Deferred.succeed(claimMayReturn, void 0)
+        yield* Fiber.join(interrupt)
+
+        const storage = yield* QffectStorage
+        const now = yield* DateTime.now
+        const reclaimed = yield* storage.claimBatch({
+          queues: [{ name: PdfQueue.name, concurrency: PdfQueue.concurrency }],
+          now,
+          workerId: 'worker-after-claim-window',
+          leaseToken: 'lease-after-claim-window',
+          leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+          maxCount: 2,
+        })
+        assert.deepStrictEqual(
+          reclaimed.map((record) => record.jobId).toSorted(),
+          [first.jobId, second.jobId].toSorted(),
+        )
+        assert.deepStrictEqual(
+          reclaimed.map((record) => record.attempt),
+          [1, 1],
+        )
+      }).pipe(Effect.provide(layer))
     }),
   )
 

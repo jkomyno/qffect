@@ -1,6 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { assertTrue } from '@effect/vitest/utils'
-import { Context, DateTime, Deferred, Duration, Effect, Fiber, Layer, Result, Schema, Stream } from 'effect'
+import { Context, DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Result, Schema, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import {
   InvalidDefinitionError,
@@ -384,8 +384,9 @@ describe('Qffect batch handlers', () => {
   it.effect('releases every still-owned claim when the batch is interrupted mid-run', () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()
-      const bothReleased = yield* Deferred.make<void>()
-      let releases = 0
+      const firstReleaseEntered = yield* Deferred.make<void>()
+      const releasesMayFinish = yield* Deferred.make<void>()
+      const interruptReturned = yield* Deferred.make<void>()
       let runs = 0
       const SlowJob = defineJob({ name: 'batch.slow', queue: BatchQueue, input: Input })
       const SlowHandler = defineBatchHandler(SlowJob, { maxSize: 2 }, ({ items }) =>
@@ -399,9 +400,6 @@ describe('Qffect batch handlers', () => {
         }),
       )
 
-      // The interrupted batch unit settles its claims uninterruptibly, but in
-      // its own fiber; the latch observes both releases instead of assuming
-      // `Fiber.interrupt` awaited them.
       const TrackedStorage = Layer.effect(
         QffectStorage,
         Effect.gen(function* () {
@@ -409,12 +407,11 @@ describe('Qffect batch handlers', () => {
           return QffectStorage.of({
             ...memory,
             release: (request) =>
-              memory.release(request).pipe(
-                Effect.tap(() => {
-                  releases += 1
-                  return releases === 2 ? Deferred.succeed(bothReleased, void 0) : Effect.void
-                }),
-              ),
+              Effect.gen(function* () {
+                yield* Deferred.succeed(firstReleaseEntered, void 0)
+                yield* Deferred.await(releasesMayFinish)
+                return yield* memory.release(request)
+              }),
           })
         }).pipe(Effect.provide(QffectStorageMemory)),
       )
@@ -422,23 +419,39 @@ describe('Qffect batch handlers', () => {
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
-        yield* qffect.enqueue(SlowJob, { value: 'a' })
-        yield* qffect.enqueue(SlowJob, { value: 'b' })
+        const first = yield* qffect.enqueue(SlowJob, { value: 'a' })
+        const second = yield* qffect.enqueue(SlowJob, { value: 'b' })
 
         const worker = yield* Effect.forkChild(qffect.runWorker({ concurrency: 2, handlers: [SlowHandler] }))
         yield* Deferred.await(started)
-        yield* Fiber.interrupt(worker)
-        yield* Deferred.await(bothReleased)
+        const interrupt = yield* Fiber.interrupt(worker).pipe(
+          Effect.tap(() => Deferred.succeed(interruptReturned, void 0)),
+          Effect.forkChild,
+        )
+        yield* Deferred.await(firstReleaseEntered)
+        const returnedBeforeReleaseFinished = yield* Deferred.poll(interruptReturned)
+        assertTrue(Option.isNone(returnedBeforeReleaseFinished))
+        yield* Deferred.succeed(releasesMayFinish, void 0)
+        yield* Fiber.join(interrupt)
 
-        // Both interrupted claims went back to `queued` without consuming an
-        // attempt, so a fresh worker completes them on attempt 1.
-        const events = yield* qffect
-          .processJobs({ concurrency: 2, handlers: [SlowHandler] })
-          .pipe(Stream.take(6), Stream.runCollect)
-        const completed = eventsOfType(events, 'job.completed')
-        assert.lengthOf(completed, 2)
+        // Both interrupted claims are immediately claimable without consuming
+        // an attempt.
+        const storage = yield* QffectStorage
+        const now = yield* DateTime.now
+        const reclaimed = yield* storage.claimBatch({
+          queues: [{ name: BatchQueue.name, concurrency: BatchQueue.concurrency }],
+          now,
+          workerId: 'worker-after-interrupt',
+          leaseToken: 'lease-after-interrupt',
+          leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+          maxCount: 2,
+        })
         assert.deepStrictEqual(
-          completed.map((event) => event.attempt),
+          reclaimed.map((record) => record.jobId).toSorted(),
+          [first.jobId, second.jobId].toSorted(),
+        )
+        assert.deepStrictEqual(
+          reclaimed.map((record) => record.attempt),
           [1, 1],
         )
       }).pipe(Effect.provide(layer))

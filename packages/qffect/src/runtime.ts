@@ -6,8 +6,10 @@ import {
   DateTime,
   Duration,
   Effect,
+  Fiber,
   Inspectable,
   Layer,
+  Queue,
   Random,
   Ref,
   Result,
@@ -481,28 +483,71 @@ const processJobs = (
       const lastMaintenanceAt = yield* Ref.make(yield* DateTime.now)
 
       // Each poll claims up to `concurrency` due jobs in one `claimBatch`,
-      // partitions them into execution units, and runs the units as a stream,
-      // so a unit's events surface as soon as it settles instead of after the
-      // whole claim set. Claiming pauses until the claim set finishes;
+      // partitions them into execution units, and forks those units into
+      // worker-owned fibers. Claiming pauses until the claim set finishes;
       // continuous per-slot claiming is intentionally not implemented yet.
-      const poll = Effect.gen(function* () {
-        if (yield* Ref.getAndSet(wasIdle, false)) {
-          yield* Effect.sleep(yield* QffectPollInterval)
-        }
-        const maintenanceEvents = yield* runDueMaintenance(storage, lastMaintenanceAt)
-        const claimed = yield* claimDueJobs(storage, queues, concurrency, workerId)
-        if (claimed.length === 0) {
-          yield* Ref.set(wasIdle, true)
-          return Stream.fromIterable([...maintenanceEvents, idleEvent])
-        }
-        return Stream.concat(
-          Stream.fromIterable(maintenanceEvents),
-          Stream.fromIterable(planExecution(handlers, claimed)).pipe(
-            Stream.mapEffect((unit) => runExecutionUnit(storage, unit), { concurrency, unordered: true }),
-            Stream.flattenIterable,
-          ),
-        )
-      })
+      const poll = Effect.sync(() =>
+        Stream.callback<WorkerEvent, QffectWorkerError>((queue) =>
+          Effect.gen(function* () {
+            const fibers = yield* Ref.make<readonly Fiber.Fiber<void, never>[]>([])
+            const activeClaims = yield* Ref.make<readonly ClaimedJobRecord[]>([])
+            const pollCompleted = yield* Ref.make(false)
+            yield* Effect.addFinalizer(() =>
+              Ref.get(pollCompleted).pipe(
+                Effect.flatMap((completed) =>
+                  completed
+                    ? Effect.void
+                    : Ref.get(fibers).pipe(
+                        Effect.flatMap((running) => Fiber.interruptAll(running)),
+                        Effect.andThen(Ref.get(activeClaims)),
+                        Effect.flatMap((records) =>
+                          releaseClaims(storage, records).pipe(
+                            // Teardown consumers may already be gone, so the
+                            // queue failure can go unobserved; the log is the
+                            // only guaranteed signal that these records now
+                            // wait on expired-lease recovery.
+                            Effect.catchCause((cause) =>
+                              Effect.logWarning(
+                                'qffect worker teardown failed to release claimed records; expired-lease recovery will reclaim them',
+                                cause,
+                              ).pipe(Effect.andThen(Queue.failCause(queue, cause)), Effect.asVoid),
+                            ),
+                          ),
+                        ),
+                        Effect.asVoid,
+                      ),
+                ),
+              ),
+            )
+            yield* Effect.gen(function* () {
+              if (yield* Ref.getAndSet(wasIdle, false)) {
+                yield* Effect.sleep(yield* QffectPollInterval)
+              }
+              const maintenanceEvents = yield* runDueMaintenance(storage, lastMaintenanceAt)
+
+              yield* Effect.uninterruptible(
+                Effect.gen(function* () {
+                  const claimed = yield* claimDueJobs(storage, queues, concurrency, workerId)
+                  if (claimed.length === 0) {
+                    yield* Ref.set(wasIdle, true)
+                    yield* Ref.set(pollCompleted, true)
+                    yield* Queue.offerAll(queue, [...maintenanceEvents, idleEvent])
+                    yield* Queue.end(queue)
+                    return
+                  }
+
+                  yield* Queue.offerAll(queue, maintenanceEvents)
+                  // The teardown sweep owes a release to everything this
+                  // poll claimed, so the claim set — not what planning made
+                  // of it — is the source of truth.
+                  yield* Ref.set(activeClaims, claimed)
+                  yield* forkExecutionUnits(storage, queue, fibers, pollCompleted, planExecution(handlers, claimed))
+                }),
+              )
+            })
+          }),
+        ),
+      )
 
       return Stream.flatten(Stream.fromEffectRepeat(poll))
     }),
@@ -628,6 +673,36 @@ const planExecution = (
   return units
 }
 
+const forkExecutionUnits = Effect.fn('Qffect.forkExecutionUnits')(function* (
+  storage: QffectStorageService,
+  queue: Queue.Queue<WorkerEvent, QffectWorkerError | Cause.Done>,
+  fibers: Ref.Ref<readonly Fiber.Fiber<void, never>[]>,
+  pollCompleted: Ref.Ref<boolean>,
+  units: readonly ExecutionUnit[],
+) {
+  const activeUnits = yield* Ref.make(units.length)
+  const context = yield* Effect.context<never>()
+  const runFork = Effect.runForkWith(context)
+  for (const unit of units) {
+    const unitEffect = runExecutionUnit(storage, unit).pipe(
+      Effect.matchCauseEffect({
+        onFailure: (cause) => Queue.failCause(queue, cause).pipe(Effect.asVoid),
+        onSuccess: (events) => Queue.offerAll(queue, events).pipe(Effect.asVoid),
+      }),
+      Effect.ensuring(
+        Ref.updateAndGet(activeUnits, (remaining) => remaining - 1).pipe(
+          Effect.flatMap((remaining) =>
+            remaining === 0 ? Ref.set(pollCompleted, true).pipe(Effect.andThen(Queue.end(queue))) : Effect.void,
+          ),
+          Effect.asVoid,
+        ),
+      ),
+    )
+    const fiber = runFork(unitEffect)
+    yield* Ref.update(fibers, (running) => [...running, fiber])
+  }
+})
+
 const runExecutionUnit = (
   storage: QffectStorageService,
   unit: ExecutionUnit,
@@ -738,8 +813,9 @@ const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
         // The `unknown` requirements narrowing re-crosses the other erased
         // boundary, exactly as `decodeAndRunJob` documents: the public
         // `processJobs` signature re-states the real requirements union on
-        // the stream, and the handler effect runs here, in the consuming
-        // fiber, so those services resolve from that fiber's context.
+        // the stream, and the handler effect runs in a unit fiber forked
+        // with the polling fiber's captured context, so those services
+        // resolve from the consumer-provided context.
         const run = handler.run({ items }) as Effect.Effect<readonly BatchJobResult<unknown>[], unknown>
         const outcome: BatchRunOutcome = yield* restore(
           Effect.raceFirst(
@@ -933,8 +1009,8 @@ const decodeAndRunJob = (
     // the map erased. The return-type narrowing from `unknown` requirements
     // re-crosses the other erased boundary: the public `processJobs`
     // signature re-states the real requirements union on the stream, and the
-    // handler effect runs here, in the consuming fiber, so those services
-    // resolve from that fiber's context at call time.
+    // handler effect runs in a unit fiber forked with the polling fiber's
+    // captured context, so those services resolve at call time.
     yield* handler.run({ input: input as never, ctx }) as Effect.Effect<void, unknown>
   })
 
@@ -956,10 +1032,16 @@ const releaseClaims = Effect.fn('Qffect.releaseClaims')(function* (
   storage: QffectStorageService,
   records: readonly ClaimedJobRecord[],
 ): Effect.fn.Return<void, QffectWorkerError> {
-  const releasedAt = yield* DateTime.now
-  for (const record of records) {
-    yield* storage.release({ ...claimFor(record), releasedAt, runAt: releasedAt })
-  }
+  yield* Effect.uninterruptible(
+    Effect.gen(function* () {
+      const releasedAt = yield* DateTime.now
+      yield* Effect.forEach(
+        records,
+        (record) => storage.release({ ...claimFor(record), releasedAt, runAt: releasedAt }),
+        { concurrency: 'unbounded', discard: true },
+      )
+    }),
+  )
 })
 
 const recordCompletion = Effect.fn('Qffect.recordCompletion')(function* (
