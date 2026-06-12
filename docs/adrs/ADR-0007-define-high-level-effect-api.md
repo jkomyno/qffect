@@ -1,7 +1,7 @@
 # ADR-0007: Define the high-level Effect API
 
 - Date: 2026-06-10
-- Status: Accepted, amended by [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) (ID generation, retry policy, worker polling), [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md) (PostgreSQL durable storage), and [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md) (job contracts split from handlers)
+- Status: Accepted, amended by [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) (ID generation, retry policy, worker polling), [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md) (PostgreSQL durable storage), [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md) (job contracts split from handlers), and [ADR-0018](./ADR-0018-bound-terminal-record-retention.md) (terminal retention bounds idempotency)
 
 ## Context
 

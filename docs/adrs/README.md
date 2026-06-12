@@ -21,22 +21,23 @@ would be marked `Superseded` instead — none is today.
 
 ## Index
 
-| ADR                                                                        | Status   | Title                                                              | Amended by       |
-| -------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------ | ---------------- |
-| [ADR-0001](./ADR-0001-record-architecture-decisions.md)                    | Accepted | Record architecture decisions                                      |                  |
-| [ADR-0002](./ADR-0002-adopt-effect-v4-beta.md)                             | Accepted | Adopt Effect v4 beta                                               |                  |
-| [ADR-0003](./ADR-0003-vendor-effect-reference.md)                          | Accepted | Vendor Effect as a read-only reference                             |                  |
-| [ADR-0004](./ADR-0004-vendor-drizzle-orm-reference.md)                     | Accepted | Vendor Drizzle ORM as a read-only reference                        |                  |
-| [ADR-0005](./ADR-0005-link-claude-guidance-to-agents.md)                   | Accepted | Link Claude guidance to agent guidance                             |                  |
-| [ADR-0006](./ADR-0006-initial-durable-queue-architecture.md)               | Accepted | Set the initial durable queue architecture posture                 | 0010             |
-| [ADR-0007](./ADR-0007-define-high-level-effect-api.md)                     | Accepted | Define the high-level Effect API                                   | 0009, 0010, 0016 |
-| [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)                   | Accepted | Design the minimal in-memory queue                                 | 0009, 0010, 0016 |
-| [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md)         | Accepted | Configure the queue runtime through injectable services            | 0012             |
-| [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md)            | Accepted | Productionize storage with PostgreSQL                              |                  |
-| [ADR-0011](./ADR-0011-storage-adapter-error-classification-and-retry.md)   | Accepted | Storage adapter error classification and retry discipline          | 0012, 0017       |
-| [ADR-0012](./ADR-0012-configure-runtime-policies-through-effect-config.md) | Accepted | Configure runtime policies through Effect Config                   |                  |
-| [ADR-0013](./ADR-0013-schema-migration-ownership-and-validation.md)        | Accepted | Schema migration ownership and validation                          |                  |
-| [ADR-0014](./ADR-0014-adapter-config-ownership-and-shared-clients.md)      | Accepted | Adapter config ownership and shared clients                        |                  |
-| [ADR-0015](./ADR-0015-effect-as-peer-with-version-floors.md)               | Accepted | Declare effect as a peer dependency with version floors            |                  |
-| [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md)                | Accepted | Split job contracts from handlers so handlers can require services |                  |
-| [ADR-0017](./ADR-0017-mark-permanent-failures-on-error-values.md)          | Accepted | Mark permanent failures on error values                            |                  |
+| ADR                                                                        | Status   | Title                                                              | Amended by             |
+| -------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------ | ---------------------- |
+| [ADR-0001](./ADR-0001-record-architecture-decisions.md)                    | Accepted | Record architecture decisions                                      |                        |
+| [ADR-0002](./ADR-0002-adopt-effect-v4-beta.md)                             | Accepted | Adopt Effect v4 beta                                               |                        |
+| [ADR-0003](./ADR-0003-vendor-effect-reference.md)                          | Accepted | Vendor Effect as a read-only reference                             |                        |
+| [ADR-0004](./ADR-0004-vendor-drizzle-orm-reference.md)                     | Accepted | Vendor Drizzle ORM as a read-only reference                        |                        |
+| [ADR-0005](./ADR-0005-link-claude-guidance-to-agents.md)                   | Accepted | Link Claude guidance to agent guidance                             |                        |
+| [ADR-0006](./ADR-0006-initial-durable-queue-architecture.md)               | Accepted | Set the initial durable queue architecture posture                 | 0010                   |
+| [ADR-0007](./ADR-0007-define-high-level-effect-api.md)                     | Accepted | Define the high-level Effect API                                   | 0009, 0010, 0016, 0018 |
+| [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)                   | Accepted | Design the minimal in-memory queue                                 | 0009, 0010, 0016       |
+| [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md)         | Accepted | Configure the queue runtime through injectable services            | 0012                   |
+| [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md)            | Accepted | Productionize storage with PostgreSQL                              | 0018                   |
+| [ADR-0011](./ADR-0011-storage-adapter-error-classification-and-retry.md)   | Accepted | Storage adapter error classification and retry discipline          | 0012, 0017             |
+| [ADR-0012](./ADR-0012-configure-runtime-policies-through-effect-config.md) | Accepted | Configure runtime policies through Effect Config                   |                        |
+| [ADR-0013](./ADR-0013-schema-migration-ownership-and-validation.md)        | Accepted | Schema migration ownership and validation                          |                        |
+| [ADR-0014](./ADR-0014-adapter-config-ownership-and-shared-clients.md)      | Accepted | Adapter config ownership and shared clients                        |                        |
+| [ADR-0015](./ADR-0015-effect-as-peer-with-version-floors.md)               | Accepted | Declare effect as a peer dependency with version floors            |                        |
+| [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md)                | Accepted | Split job contracts from handlers so handlers can require services |                        |
+| [ADR-0017](./ADR-0017-mark-permanent-failures-on-error-values.md)          | Accepted | Mark permanent failures on error values                            |                        |
+| [ADR-0018](./ADR-0018-bound-terminal-record-retention.md)                  | Accepted | Bound terminal record retention                                    |                        |

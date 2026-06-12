@@ -1,7 +1,7 @@
 # ADR-0010: Productionize storage with PostgreSQL
 
 - Date: 2026-06-11
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0018](./ADR-0018-bound-terminal-record-retention.md) (bounded terminal record retention)
 - Amends: [ADR-0006](./ADR-0006-initial-durable-queue-architecture.md), [ADR-0007](./ADR-0007-define-high-level-effect-api.md), [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)
 
 ## Context
