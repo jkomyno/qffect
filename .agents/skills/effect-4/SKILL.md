@@ -21,6 +21,8 @@ This repository pins `effect@4.0.0-beta.78`; all `@effect/*` packages share one 
 Domain errors that wrap infrastructure failures (SQL, HTTP, file I/O) must preserve a live `cause` for tracing. Do not assume the schema-encoded `cause` is safe to publish: SQL and SDK errors can include bound params, headers, payloads, or other caller data in `error.message`.
 
 ```typescript
+import { Schema, SchemaGetter } from 'effect'
+
 class StorageError extends Schema.TaggedErrorClass<StorageError>()('StorageError', {
   cause: Schema.optionalKey(Schema.Defect()).pipe(
     Schema.encodeTo(Schema.optionalKey(Schema.Defect()), {
@@ -33,6 +35,7 @@ class StorageError extends Schema.TaggedErrorClass<StorageError>()('StorageError
 }) {}
 
 // Construct: pass the raw caught value directly — no sanitization
+declare const caughtValue: unknown
 const err = new StorageError({ cause: caughtValue, operation: 'enqueue', message: '...' })
 ```
 
@@ -46,7 +49,19 @@ const err = new StorageError({ cause: caughtValue, operation: 'enqueue', message
 **At `Layer.catchCause` boundaries**, use `Cause.squash` to collapse a full `Cause<E>` to its most meaningful value:
 
 ```typescript
-layer.pipe(
+import { Cause, Context, Effect, Layer, Schema } from 'effect'
+
+class StorageError extends Schema.TaggedErrorClass<StorageError>()('StorageError', {
+  cause: Schema.Defect(),
+  message: Schema.String,
+  operation: Schema.String,
+}) {}
+
+class MyService extends Context.Service<MyService, { readonly query: Effect.Effect<void> }>()('MyService') {}
+
+declare const layer: Layer.Layer<MyService, StorageError>
+
+const guarded = layer.pipe(
   Layer.catchCause((cause) =>
     Layer.effect(
       MyService,
