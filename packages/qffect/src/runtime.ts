@@ -8,6 +8,7 @@ import {
   Effect,
   Fiber,
   Inspectable,
+  Latch,
   Layer,
   Queue,
   Random,
@@ -182,12 +183,12 @@ type BatchRunOutcome =
   | { readonly _tag: 'ClaimLost' }
 
 /**
- * One concurrently runnable piece of a poll's claim set: an individual record
- * for an individual handler, a claim-ordered group of at most `maxSize`
- * records for a batch handler, or an `unknown-job` release. Units never share
- * records, so running every unit of one poll concurrently keeps the records
- * in flight bounded by the claim count — the worker concurrency guarantee is
- * counted in records, not handler calls (ADR-0020).
+ * One concurrently runnable piece of a claim set: an individual record for an
+ * individual handler, a claim-ordered group of at most `maxSize` records for
+ * a batch handler, or an `unknown-job` release. Units never share records, so
+ * a unit holds one worker slot per record and the records in flight stay
+ * bounded by the worker concurrency — the guarantee is counted in records,
+ * not handler calls (ADR-0020).
  */
 type ExecutionUnit =
   | { readonly _tag: 'SingleJob'; readonly handler: AnyJobHandler; readonly record: ClaimedJobRecord }
@@ -476,80 +477,191 @@ const processJobs = (
         queueNames: queues.map((queue) => queue.name),
       }
       const workerId = options.workerId ?? (yield* makeRuntimeToken('qffect-worker'))
-      // The idle sleep runs at the START of the poll that follows an empty one,
-      // after `worker.idle` has already been emitted. Consumers pulling a finite
-      // number of events (e.g. Stream.take under TestClock) never wait on it.
-      const wasIdle = yield* Ref.make(false)
       const lastMaintenanceAt = yield* Ref.make(yield* DateTime.now)
 
-      // Each poll claims up to `concurrency` due jobs in one `claimBatch`,
-      // partitions them into execution units, and forks those units into
-      // worker-owned fibers. Claiming pauses until the claim set finishes;
-      // continuous per-slot claiming is intentionally not implemented yet.
-      const poll = Effect.sync(() =>
-        Stream.callback<WorkerEvent, QffectWorkerError>((queue) =>
+      // The worker claims whenever it has free slots, not when the previous
+      // claim set settles (ADR-0022): one long-lived callback stream per
+      // worker carries every event until teardown or failure. The stream's
+      // queue is bounded by the worker concurrency with the `suspend`
+      // strategy, and a unit's slots free only once its events have been
+      // accepted — so a consumer that stops pulling stops the worker from
+      // claiming within one buffer of undelivered events.
+      return Stream.callback<WorkerEvent, QffectWorkerError>(
+        (queue) =>
           Effect.gen(function* () {
-            const fibers = yield* Ref.make<readonly Fiber.Fiber<void, never>[]>([])
-            const activeClaims = yield* Ref.make<readonly ClaimedJobRecord[]>([])
-            const pollCompleted = yield* Ref.make(false)
-            yield* Effect.addFinalizer(() =>
-              Ref.get(pollCompleted).pipe(
-                Effect.flatMap((completed) =>
-                  completed
-                    ? Effect.void
-                    : Ref.get(fibers).pipe(
-                        Effect.flatMap((running) => Fiber.interruptAll(running)),
-                        Effect.andThen(Ref.get(activeClaims)),
-                        Effect.flatMap((records) =>
-                          releaseClaims(storage, records).pipe(
-                            // Teardown consumers may already be gone, so the
-                            // queue failure can go unobserved; the log is the
-                            // only guaranteed signal that these records now
-                            // wait on expired-lease recovery.
-                            Effect.catchCause((cause) =>
-                              Effect.logWarning(
-                                'qffect worker teardown failed to release claimed records; expired-lease recovery will reclaim them',
-                                cause,
-                              ).pipe(Effect.andThen(Queue.failCause(queue, cause)), Effect.asVoid),
-                            ),
-                          ),
-                        ),
-                        Effect.asVoid,
-                      ),
+            // Worker-scoped ownership (ADR-0021, lifted from poll scope to
+            // worker scope): one fiber collection, one active claim set, one
+            // closing drain for the worker's lifetime. Each structure has a
+            // single write path — fibers enter at fork and leave through
+            // their exit observer; claims enter inside the uninterruptible
+            // claim step and leave when their unit reports them settled.
+            const unitFibers = new Set<Fiber.Fiber<void>>()
+            const activeClaims = new Map<JobId, ClaimedJobRecord>()
+            // Slots are the unit of accounting, counted in records: a batch
+            // call of `n` records holds `n` slots, and they stay held until
+            // every record has settled *and* its events were accepted by the
+            // stream's queue, so records in flight never exceed the worker
+            // concurrency.
+            let heldSlots = 0
+            const slotsFreed = yield* Latch.make(false)
+            const context = yield* Effect.context<never>()
+            const runFork = Effect.runForkWith(context)
+
+            const forkUnit = (unit: ExecutionUnit): void => {
+              const records = unit._tag === 'BatchCall' ? unit.records : [unit.record]
+              const fiber = runFork(
+                runExecutionUnit(storage, unit).pipe(
+                  Effect.matchCauseEffect({
+                    onFailure: (cause) => Queue.failCause(queue, cause).pipe(Effect.asVoid),
+                    onSuccess: (events) =>
+                      Effect.gen(function* () {
+                        // Every record of this unit has settled, so the
+                        // teardown sweep no longer owes it a release.
+                        yield* Effect.sync(() => {
+                          for (const record of records) {
+                            activeClaims.delete(record.jobId)
+                          }
+                        })
+                        // Refill is gated on event delivery: this offer
+                        // suspends while the consumer is not pulling, and the
+                        // unit's slots stay held until it completes.
+                        yield* Queue.offerAll(queue, events)
+                        yield* Effect.sync(() => {
+                          heldSlots -= records.length
+                        })
+                        yield* slotsFreed.open
+                      }),
+                  }),
                 ),
+              )
+              unitFibers.add(fiber)
+              // The observer fires immediately for an already-exited fiber,
+              // so a unit that completes before this line cannot linger.
+              fiber.addObserver(() => unitFibers.delete(fiber))
+            }
+
+            // At most one `claimBatch` is in flight per worker, sized by the
+            // slots free at that moment; slots freed while a claim is in
+            // flight are picked up by the next claim, so refills coalesce
+            // under load into fewer, larger claims.
+            const claimLoop = Effect.gen(function* () {
+              // The idle sleep runs at the START of the claim attempt that
+              // follows a whole-worker-idle one, after `worker.idle` has been
+              // emitted. Consumers pulling a finite number of events (e.g.
+              // Stream.take under TestClock) never wait on it.
+              let wasIdle = false
+              while (true) {
+                if (wasIdle) {
+                  wasIdle = false
+                  yield* Effect.sleep(yield* QffectPollInterval)
+                }
+                yield* Queue.offerAll(queue, yield* runDueMaintenance(storage, lastMaintenanceAt))
+
+                // Close the latch before reading the slot count: a unit that
+                // settles in between reopens it, so the waits below cannot
+                // miss the wake.
+                yield* slotsFreed.close
+                if (heldSlots >= concurrency) {
+                  yield* slotsFreed.await
+                  continue
+                }
+
+                // Claiming and forking are one uninterruptible step
+                // (ADR-0021): once `claimBatch` succeeds, responsibility for
+                // every claimed record rests with this worker — with the unit
+                // fibers while they run, and with the teardown drain for the
+                // windows interruption can reach first.
+                const claimedCount = yield* Effect.uninterruptible(
+                  Effect.gen(function* () {
+                    const claimed = yield* claimDueJobs(storage, queues, concurrency - heldSlots, workerId)
+                    yield* Effect.sync(() => {
+                      heldSlots += claimed.length
+                      for (const record of claimed) {
+                        activeClaims.set(record.jobId, record)
+                      }
+                      for (const unit of planExecution(handlers, claimed)) {
+                        forkUnit(unit)
+                      }
+                    })
+                    return claimed.length
+                  }),
+                )
+
+                if (claimedCount === 0) {
+                  if (heldSlots === 0) {
+                    // Idle is a whole-worker condition: every slot is free,
+                    // nothing is in flight, and storage had nothing due.
+                    yield* Queue.offerAll(queue, [idleEvent])
+                    wasIdle = true
+                  } else {
+                    // Busy, not idle: claim again when a unit settles or the
+                    // poll interval elapses, whichever comes first.
+                    yield* Effect.raceFirst(slotsFreed.await, Effect.sleep(yield* QffectPollInterval))
+                  }
+                }
+              }
+            }).pipe(
+              // Interruption is teardown, not failure; anything else — a
+              // claim or maintenance storage error — fails the stream.
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Queue.failCause(queue, cause).pipe(Effect.asVoid),
               ),
             )
-            yield* Effect.gen(function* () {
-              if (yield* Ref.getAndSet(wasIdle, false)) {
-                yield* Effect.sleep(yield* QffectPollInterval)
+
+            // The closing drain: stop claiming first, then interrupt the unit
+            // fibers and await their exits — each started unit masks its
+            // settlement, so awaiting exits is awaiting settlement or
+            // claim-loss reporting — then release-sweep whatever the drained
+            // units still owed. Releases are token-conditional, so sweeping a
+            // record a unit already settled is a no-op, and a worker whose
+            // units all reported sweeps nothing.
+            let closed = false
+            let loopFiber: Fiber.Fiber<void, QffectWorkerError> | undefined
+            yield* Effect.addFinalizer(() =>
+              Effect.gen(function* () {
+                // Marking the worker closed and reading the loop fiber is one
+                // synchronous step, so a teardown that lands between the
+                // finalizer registration and the fork below finds either no
+                // fiber and forbids the fork, or the fiber it must drain.
+                const fiber = yield* Effect.sync(() => {
+                  closed = true
+                  return loopFiber
+                })
+                if (fiber !== undefined) {
+                  // Waits out an in-flight uninterruptible claim+fork step,
+                  // so a refill that raced the interruption still hands its
+                  // records to the drain below.
+                  yield* Fiber.interrupt(fiber)
+                }
+                yield* Fiber.interruptAll([...unitFibers])
+                const records = [...activeClaims.values()]
+                if (records.length === 0) {
+                  return
+                }
+                yield* releaseClaims(storage, records).pipe(
+                  // Teardown consumers may already be gone, so the queue
+                  // failure can go unobserved; the log is the only guaranteed
+                  // signal that these records now wait on expired-lease
+                  // recovery.
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning(
+                      'qffect worker teardown failed to release claimed records; expired-lease recovery will reclaim them',
+                      cause,
+                    ).pipe(Effect.andThen(Queue.failCause(queue, cause)), Effect.asVoid),
+                  ),
+                )
+              }),
+            )
+            yield* Effect.sync(() => {
+              if (!closed) {
+                loopFiber = runFork(claimLoop)
               }
-              const maintenanceEvents = yield* runDueMaintenance(storage, lastMaintenanceAt)
-
-              yield* Effect.uninterruptible(
-                Effect.gen(function* () {
-                  const claimed = yield* claimDueJobs(storage, queues, concurrency, workerId)
-                  if (claimed.length === 0) {
-                    yield* Ref.set(wasIdle, true)
-                    yield* Ref.set(pollCompleted, true)
-                    yield* Queue.offerAll(queue, [...maintenanceEvents, idleEvent])
-                    yield* Queue.end(queue)
-                    return
-                  }
-
-                  yield* Queue.offerAll(queue, maintenanceEvents)
-                  // The teardown sweep owes a release to everything this
-                  // poll claimed, so the claim set — not what planning made
-                  // of it — is the source of truth.
-                  yield* Ref.set(activeClaims, claimed)
-                  yield* forkExecutionUnits(storage, queue, fibers, pollCompleted, planExecution(handlers, claimed))
-                }),
-              )
             })
           }),
-        ),
+        { bufferSize: concurrency, strategy: 'suspend' },
       )
-
-      return Stream.flatten(Stream.fromEffectRepeat(poll))
     }),
   )
 
@@ -618,10 +730,10 @@ const validateWorkerHandlers = (
 }
 
 /**
- * One `claimBatch` per poll: storage selects the whole claim set as one
- * atomic operation, and one lease token covers every record it returns —
- * settlement still matches per record by job id, worker id, and token
- * (ADR-0020).
+ * One `claimBatch` per claim attempt, demand-sized by the worker's free slots
+ * (ADR-0022): storage selects the whole claim set as one atomic operation,
+ * and one lease token covers every record it returns — settlement still
+ * matches per record by job id, worker id, and token (ADR-0020).
  */
 const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
   storage: QffectStorageService,
@@ -643,9 +755,10 @@ const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
 })
 
 /**
- * Partitions one poll's claim set into `ExecutionUnit`s: records for batch
- * handlers group by job name in claim order and chunk into groups of at most
- * `batch.maxSize`; everything else stays an individual unit.
+ * Partitions one claim set into `ExecutionUnit`s: records for batch handlers
+ * group by job name in claim order and chunk into groups of at most
+ * `batch.maxSize`; everything else stays an individual unit. Grouping is per
+ * claim — a refill's records never merge with records from earlier claims.
  */
 const planExecution = (
   handlers: ReadonlyMap<string, AnyWorkerHandler>,
@@ -672,36 +785,6 @@ const planExecution = (
   }
   return units
 }
-
-const forkExecutionUnits = Effect.fn('Qffect.forkExecutionUnits')(function* (
-  storage: QffectStorageService,
-  queue: Queue.Queue<WorkerEvent, QffectWorkerError | Cause.Done>,
-  fibers: Ref.Ref<readonly Fiber.Fiber<void, never>[]>,
-  pollCompleted: Ref.Ref<boolean>,
-  units: readonly ExecutionUnit[],
-) {
-  const activeUnits = yield* Ref.make(units.length)
-  const context = yield* Effect.context<never>()
-  const runFork = Effect.runForkWith(context)
-  for (const unit of units) {
-    const unitEffect = runExecutionUnit(storage, unit).pipe(
-      Effect.matchCauseEffect({
-        onFailure: (cause) => Queue.failCause(queue, cause).pipe(Effect.asVoid),
-        onSuccess: (events) => Queue.offerAll(queue, events).pipe(Effect.asVoid),
-      }),
-      Effect.ensuring(
-        Ref.updateAndGet(activeUnits, (remaining) => remaining - 1).pipe(
-          Effect.flatMap((remaining) =>
-            remaining === 0 ? Ref.set(pollCompleted, true).pipe(Effect.andThen(Queue.end(queue))) : Effect.void,
-          ),
-          Effect.asVoid,
-        ),
-      ),
-    )
-    const fiber = runFork(unitEffect)
-    yield* Ref.update(fibers, (running) => [...running, fiber])
-  }
-})
 
 const runExecutionUnit = (
   storage: QffectStorageService,

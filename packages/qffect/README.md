@@ -20,7 +20,7 @@
 - Idempotent enqueue: a key scoped per job name dedupes work while the original record is retained, and re-enqueueing reports the existing job instead of creating a twin.
 - Bounded terminal retention: completed and failed records are pruned by age and by a count backstop on a worker maintenance cadence, so the queue table does not grow forever. Defaults are production-safe; disabling retention is an explicit operator choice.
 - Runtime policies (poll interval, lease duration, heartbeat cadence, retry budgets, retention bounds) resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
-- A worker's memory is bounded by its concurrency, not by the backlog: each poll claims at most `concurrency` jobs and holds one decoded payload per running job. With a durable adapter, the backlog lives in storage.
+- A worker's memory is bounded by its concurrency, not by the backlog: claims are sized to the worker's free slots, so it never holds more than `concurrency` records — and one decoded payload per running job — at a time. With a durable adapter, the backlog lives in storage.
 - ESM-only, three entrypoints, and a core whose only runtime dependency is `uniku`. `effect` is a peer, so your application owns the one copy of Effect.
 
 ## Install
@@ -168,7 +168,7 @@ const EmbedChunkHandler = defineBatchHandler(EmbedChunk, { maxSize: 16 }, ({ ite
 The contract:
 
 - A batch handler binds one job contract, exactly like `defineHandler`; a worker registers either an individual or a batch handler per job, never both. A batch never mixes job names, so `items` all decoded through the one codec of that job.
-- `maxSize` caps how many records one call receives. Batching is size-triggered per poll: whatever a poll claims is chunked into calls of at most `maxSize`, and a final smaller group runs immediately — the worker never holds leases waiting for a fuller batch.
+- `maxSize` caps how many records one call receives. Batching is size-triggered per claim: whatever one claim returns is chunked into calls of at most `maxSize`, and a final smaller group runs immediately — the worker never holds leases or idles free slots waiting for a fuller batch. Under load, claims (and therefore calls) fatten on their own, because a busy worker refills many freed slots with one claim.
 - `run` returns one `Result` per item, naming each record by its `jobId`. A `Result` success completes the record; a `Result` failure settles it like an individual job error — retried on its own attempt counter, terminal when marked as a [permanent failure](#permanent-failures) or out of attempts.
 - If the handler effect fails with an expected error, every record in the call receives that failure (and still settles independently). If it defects, every record fails terminally. A malformed return — a missing, duplicate, or unknown `jobId`, or a non-`Result` entry — is treated as a defect for the whole call.
 - Concurrency is counted in records, not handler calls: a batch of 20 jobs consumes 20 queue slots and 20 worker slots. `maxSize` is an execution shape, not a way around durable capacity.
@@ -198,10 +198,10 @@ Enqueueing is typed against the contract alone, so an enqueue-only process regis
 | `job.retrying`  | The run failed with attempts left; `nextRunAt` says when it becomes due again.                                                                                             |
 | `job.failed`    | Terminal failure, carrying a serializable `JobFailure` (`expected` \| `defect` \| `interrupted`).                                                                          |
 | `job.lost`      | This worker no longer owns the claim: `stale-claim` (the claim went stale mid-run — or its batch did, see [batch handlers](#batch-handlers)) or `unknown-job` (see below). |
-| `worker.idle`   | A poll claimed nothing on the selected queues: nothing due, or no free queue capacity.                                                                                     |
+| `worker.idle`   | The whole worker is idle: every slot is free and a claim found nothing on the selected queues — nothing due, or no free queue capacity.                                    |
 | `worker.pruned` | A terminal-retention maintenance pass ran; `deletedCompleted` and `deletedFailed` count the deleted records.                                                               |
 
-Each poll claims up to the worker's concurrency, and a job's events surface as soon as that job settles rather than after the whole batch. `unknown-job` means the worker claimed a job name outside its registry and released the claim, so a better-matched worker can pick it up; such a claim surfaces as a single `job.lost` event with no `job.claimed` or `job.started` before it.
+The worker claims whenever it has free slots: a slot frees as soon as its record settles, and the next claim refills however many slots are free at that moment, so utilization tracks job completion instead of waiting out the slowest job of a claim set. Records in flight never exceed the worker's concurrency, a job's events surface as soon as that job settles, and a consumer that stops pulling events stops the worker from claiming more work. `unknown-job` means the worker claimed a job name outside its registry and released the claim, so a better-matched worker can pick it up; such a claim surfaces as a single `job.lost` event with no `job.claimed` or `job.started` before it.
 
 Interrupting a worker never strands claims: the running job is interruptible, but the storage write that settles it is not, and interrupted claims are released back to `queued` without consuming an attempt.
 
@@ -303,7 +303,7 @@ Cross-cutting configuration lives in Effect services and references with default
 - `QffectIdGenerator`: `() => Effect.Effect<JobId>`, defaults to a ULID derived from `DateTime.now` (via `uniku/ulid`). The generator reads the Effect clock when invoked.
 - `QffectDefaultJobRetryPolicy`: a `ResolvedRetryPolicy` — the same serializable snapshot shape enqueue persists (`attempts` plus an optional resolved backoff with delays in millis) — used when neither a job nor its queue declares `retry`. Defaults to one attempt with immediate retry timing.
 - `QffectStorageTransientRetryPolicy`: the retry budget durable storage adapters apply to transient infrastructure failures. Defaults to three jittered exponential retries with a one-second base delay. Which failures count as transient stays adapter-owned.
-- `QffectPollInterval`: how long a worker sleeps after a poll that found no due jobs. Defaults to one second. The sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
+- `QffectPollInterval`: how long a worker waits before claiming again when a claim found nothing — the idle sleep when every slot is free, and the longest a busy worker with free slots waits for new work when no settlement wakes it first. Defaults to one second. The idle sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
 - `QffectLeaseDuration`: how long a durable claim stays valid without a heartbeat. Defaults to 30 seconds.
 - `QffectHeartbeatInterval`: how often a worker extends active durable claims while a job runs. Defaults to 10 seconds.
 - `QffectTerminalRetentionPolicy`: age and count bounds for completed and failed records plus the per-pass batch limit. Defaults to the bounded [retention policy](#terminal-record-retention) above.
