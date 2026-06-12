@@ -58,8 +58,9 @@ The initial runtime supports:
 - queue-level durable concurrency caps within the in-memory process.
 - local worker concurrency caps for one Node.js process.
 - typed failure events for expected failures, defects, and interruptions; a
-  claimed record whose job is not registered fails that record without killing
-  the worker stream.
+  claimed record whose job is outside this worker's registry is released and
+  emitted as `job.lost` with reason `unknown-job`, so a better-matched worker
+  can claim it.
 - Effect spans around enqueue, claim, run, retry, completion, and failure.
 
 The first memory runtime intentionally keeps retry scheduling minimal. It
