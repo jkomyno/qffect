@@ -95,11 +95,11 @@ Swapping `QffectStorageMemory` for the PostgreSQL adapter changes nothing else: 
 
 ## Entrypoints
 
-| Entrypoint        | Exports                                                                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `qffect`          | `Qffect`, `defineJob`, `defineQueue`, the `QffectStorage` port, `QffectIdGenerator`, `QffectRuntimePolicies`, the policy references, errors, and types |
-| `qffect/memory`   | `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory                                                                         |
-| `qffect/postgres` | `QffectStoragePostgres`, a PostgreSQL adapter backed by `@effect/sql-pg` and Drizzle ORM                                                               |
+| Entrypoint        | Exports                                                                                                                                                    |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `qffect`          | `Qffect`, `defineJob`, `defineQueue`, the `QffectStorage` port, `QffectIdGenerator`, `QffectRuntimePolicies`, the policy references, errors, and types     |
+| `qffect/memory`   | `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory                                                                             |
+| `qffect/postgres` | `QffectStoragePostgres`, a PostgreSQL adapter backed by `@effect/sql-pg` and Drizzle ORM, with its migration program, schema validation, and SQL artifacts |
 
 ## Worker events
 
@@ -226,7 +226,36 @@ const AppLayer = Qffect.layer({
 
 `QffectStoragePostgres.layerUrl(url, options?)` and `QffectStoragePostgres.layerConfig(config)` build the same layer; `layerConfig` takes the full `QffectPostgresConfig`, whose connection fields pass through to `@effect/sql-pg`.
 
-Both run qffect's built-in versioned migrations by default, inside a transaction guarded by a PostgreSQL advisory lock; applied versions are recorded in `qffect_schema_migrations`, and job records live in `qffect_jobs`. Deployments that manage the schema out of band can pass `{ runMigrations: false }`; the adapter then assumes the schema is already in place and performs no validation of its own.
+#### Migrations
+
+Both layers run qffect's built-in versioned migrations by default, inside a single transaction guarded by a PostgreSQL advisory lock. Job records live in `qffect_jobs`; applied versions are recorded in `qffect_schema_migrations` together with a SHA-256 checksum of each step's SQL, so every later startup can verify that the schema in front of it is the one this qffect release expects.
+
+Deployments where the application role must not run DDL pass `{ runMigrations: false }` and own the schema in one of two ways. Either run the same migration program from a deploy step with a DDL-capable role:
+
+```ts
+import * as Pg from '@effect/sql-pg/PgClient'
+import { Effect, Redacted } from 'effect'
+import { QffectStoragePostgres } from 'qffect/postgres'
+
+const PgLayer = Pg.layer({ url: Redacted.make(process.env.DATABASE_URL ?? '') })
+
+await Effect.runPromise(QffectStoragePostgres.migrate().pipe(Effect.provide(PgLayer)))
+```
+
+Or hand the schema to external migration tooling: `QffectStoragePostgres.migrations` exports each version as a self-contained, idempotent SQL artifact that also records itself in qffect's ledger, so validation keeps working no matter who applied it. Every relation name in the artifacts — and in the adapter itself — is unqualified and resolves through PostgreSQL's `search_path`, so apply artifacts under the same `search_path` the application role uses (mind migration tools that set their own default schema).
+
+```ts
+import { writeFile } from 'node:fs/promises'
+import { QffectStoragePostgres } from 'qffect/postgres'
+
+for (const { version, sql } of QffectStoragePostgres.migrations) {
+  await writeFile(`migrations/qffect-v${version}.sql`, sql)
+}
+```
+
+With `runMigrations: false` the layer validates the schema at startup instead of trusting it: the ledger must exist, record every migration this release defines with a matching checksum and nothing it does not define, and the `qffect_jobs` relations must be present. Any divergence — an uninitialized database, a pending or hand-edited migration, a schema from a newer qffect — fails the layer with a `QffectStorageError` naming the problem and the fix, rather than surfacing later as an arbitrary storage error mid-operation. The same check is exported as `QffectStoragePostgres.validateSchema` for deploy-time preflight gates.
+
+When a qffect upgrade ships a new schema version, deployments with `runMigrations: false` fail fast at startup until the pending version is applied through either path above.
 
 Claims select due jobs with `FOR UPDATE SKIP LOCKED`, ordered by due time and enqueue order, and respect each queue's concurrency cap across every worker sharing the database. Lease and due-time comparisons use timestamps supplied by the qffect runtime's Effect clock, so workers sharing a database should run on reasonably synchronized clocks; skew larger than the lease and heartbeat budget can cause premature or delayed claim recovery.
 
