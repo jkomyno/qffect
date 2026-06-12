@@ -7,7 +7,7 @@
 > Effect-first durable queue for TypeScript. Jobs and queues are data, payloads cross a `Schema` boundary, workers are `Stream`s of typed events, and storage hides behind a port you can swap without touching a job definition.
 
 > [!IMPORTANT]
-> qffect is pre-1.0 and pins `effect@4.0.0-beta.78` (the Effect v4 beta) and `drizzle-orm@1.0.0-rc.4-5d5b77c`. The API is small and tested, but expect lockstep breaking bumps until those dependencies stabilize.
+> qffect is currently based on Effect v4 and Drizzle ORM v1. Neither is stable yet: Effect v4 ships as a beta, Drizzle v1 as release candidates. Since both dependencies can still break between releases, you should install them through the commands in [Install](#install) rather than the registry's `latest` tags, and expect qffect to bump its version floors in lockstep with upstream. The current floors are `effect@4.0.0-beta.78` and `drizzle-orm@1.0.0-rc.4-5d5b77c`; anything newer within the same major is accepted. qffect will not reach 1.0 before Effect v4 and Drizzle v1 do.
 
 ## Features
 
@@ -18,28 +18,29 @@
 - Idempotent enqueue: a key scoped per job name dedupes work, and re-enqueueing reports the existing job instead of creating a twin.
 - Runtime policies (poll interval, lease duration, heartbeat cadence, retry budgets) resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
 - A worker's memory is bounded by its concurrency, not by the backlog: each poll claims at most `concurrency` jobs and holds one decoded payload per running job. With a durable adapter, the backlog lives in storage.
-- ESM-only, three entrypoints, and a core that depends on `effect` and `uniku` alone.
+- ESM-only, three entrypoints, and a core whose only runtime dependency is `uniku`. `effect` is a peer, so your application owns the one copy of Effect.
 
 ## Install
 
-You will import from `effect` directly, so install both:
-
 ```sh
 # pnpm
-pnpm add qffect effect
+pnpm add qffect effect@beta
 
-# npm
-npm install qffect effect
-
-# yarn
-yarn add qffect effect
+# bun
+bun add qffect
 ```
 
-The PostgreSQL adapter lives behind optional peer dependencies. Add them only if you use `qffect/postgres`:
+`effect` is a required peer dependency: your application owns the single copy of Effect, and qffect builds on top of it. The Effect v4 beta lives on the `beta` dist-tag, and a bare `pnpm add effect` would hand you Effect v3. The two commands differ for a reason. bun auto-installs the peer and hoists it where your code can import it, so `bun add qffect` alone is enough. pnpm also auto-installs the peer, but keeps it private to qffect; your own `import { Effect } from 'effect'` resolves only if `effect` sits in your dependencies, hence the explicit `effect@beta`.
+
+The PostgreSQL adapter lives behind optional peer dependencies, which no package manager auto-installs. Add them only if you use `qffect/postgres`:
 
 ```sh
-pnpm add @effect/sql-pg drizzle-orm
+pnpm add @effect/sql-pg@beta drizzle-orm@rc4
 ```
+
+The dist-tags matter here too. `latest` points at `@effect/sql-pg`'s Effect v3 line and at Drizzle releases that predate the `drizzle-orm/effect-postgres` entrypoint the adapter is built on; `beta` and `rc4` track the lines qffect supports. These two packages are everything `qffect/postgres` needs: the `pg` driver comes with `@effect/sql-pg` as a regular dependency, so nothing else has to be installed. Importing `qffect/postgres` without them fails at module resolution, not at runtime; `qffect` and `qffect/memory` never load them.
+
+qffect's `peerDependencies` are the authoritative compatibility contract: each range floors at the version qffect is built against and accepts anything newer within the same major. If a dist-tag above ever resolves to a version outside that window, your package manager will tell you, naming the range it expected.
 
 ## Quick start
 
@@ -224,11 +225,30 @@ const AppLayer = Qffect.layer({
 }).pipe(Layer.provide(QffectStoragePostgres.layerUrl(Redacted.make('postgres://user:pass@localhost:5432/app'))))
 ```
 
-`QffectStoragePostgres.layerUrl(url, options?)` and `QffectStoragePostgres.layerConfig(config)` build the same layer; `layerConfig` takes the full `QffectPostgresConfig`, whose connection fields pass through to `@effect/sql-pg`.
+The adapter has two ways to reach PostgreSQL, differing in who owns the connection:
+
+- **qffect owns the connection.** `QffectStoragePostgres.layerUrl(url, options?)` and `QffectStoragePostgres.layerConfig(config)` open their own pool. `layerConfig` takes a `QffectPostgresConfig`, which is `@effect/sql-pg`'s own `PgPoolConfig` plus the qffect-owned `runMigrations`: every connection and pool option `PgClient` accepts is available here unchanged, qffect does not curate them.
+- **The application owns the connection.** `QffectStoragePostgres.layer(options?)` requires a `PgClient` from context, so an application already running `@effect/sql-pg` shares one pool instead of qffect opening a second:
+
+```ts
+import * as Pg from '@effect/sql-pg/PgClient'
+import { Layer, Redacted } from 'effect'
+import { Qffect } from 'qffect'
+import { QffectStoragePostgres } from 'qffect/postgres'
+
+const PgLayer = Pg.layer({ url: Redacted.make('postgres://user:pass@localhost:5432/app') })
+
+const AppLayer = Qffect.layer({
+  jobs: [SendEmail],
+  queues: [EmailQueue],
+}).pipe(Layer.provide(QffectStoragePostgres.layer().pipe(Layer.provide(PgLayer))))
+```
 
 #### Migrations
 
-Both layers run qffect's built-in versioned migrations by default, inside a single transaction guarded by a PostgreSQL advisory lock. Job records live in `qffect_jobs`; applied versions are recorded in `qffect_schema_migrations` together with a SHA-256 checksum of each step's SQL, so every later startup can verify that the schema in front of it is the one this qffect release expects.
+Whether the layer runs qffect's built-in versioned migrations on startup follows connection ownership. `layerUrl` and `layerConfig` own their connection, so they default to `runMigrations: true`. `layer` borrows a `PgClient` the application owns, and running DDL on someone else's pool is a stronger action, so it defaults to `runMigrations: false` and validates the schema on startup instead; pass `{ runMigrations: true }` to opt in. Either default can be overridden explicitly.
+
+Migrations run inside a single transaction guarded by a PostgreSQL advisory lock. Job records live in `qffect_jobs`; applied versions are recorded in `qffect_schema_migrations` together with a SHA-256 checksum of each step's SQL, so every later startup can verify that the schema in front of it is the one this qffect release expects.
 
 Deployments where the application role must not run DDL pass `{ runMigrations: false }` and own the schema in one of two ways. Either run the same migration program from a deploy step with a DDL-capable role:
 
@@ -242,7 +262,7 @@ const PgLayer = Pg.layer({ url: Redacted.make(process.env.DATABASE_URL ?? '') })
 await Effect.runPromise(QffectStoragePostgres.migrate().pipe(Effect.provide(PgLayer)))
 ```
 
-Or hand the schema to external migration tooling: `QffectStoragePostgres.migrations` exports each version as a self-contained, idempotent SQL artifact that also records itself in qffect's ledger, so validation keeps working no matter who applied it. Every relation name in the artifacts — and in the adapter itself — is unqualified and resolves through PostgreSQL's `search_path`, so apply artifacts under the same `search_path` the application role uses (mind migration tools that set their own default schema).
+Or hand the schema to external migration tooling: `QffectStoragePostgres.migrations` exports each version as a self-contained, idempotent SQL artifact that also records itself in qffect's ledger, so validation keeps working no matter who applied it. Every relation name in the artifacts, and in the adapter itself, is unqualified and resolves through PostgreSQL's `search_path`, so apply artifacts under the same `search_path` the application role uses (mind migration tools that set their own default schema).
 
 ```ts
 import { writeFile } from 'node:fs/promises'
@@ -253,7 +273,7 @@ for (const { version, sql } of QffectStoragePostgres.migrations) {
 }
 ```
 
-With `runMigrations: false` the layer validates the schema at startup instead of trusting it: the ledger must exist, record every migration this release defines with a matching checksum and nothing it does not define, and the `qffect_jobs` relations must be present. Any divergence — an uninitialized database, a pending or hand-edited migration, a schema from a newer qffect — fails the layer with a `QffectStorageError` naming the problem and the fix, rather than surfacing later as an arbitrary storage error mid-operation. The same check is exported as `QffectStoragePostgres.validateSchema` for deploy-time preflight gates.
+With `runMigrations: false` the layer validates the schema at startup instead of trusting it: the ledger must exist, record every migration this release defines with a matching checksum and nothing it does not define, and the `qffect_jobs` relations must be present. Any divergence (an uninitialized database, a pending or hand-edited migration, a schema from a newer qffect) fails the layer with a `QffectStorageError` naming the problem and the fix, rather than surfacing later as an arbitrary storage error mid-operation. The same check is exported as `QffectStoragePostgres.validateSchema` for deploy-time preflight gates.
 
 When a qffect upgrade ships a new schema version, deployments with `runMigrations: false` fail fast at startup until the pending version is applied through either path above.
 
