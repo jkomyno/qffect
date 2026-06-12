@@ -13,6 +13,7 @@
 
 - Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload. Inputs are validated on enqueue, persisted in encoded form, and decoded again before each run.
 - Contracts and handlers are split: `defineJob` declares the durable contract that enqueueing needs, `defineHandler` binds the code that workers run. Enqueue-only processes never link handler code, and a handler's required services surface in the worker stream's type, where the application provides them as ordinary layers.
+- Batch handlers: `defineBatchHandler` binds the same job contract to a `run` that receives a whole group of claimed records, for [side effects that are naturally batch-shaped](#batch-handlers) — one embedding request, one bulk insert. Durability stays per record: each job keeps its own lease, retry policy, attempt counter, idempotency key, and events.
 - Failures keep their types. A job's typed error channel drives retries; a defect fails the job immediately; an interruption releases the claim without consuming an attempt; an expected error marked as a [permanent failure](#permanent-failures) opts out of its remaining retries.
 - Workers are `Stream`s of lifecycle events, so tests, CLIs, and dashboards observe the exact same events the managed worker drains.
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
@@ -130,30 +131,75 @@ const SendEmailHandler = defineHandler(SendEmail, ({ input }) =>
 
 Services resolve from the consuming fiber at call time, so `Context.Reference` overrides applied around a worker keep their precedence inside handlers.
 
+### Batch handlers
+
+Some side effects are naturally batch-shaped: an embedding provider that accepts many inputs per request, a bulk database insert, a notification API with a batch endpoint. Encoding such a batch as one job payload would collapse many logical jobs into one retry, one idempotency key, and one failure record — one bad item poisons the group. Instead, enqueue individual jobs and batch in the worker with `defineBatchHandler`:
+
+```ts
+import { Effect, Result, Schema } from 'effect'
+import { defineBatchHandler, defineJob, defineQueue } from 'qffect'
+
+const EmbeddingQueue = defineQueue({ name: 'embeddings', concurrency: 20 })
+
+// Each chunk is one durable job with its own retry budget, idempotency key,
+// and failure record. Producers enqueue chunks one at a time.
+const EmbedChunk = defineJob({
+  name: 'embeddings.chunk',
+  queue: EmbeddingQueue,
+  input: Schema.Struct({ documentId: Schema.String, text: Schema.String }),
+})
+
+// The worker groups up to 16 claimed chunks into one provider request and
+// reports an outcome per chunk, so each record settles independently.
+const EmbedChunkHandler = defineBatchHandler(EmbedChunk, { maxSize: 16 }, ({ items }) =>
+  Effect.gen(function* () {
+    const provider = yield* EmbeddingProvider
+    const outcomes = yield* provider.embed(items.map((item) => item.input.text))
+    return items.map((item, index) => ({
+      jobId: item.ctx.jobId,
+      result: outcomes[index]?.ok
+        ? Result.void
+        : Result.fail(new EmbeddingFailed({ documentId: item.input.documentId })),
+    }))
+  }),
+)
+```
+
+The contract:
+
+- A batch handler binds one job contract, exactly like `defineHandler`; a worker registers either an individual or a batch handler per job, never both. A batch never mixes job names, so `items` all decoded through the one codec of that job.
+- `maxSize` caps how many records one call receives. Batching is size-triggered per poll: whatever a poll claims is chunked into calls of at most `maxSize`, and a final smaller group runs immediately — the worker never holds leases waiting for a fuller batch.
+- `run` returns one `Result` per item, naming each record by its `jobId`. A `Result` success completes the record; a `Result` failure settles it like an individual job error — retried on its own attempt counter, terminal when marked as a [permanent failure](#permanent-failures) or out of attempts.
+- If the handler effect fails with an expected error, every record in the call receives that failure (and still settles independently). If it defects, every record fails terminally. A malformed return — a missing, duplicate, or unknown `jobId`, or a non-`Result` entry — is treated as a defect for the whole call.
+- Concurrency is counted in records, not handler calls: a batch of 20 jobs consumes 20 queue slots and 20 worker slots. `maxSize` is an execution shape, not a way around durable capacity.
+- Heartbeats cover every record in a running call. If any of them reports a stale claim, the whole call is treated as lost: the handler is interrupted, still-owned records are released, and every record surfaces as `job.lost` — a worker that lost part of a batch must not keep applying side effects for the rest.
+
+Batch handlers emit the same per-record lifecycle events as individual handlers, so the worker stream stays the single inspection surface. The decision is recorded in [ADR-0020](https://github.com/jkomyno/qffect/blob/main/docs/adrs/ADR-0020-add-durable-batch-handlers.md).
+
 ### Producers and workers
 
 Enqueueing is typed against the contract alone, so an enqueue-only process registers contracts in `Qffect.layer` and never links handler code or handler dependencies. Worker processes pass their handlers to `processJobs`/`runWorker`, which validate before the first poll that every handler binds a registered contract and that every job on a polled queue has exactly one handler — claiming is queue-scoped, so a worker that could claim a job it cannot run refuses to start instead. When `queues` is omitted, the worker polls the distinct queues of its handlers' jobs.
 
 ## Entrypoints
 
-| Entrypoint        | Exports                                                                                                                                                                 |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `qffect`          | `Qffect`, `defineJob`, `defineHandler`, `defineQueue`, the `QffectStorage` port, `QffectIdGenerator`, `QffectRuntimePolicies`, the policy references, errors, and types |
-| `qffect/memory`   | `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory                                                                                          |
-| `qffect/postgres` | `QffectStoragePostgres`, a PostgreSQL adapter backed by `@effect/sql-pg` and Drizzle ORM, with its migration program, schema validation, and SQL artifacts              |
+| Entrypoint        | Exports                                                                                                                                                                                       |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `qffect`          | `Qffect`, `defineJob`, `defineHandler`, `defineBatchHandler`, `defineQueue`, the `QffectStorage` port, `QffectIdGenerator`, `QffectRuntimePolicies`, the policy references, errors, and types |
+| `qffect/memory`   | `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory                                                                                                                |
+| `qffect/postgres` | `QffectStoragePostgres`, a PostgreSQL adapter backed by `@effect/sql-pg` and Drizzle ORM, with its migration program, schema validation, and SQL artifacts                                    |
 
 ## Worker events
 
 `processJobs` returns the worker as a `Stream` of lifecycle events; `runWorker` drains that same stream until interrupted. Every job the worker runs surfaces as `job.claimed`, then `job.started`, then exactly one settlement event:
 
-| Event           | Meaning                                                                                                         |
-| --------------- | --------------------------------------------------------------------------------------------------------------- |
-| `job.completed` | The run succeeded.                                                                                              |
-| `job.retrying`  | The run failed with attempts left; `nextRunAt` says when it becomes due again.                                  |
-| `job.failed`    | Terminal failure, carrying a serializable `JobFailure` (`expected` \| `defect` \| `interrupted`).               |
-| `job.lost`      | This worker no longer owns the claim: `stale-claim` (another worker reclaimed it) or `unknown-job` (see below). |
-| `worker.idle`   | A poll claimed nothing on the selected queues: nothing due, or no free queue capacity.                          |
-| `worker.pruned` | A terminal-retention maintenance pass ran; `deletedCompleted` and `deletedFailed` count the deleted records.    |
+| Event           | Meaning                                                                                                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `job.completed` | The run succeeded.                                                                                                                                                         |
+| `job.retrying`  | The run failed with attempts left; `nextRunAt` says when it becomes due again.                                                                                             |
+| `job.failed`    | Terminal failure, carrying a serializable `JobFailure` (`expected` \| `defect` \| `interrupted`).                                                                          |
+| `job.lost`      | This worker no longer owns the claim: `stale-claim` (the claim went stale mid-run — or its batch did, see [batch handlers](#batch-handlers)) or `unknown-job` (see below). |
+| `worker.idle`   | A poll claimed nothing on the selected queues: nothing due, or no free queue capacity.                                                                                     |
+| `worker.pruned` | A terminal-retention maintenance pass ran; `deletedCompleted` and `deletedFailed` count the deleted records.                                                               |
 
 Each poll claims up to the worker's concurrency, and a job's events surface as soon as that job settles rather than after the whole batch. `unknown-job` means the worker claimed a job name outside its registry and released the claim, so a better-matched worker can pick it up; such a claim surfaces as a single `job.lost` event with no `job.claimed` or `job.started` before it.
 
@@ -394,9 +440,11 @@ Claims select due jobs with `FOR UPDATE SKIP LOCKED`, ordered by due time and en
 
 ### Writing your own
 
-Adapters implement the `QffectStorage` port: `enqueue`, a lease-aware `claim`, `heartbeat`, `complete`, `retry`, `fail`, `release`, and the `pruneTerminalRecords` maintenance operation over `StoredJobRecord`. The required state transition for each method is documented on `QffectStorageService`.
+Adapters implement the `QffectStorage` port: `enqueue`, a lease-aware batch claim (`claimBatch`), `heartbeat`, `complete`, `retry`, `fail`, `release`, and the `pruneTerminalRecords` maintenance operation over `StoredJobRecord`. The required state transition for each method is documented on `QffectStorageService`.
 
-The split of responsibilities is deliberate. The runtime owns settlement: it decides whether a failure retries or fails terminally, computes the next attempt number for `retry`, and computes the retry due time from the record's persisted policy snapshot — adapters persist `StoredJobRecord.retryPolicy` as the qffect-owned, JSON-serializable data it is and never run retry math themselves. The adapter owns claim-time recovery: when `claim` meets a `running` record whose lease expired, it increments the attempt on reclaim, or fails the record with an `interrupted` failure once attempts are exhausted. Every settlement write is conditional on the claim's lease token, so a stale worker cannot complete, retry, fail, or release a record that another worker has reclaimed. Adapters must not leak infrastructure types into domain modules.
+`claimBatch` is the port's one claim operation: it atomically selects up to `maxCount` claimable records across the requested queues, subject to each queue's remaining capacity, and flips them to `running` under one lease token (callers wanting a single record pass `maxCount: 1`). The PostgreSQL adapter implements it as one transaction; the in-memory adapter as one synchronous state transition.
+
+The split of responsibilities is deliberate. The runtime owns settlement: it decides whether a failure retries or fails terminally, computes the next attempt number for `retry`, and computes the retry due time from the record's persisted policy snapshot — adapters persist `StoredJobRecord.retryPolicy` as the qffect-owned, JSON-serializable data it is and never run retry math themselves. The adapter owns claim-time recovery: when `claimBatch` meets a `running` record whose lease expired, it increments the attempt on reclaim, or fails the record with an `interrupted` failure once attempts are exhausted. Every settlement write is conditional on the claim's lease token, so a stale worker cannot complete, retry, fail, or release a record that another worker has reclaimed. Adapters must not leak infrastructure types into domain modules.
 
 Retention follows the same split: the runtime resolves the policy and computes cutoff timestamps from Effect's clock, and the adapter only executes the resolved request — it never reads configuration or calls database-local time functions to decide eligibility. `pruneTerminalRecords` must never delete `queued` or `running` records, must evict count overflow oldest-first across job names, and must release the idempotency key of every record it deletes.
 

@@ -71,7 +71,7 @@ describe('Qffect telemetry', () => {
         'QffectStorageMemory.enqueue',
         // worker path
         'Qffect.claimDueJobs',
-        'QffectStorageMemory.claim',
+        'QffectStorageMemory.claimBatch',
         'Qffect.runClaimedJob',
         'qffect run telemetry.succeed',
         'Qffect.recordCompletion',

@@ -6,15 +6,16 @@ import type { EnqueueResult, JobFailure, JobId } from '../model'
 import { makeStorageTransientRetrySchedule, QffectStorageTransientRetryPolicy } from '../policy'
 import {
   QffectStorage,
+  type ClaimBatchStorageRequest,
   type ClaimedJobRecord,
   type ClaimTransitionResult,
-  type ClaimStorageRequest,
   type CompleteStorageRequest,
   type EnqueueStorageRequest,
   type FailStorageRequest,
   type HeartbeatStorageRequest,
   type PruneStorageRequest,
   type PruneStorageResult,
+  type QueueClaimPolicy,
   type ReleaseStorageRequest,
   type RetryStorageRequest,
   type TerminalStatePruneRequest,
@@ -47,11 +48,10 @@ const expiredLeaseFailure: JobFailure = {
   message: 'Lease expired before the job settled',
 }
 
-const byQueueName = (left: ClaimStorageRequest['queues'][number], right: ClaimStorageRequest['queues'][number]) =>
-  left.name.localeCompare(right.name)
+const byQueueName = (left: QueueClaimPolicy, right: QueueClaimPolicy) => left.name.localeCompare(right.name)
 
-const queuesByName = (queues: readonly ClaimStorageRequest['queues'][number][]) => {
-  const sorted: ClaimStorageRequest['queues'][number][] = []
+const queuesByName = (queues: readonly QueueClaimPolicy[]) => {
+  const sorted: QueueClaimPolicy[] = []
   for (const queue of queues) {
     const index = sorted.findIndex((existing) => byQueueName(queue, existing) < 0)
     if (index === -1) {
@@ -128,14 +128,18 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
       return { jobId: existing.jobId, outcome: 'idempotent' }
     }),
 
-    claim: Effect.fn('QffectStoragePostgres.claim')(function* (
-      request: ClaimStorageRequest,
-    ): Effect.fn.Return<ClaimedJobRecord | undefined, QffectStorageError> {
+    claimBatch: Effect.fn('QffectStoragePostgres.claimBatch')(function* (
+      request: ClaimBatchStorageRequest,
+    ): Effect.fn.Return<readonly ClaimedJobRecord[], QffectStorageError> {
       const queues = queuesByName(request.queues)
       return yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            const claimed: ClaimedJobRecord[] = []
             for (const queue of queues) {
+              if (claimed.length >= request.maxCount) {
+                break
+              }
               yield* tx.execute(sql`select pg_advisory_xact_lock(746339, hashtext(${queue.name}))`)
               const running = yield* tx.$count(
                 qffectJobs,
@@ -145,12 +149,11 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                   gt(qffectJobs.leaseExpiresAt, toDbDate(request.now)),
                 ),
               )
-              if (running >= queue.concurrency) {
-                continue
-              }
+              let freeCapacity = queue.concurrency - running
 
-              while (true) {
-                const [candidate] = yield* tx
+              while (freeCapacity > 0 && claimed.length < request.maxCount) {
+                const take = Math.min(freeCapacity, request.maxCount - claimed.length)
+                const candidates = yield* tx
                   .select()
                   .from(qffectJobs)
                   .where(
@@ -163,14 +166,20 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                     ),
                   )
                   .orderBy(asc(qffectJobs.runAt), asc(qffectJobs.enqueuedAt), asc(qffectJobs.jobId))
-                  .limit(1)
+                  .limit(take)
                   .for('update', { skipLocked: true })
 
-                if (candidate === undefined) {
+                if (candidates.length === 0) {
                   break
                 }
 
-                if (candidate.state === 'running' && candidate.attempt >= candidate.maxAttempts) {
+                // Expired leases whose attempts are exhausted fail here, as
+                // the single-claim path always did; they consume neither
+                // capacity nor a slot of `maxCount`.
+                const exhausted = candidates.filter(
+                  (candidate) => candidate.state === 'running' && candidate.attempt >= candidate.maxAttempts,
+                )
+                if (exhausted.length > 0) {
                   const failure = yield* toStoredFailure(expiredLeaseFailure)
                   yield* tx
                     .update(qffectJobs)
@@ -182,42 +191,72 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                     })
                     .where(
                       and(
-                        eq(qffectJobs.jobId, candidate.jobId),
+                        inArray(
+                          qffectJobs.jobId,
+                          exhausted.map((candidate) => candidate.jobId),
+                        ),
                         eq(qffectJobs.state, 'running'),
                         lte(qffectJobs.leaseExpiresAt, toDbDate(request.now)),
                       ),
                     )
-                    .returning({ jobId: qffectJobs.jobId })
-                  continue
                 }
 
-                const [claimed] = yield* tx
-                  .update(qffectJobs)
-                  .set({
-                    state: 'running',
-                    attempt: candidate.state === 'running' ? candidate.attempt + 1 : candidate.attempt,
-                    workerId: request.workerId,
-                    leaseToken: request.leaseToken,
-                    leaseExpiresAt: toDbDate(request.leaseExpiresAt),
-                    lastHeartbeatAt: toDbDate(request.now),
-                    failure: null,
-                  })
-                  .where(eq(qffectJobs.jobId, candidate.jobId))
-                  .returning()
+                // Fresh `queued` rows keep their attempt; expired `running`
+                // rows consume one on reclaim. Both flips share the lease
+                // fields, so the split is only over the attempt column.
+                const claimWith = {
+                  state: 'running',
+                  workerId: request.workerId,
+                  leaseToken: request.leaseToken,
+                  leaseExpiresAt: toDbDate(request.leaseExpiresAt),
+                  lastHeartbeatAt: toDbDate(request.now),
+                  failure: null,
+                } as const
+                const queuedIds = candidates
+                  .filter((candidate) => candidate.state === 'queued')
+                  .map((candidate) => candidate.jobId)
+                const expiredIds = candidates
+                  .filter((candidate) => candidate.state === 'running' && candidate.attempt < candidate.maxAttempts)
+                  .map((candidate) => candidate.jobId)
+                const rows = [
+                  ...(queuedIds.length > 0
+                    ? yield* tx
+                        .update(qffectJobs)
+                        .set(claimWith)
+                        .where(inArray(qffectJobs.jobId, queuedIds))
+                        .returning()
+                    : []),
+                  ...(expiredIds.length > 0
+                    ? yield* tx
+                        .update(qffectJobs)
+                        .set({ ...claimWith, attempt: sql`${qffectJobs.attempt} + 1` })
+                        .where(inArray(qffectJobs.jobId, expiredIds))
+                        .returning()
+                    : []),
+                ]
 
-                if (claimed === undefined) {
-                  return undefined
+                // `returning` order is unspecified; restore the claim order
+                // the candidate selection established.
+                const claimOrder = new Map(candidates.map((candidate, index) => [candidate.jobId, index] as const))
+                rows.sort((left, right) => (claimOrder.get(left.jobId) ?? 0) - (claimOrder.get(right.jobId) ?? 0))
+                for (const row of rows) {
+                  claimed.push(yield* decodeClaimedJob(row))
                 }
+                freeCapacity -= rows.length
 
-                return yield* decodeClaimedJob(claimed)
+                if (candidates.length < take) {
+                  // The selection came up short, so nothing claimable is left
+                  // on this queue; a further iteration could only re-prove it.
+                  break
+                }
               }
             }
 
-            return undefined
+            return claimed
           }),
         )
         .pipe(retryTransient)
-        .pipe(catchStorageError('claim'))
+        .pipe(catchStorageError('claimBatch'))
     }),
 
     heartbeat: Effect.fn('QffectStoragePostgres.heartbeat')(function* (

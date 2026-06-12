@@ -3,9 +3,9 @@ import { QffectStorageError } from './errors'
 import type { EnqueueResult, JobFailure, JobId } from './model'
 import {
   QffectStorage,
+  type ClaimBatchStorageRequest,
   type ClaimedJobRecord,
   type ClaimTransitionResult,
-  type ClaimStorageRequest,
   type CompleteStorageRequest,
   type EnqueueStorageRequest,
   type FailStorageRequest,
@@ -147,8 +147,8 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           return Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' })
         }),
       ),
-      claim: Effect.fn('QffectStorageMemory.claim')((request: ClaimStorageRequest) =>
-        Effect.sync((): ClaimedJobRecord | undefined => {
+      claimBatch: Effect.fn('QffectStorageMemory.claimBatch')((request: ClaimBatchStorageRequest) =>
+        Effect.sync((): readonly ClaimedJobRecord[] => {
           // Remaining claimable slots per requested queue, after running jobs.
           const capacity = new Map(request.queues.map((queue) => [queue.name, queue.concurrency] as const))
           for (const record of records.values()) {
@@ -157,7 +157,11 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
             }
           }
 
+          const claimed: ClaimedJobRecord[] = []
           for (const record of records.values()) {
+            if (claimed.length >= request.maxCount) {
+              break
+            }
             const remaining = capacity.get(record.queueName)
             if (remaining === undefined || remaining <= 0) {
               continue
@@ -175,7 +179,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
               continue
             }
             const { failure: _failure, ...claimable } = record
-            const claimed: ClaimedJobRecord = {
+            const claimedRecord: ClaimedJobRecord = {
               ...claimable,
               state: 'running',
               attempt: record.state === 'running' ? record.attempt + 1 : record.attempt,
@@ -184,11 +188,12 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
               leaseExpiresAt: request.leaseExpiresAt,
               lastHeartbeatAt: request.now,
             }
-            setRecord(claimed)
-            return claimed
+            setRecord(claimedRecord)
+            capacity.set(record.queueName, remaining - 1)
+            claimed.push(claimedRecord)
           }
 
-          return undefined
+          return claimed
         }),
       ),
       heartbeat: Effect.fn('QffectStorageMemory.heartbeat')((request: HeartbeatStorageRequest) =>

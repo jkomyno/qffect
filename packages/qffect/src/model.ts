@@ -1,4 +1,4 @@
-import type { DateTime, Duration, Effect, Schema } from 'effect'
+import type { Array as Arr, DateTime, Duration, Effect, Result, Schema } from 'effect'
 import type { JobId } from './id-generator'
 
 export type { JobId } from './id-generator'
@@ -105,12 +105,58 @@ export interface JobHandler<Name extends string = string, Input = unknown, Error
 }
 
 export declare namespace JobHandler {
-  /** The requirements union of a handler tuple, as surfaced on the worker stream. */
-  export type Requirements<H extends AnyJobHandler> = H extends {
-    readonly run: (args: never) => Effect.Effect<void, unknown, infer R>
+  /** The requirements union of a worker's handler tuple — individual and batch — as surfaced on the worker stream. */
+  export type Requirements<H extends AnyWorkerHandler> = H extends {
+    readonly run: (args: never) => Effect.Effect<infer _Success, unknown, infer R>
   }
     ? R
     : never
+}
+
+/** Tuning for one batch handler: how claimed records are grouped into handler calls (ADR-0020). */
+export interface BatchHandlerOptions {
+  /** Maximum number of records one handler call receives. A positive integer, validated at worker startup. */
+  readonly maxSize: number
+}
+
+/** One record in a batch handler call: the decoded `input` and that record's own `ctx`. */
+export interface BatchJobItem<Input> {
+  readonly input: Input
+  readonly ctx: JobContext
+}
+
+/**
+ * Arguments to `BatchJobHandler.run`: the decoded records grouped into this
+ * call. Never empty, never more than `maxSize` items, and never a mix of job
+ * names — every item decoded through the one codec of the handler's job.
+ */
+export interface BatchJobRunArgs<Input> {
+  readonly items: Arr.NonEmptyReadonlyArray<BatchJobItem<Input>>
+}
+
+/**
+ * One item's outcome, as reported back by a batch handler. The handler must
+ * return exactly one result per item it received: each record then settles
+ * independently — a success completes it, a failure goes through the same
+ * expected-failure settlement as an individual job error (retries, permanent
+ * failures, attempt exhaustion).
+ */
+export interface BatchJobResult<Error> {
+  readonly jobId: JobId
+  readonly result: Result.Result<void, Error>
+}
+
+/**
+ * Binds a contract to a `run` that receives a whole group of decoded records
+ * (ADR-0020), for jobs whose natural side-effect boundary is a batch — one
+ * embedding request, one bulk insert. Durability stays per record: each job
+ * keeps its own lease, retry policy snapshot, attempt counter, and events;
+ * the batch is only the execution shape.
+ */
+export interface BatchJobHandler<Name extends string = string, Input = unknown, Error = never, Requirements = never> {
+  readonly job: JobDefinition<Name, Input>
+  readonly batch: BatchHandlerOptions
+  readonly run: (args: BatchJobRunArgs<Input>) => Effect.Effect<readonly BatchJobResult<Error>[], Error, Requirements>
 }
 
 /** Per-enqueue options. */
@@ -282,6 +328,24 @@ export interface AnyJobHandler {
   readonly run: (args: JobRunArgs<never>) => Effect.Effect<void, unknown, unknown>
 }
 
+/**
+ * Type-erased batch handler, mirroring `AnyJobHandler` for the same variance
+ * reason: `Input` sits in covariant (codec) and contravariant (`run`
+ * argument) positions at once. Every concrete `BatchJobHandler` is assignable
+ * to it.
+ */
+export interface AnyBatchJobHandler {
+  readonly job: AnyJobDefinition
+  readonly batch: BatchHandlerOptions
+  readonly run: (args: BatchJobRunArgs<never>) => Effect.Effect<readonly BatchJobResult<unknown>[], unknown, unknown>
+}
+
+/** Anything a worker can register: an individual handler or a batch handler, one per job. */
+export type AnyWorkerHandler = AnyJobHandler | AnyBatchJobHandler
+
+/** Whether a worker handler is a batch handler. The `batch` options object is the discriminant. */
+export const isBatchHandler = (handler: AnyWorkerHandler): handler is AnyBatchJobHandler => 'batch' in handler
+
 /** Declares a queue. An identity helper: it adds no behavior, only pins the `Name` literal for inference. */
 export const defineQueue = <const Name extends string>(definition: QueueDefinition<Name>): QueueDefinition<Name> =>
   definition
@@ -296,3 +360,16 @@ export const defineHandler = <const Name extends string, Input, Error = never, R
   job: JobDefinition<Name, Input>,
   run: (args: JobRunArgs<Input>) => Effect.Effect<void, Error, Requirements>,
 ): JobHandler<Name, Input, Error, Requirements> => ({ job, run })
+
+/**
+ * Binds a contract to its batch handler (ADR-0020). An identity helper, like
+ * `defineHandler`: it infers `Error` and `Requirements` from `run` and adds
+ * no behavior. `options.maxSize` caps how many records one call receives;
+ * a worker registers either this or an individual handler for a job, never
+ * both.
+ */
+export const defineBatchHandler = <const Name extends string, Input, Error = never, Requirements = never>(
+  job: JobDefinition<Name, Input>,
+  options: BatchHandlerOptions,
+  run: (args: BatchJobRunArgs<Input>) => Effect.Effect<readonly BatchJobResult<Error>[], Error, Requirements>,
+): BatchJobHandler<Name, Input, Error, Requirements> => ({ job, batch: options, run })

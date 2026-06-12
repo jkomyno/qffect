@@ -67,12 +67,14 @@ export interface QueueClaimPolicy {
   readonly concurrency: number
 }
 
-export interface ClaimStorageRequest {
+export interface ClaimBatchStorageRequest {
   readonly queues: readonly QueueClaimPolicy[]
   readonly now: DateTime.Utc
   readonly workerId: string
   readonly leaseToken: string
   readonly leaseExpiresAt: DateTime.Utc
+  /** Maximum number of records to claim across all requested queues. A positive integer (runtime-validated). */
+  readonly maxCount: number
 }
 
 export interface CompleteStorageRequest extends JobClaim {
@@ -142,12 +144,19 @@ export interface QffectStorageService {
    */
   readonly enqueue: (request: EnqueueStorageRequest) => Effect.Effect<EnqueueResult, QffectStorageError>
   /**
-   * Atomically selects one `queued` record that is due (`runAt <= now`) on a
-   * requested queue with free capacity, or one `running` record whose lease
-   * expired, flips it to `running` under the supplied lease token, and returns
-   * it. Returns `undefined` when nothing is claimable.
+   * Atomically selects up to `maxCount` records that are claimable — `queued`
+   * and due (`runAt <= now`), or `running` with an expired lease — across the
+   * requested queues, subject to each queue's remaining durable capacity,
+   * flips them to `running` under the supplied lease token, and returns them.
+   * One lease token covers every record of one claim batch; settlement stays
+   * conditional on (`jobId`, `workerId`, `leaseToken`) per record. An expired
+   * `running` record whose attempts are exhausted is failed with an
+   * `interrupted` failure instead of being reclaimed, without consuming
+   * capacity. Returns an empty array when nothing is claimable.
    */
-  readonly claim: (request: ClaimStorageRequest) => Effect.Effect<ClaimedJobRecord | undefined, QffectStorageError>
+  readonly claimBatch: (
+    request: ClaimBatchStorageRequest,
+  ) => Effect.Effect<readonly ClaimedJobRecord[], QffectStorageError>
   /** Extends a `running` record's lease, conditional on the current lease token. */
   readonly heartbeat: (request: HeartbeatStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
   /** Transitions a `running` record to `completed`, conditional on the current lease token. */

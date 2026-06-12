@@ -1,7 +1,15 @@
 import * as Pg from '@effect/sql-pg/PgClient'
 import { assert, beforeEach, describe, it } from '@effect/vitest'
-import { DateTime, Effect, Layer, Redacted, Schema, Stream } from 'effect'
-import { Qffect, QffectStorage, QffectStorageError, defineHandler, defineJob, defineQueue } from 'src'
+import { DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect'
+import {
+  Qffect,
+  QffectStorage,
+  QffectStorageError,
+  defineBatchHandler,
+  defineHandler,
+  defineJob,
+  defineQueue,
+} from 'src'
 import type { StoredJobRecord } from 'src'
 import { QffectStoragePostgres } from 'src/postgres'
 import { migrate } from 'src/postgres/migrations'
@@ -24,6 +32,11 @@ const resetStorage = Effect.gen(function* () {
 const TestQueue = defineQueue({
   name: 'postgres-test',
   concurrency: 1,
+})
+
+const BatchTestQueue = defineQueue({
+  name: 'postgres-batch-test',
+  concurrency: 5,
 })
 
 const Input = Schema.Struct({
@@ -158,25 +171,27 @@ describe('QffectStoragePostgres', () => {
 
       const claims = yield* Effect.all(
         [
-          storage.claim({
+          storage.claimBatch({
             queues: [{ name: TestQueue.name, concurrency: 1 }],
             now: fixed,
             workerId: 'worker-a',
             leaseToken: 'lease-a',
             leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+            maxCount: 1,
           }),
-          storage.claim({
+          storage.claimBatch({
             queues: [{ name: TestQueue.name, concurrency: 1 }],
             now: fixed,
             workerId: 'worker-b',
             leaseToken: 'lease-b',
             leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+            maxCount: 1,
           }),
         ],
         { concurrency: 2 },
       )
 
-      assert.strictEqual(claims.filter((claim) => claim !== undefined).length, 1)
+      assert.strictEqual(claims.flat().length, 1)
     }).pipe(Effect.provide(StorageLayer)),
   )
 
@@ -186,21 +201,23 @@ describe('QffectStoragePostgres', () => {
       yield* storage.enqueue({ record: makeRecord('job-capacity-a') })
       yield* storage.enqueue({ record: makeRecord('job-capacity-b') })
 
-      const first = yield* storage.claim({
+      const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: fixed,
         workerId: 'worker-a',
         leaseToken: 'lease-a',
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(first)
 
-      const second = yield* storage.claim({
+      const [second] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: fixed,
         workerId: 'worker-b',
         leaseToken: 'lease-b',
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
       })
       assert.isUndefined(second)
     }).pipe(Effect.provide(StorageLayer)),
@@ -211,21 +228,23 @@ describe('QffectStoragePostgres', () => {
       const storage = yield* QffectStorage
       yield* storage.enqueue({ record: makeRecord('job-stale', 2) })
 
-      const first = yield* storage.claim({
+      const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: fixed,
         workerId: 'worker-a',
         leaseToken: 'lease-a',
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(first)
 
-      const reclaimed = yield* storage.claim({
+      const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: later,
         workerId: 'worker-b',
         leaseToken: 'lease-b',
         leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(reclaimed)
 
@@ -252,21 +271,23 @@ describe('QffectStoragePostgres', () => {
       const storage = yield* QffectStorage
       yield* storage.enqueue({ record: makeRecord('job-stale-settlements', 3) })
 
-      const first = yield* storage.claim({
+      const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: fixed,
         workerId: 'worker-a',
         leaseToken: 'lease-a',
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(first)
 
-      const reclaimed = yield* storage.claim({
+      const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: later,
         workerId: 'worker-b',
         leaseToken: 'lease-b',
         leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(reclaimed)
 
@@ -315,12 +336,13 @@ describe('QffectStoragePostgres', () => {
       const storage = yield* QffectStorage
       yield* storage.enqueue({ record: makeRecord('job-release-deferred') })
 
-      const first = yield* storage.claim({
+      const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: fixed,
         workerId: 'worker-a',
         leaseToken: 'lease-a',
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(first)
 
@@ -333,21 +355,23 @@ describe('QffectStoragePostgres', () => {
       })
       assert.strictEqual(release, 'applied')
 
-      const beforeDue = yield* storage.claim({
+      const [beforeDue] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: DateTime.addDuration(fixed, '1 minute'),
         workerId: 'worker-b',
         leaseToken: 'lease-b',
         leaseExpiresAt: DateTime.addDuration(fixed, '3 minutes'),
+        maxCount: 1,
       })
       assert.isUndefined(beforeDue)
 
-      const afterDue = yield* storage.claim({
+      const [afterDue] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: later,
         workerId: 'worker-c',
         leaseToken: 'lease-c',
         leaseExpiresAt: DateTime.addDuration(fixed, '4 minutes'),
+        maxCount: 1,
       })
       assert.strictEqual(afterDue?.jobId, 'job-release-deferred')
     }).pipe(Effect.provide(StorageLayer)),
@@ -358,12 +382,13 @@ describe('QffectStoragePostgres', () => {
       const storage = yield* QffectStorage
       yield* storage.enqueue({ record: makeRecord('job-heartbeat', 2) })
 
-      const first = yield* storage.claim({
+      const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: fixed,
         workerId: 'worker-a',
         leaseToken: 'lease-a',
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(first)
 
@@ -377,21 +402,23 @@ describe('QffectStoragePostgres', () => {
       })
       assert.strictEqual(heartbeat, 'applied')
 
-      const blockedByHeartbeat = yield* storage.claim({
+      const [blockedByHeartbeat] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: DateTime.addDuration(fixed, '90 seconds'),
         workerId: 'worker-b',
         leaseToken: 'lease-b',
         leaseExpiresAt: DateTime.addDuration(fixed, '3 minutes'),
+        maxCount: 1,
       })
       assert.isUndefined(blockedByHeartbeat)
 
-      const reclaimed = yield* storage.claim({
+      const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: DateTime.addDuration(fixed, '3 minutes'),
         workerId: 'worker-b',
         leaseToken: 'lease-b',
         leaseExpiresAt: DateTime.addDuration(fixed, '4 minutes'),
+        maxCount: 1,
       })
       assert.strictEqual(reclaimed?.attempt, 2)
     }).pipe(Effect.provide(StorageLayer)),
@@ -440,32 +467,35 @@ describe('QffectStoragePostgres', () => {
       const storage = yield* QffectStorage
       yield* storage.enqueue({ record: makeRecord('job-reclaim', 2) })
 
-      const first = yield* storage.claim({
+      const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: fixed,
         workerId: 'worker-a',
         leaseToken: 'lease-a',
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(first)
       assert.strictEqual(first?.attempt, 1)
 
-      const reclaimed = yield* storage.claim({
+      const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: later,
         workerId: 'worker-b',
         leaseToken: 'lease-b',
         leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(reclaimed)
       assert.strictEqual(reclaimed?.attempt, 2)
 
-      const exhausted = yield* storage.claim({
+      const [exhausted] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: DateTime.addDuration(later, '2 minutes'),
         workerId: 'worker-c',
         leaseToken: 'lease-c',
         leaseExpiresAt: DateTime.addDuration(later, '3 minutes'),
+        maxCount: 1,
       })
       assert.isUndefined(exhausted)
     }).pipe(Effect.provide(StorageLayer)),
@@ -475,13 +505,16 @@ describe('QffectStoragePostgres', () => {
     Effect.gen(function* () {
       const storage = yield* QffectStorage
       const claim = (jobId: string, leaseToken: string) =>
-        storage.claim({
-          queues: [{ name: TestQueue.name, concurrency: 1 }],
-          now: fixed,
-          workerId: 'prune-worker',
-          leaseToken,
-          leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
-        })
+        storage
+          .claimBatch({
+            queues: [{ name: TestQueue.name, concurrency: 1 }],
+            now: fixed,
+            workerId: 'prune-worker',
+            leaseToken,
+            leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
+            maxCount: 1,
+          })
+          .pipe(Effect.map(([first]) => first))
       const addTerminal = (jobId: string, state: 'completed' | 'failed', terminalAt: DateTime.Utc) =>
         Effect.gen(function* () {
           yield* storage.enqueue({ record: makeRecord(jobId) })
@@ -543,12 +576,13 @@ describe('QffectStoragePostgres', () => {
       const storage = yield* QffectStorage
       for (const jobId of ['batch-a', 'batch-b', 'batch-c']) {
         yield* storage.enqueue({ record: makeRecord(jobId) })
-        const claimed = yield* storage.claim({
+        const [claimed] = yield* storage.claimBatch({
           queues: [{ name: TestQueue.name, concurrency: 1 }],
           now: fixed,
           workerId: 'prune-worker',
           leaseToken: `lease-${jobId}`,
           leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
+          maxCount: 1,
         })
         assert.strictEqual(claimed?.jobId, jobId)
         yield* storage.complete({
@@ -578,12 +612,13 @@ describe('QffectStoragePostgres', () => {
       yield* storage.enqueue({
         record: { ...makeRecord('prune-idem'), idempotencyKey: 'prune-key' },
       })
-      const claimed = yield* storage.claim({
+      const [claimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: fixed,
         workerId: 'prune-worker',
         leaseToken: 'lease-idem',
         leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
+        maxCount: 1,
       })
       assert.strictEqual(claimed?.jobId, 'prune-idem')
       yield* storage.complete({
@@ -631,12 +666,13 @@ describe('QffectStoragePostgres', () => {
       assert.deepStrictEqual(rows, [{ retry_policy: retryPolicy }])
 
       // The claimed record carries the decoded snapshot back to the worker.
-      const claimed = yield* storage.claim({
+      const [claimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: fixed,
         workerId: 'snapshot-worker',
         leaseToken: 'lease-snapshot',
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
       })
       assert.deepStrictEqual(claimed?.retryPolicy, retryPolicy)
 
@@ -653,12 +689,13 @@ describe('QffectStoragePostgres', () => {
       })
       assert.strictEqual(retried, 'applied')
 
-      const reclaimed = yield* storage.claim({
+      const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
         now: nextRunAt,
         workerId: 'snapshot-worker',
         leaseToken: 'lease-snapshot-2',
         leaseExpiresAt: DateTime.addDuration(nextRunAt, '1 minute'),
+        maxCount: 1,
       })
       assert.strictEqual(reclaimed?.attempt, 2)
       assert.deepStrictEqual(reclaimed?.retryPolicy, retryPolicy)
@@ -715,5 +752,149 @@ describe('QffectStoragePostgres', () => {
       assert.deepStrictEqual(rows[0]?.failure.error.left, { token: 'same-reference' })
       assert.deepStrictEqual(rows[0]?.failure.error.right, { token: 'same-reference' })
     }).pipe(Effect.provide(Layer.mergeAll(appLayer, PgLayer))),
+  )
+
+  it.effect('claims a whole batch in one transaction, bounded by queue capacity', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      for (const jobId of ['multi-a', 'multi-b', 'multi-c']) {
+        yield* storage.enqueue({ record: makeRecord(jobId) })
+      }
+
+      const claimed = yield* storage.claimBatch({
+        queues: [{ name: TestQueue.name, concurrency: 2 }],
+        now: fixed,
+        workerId: 'batch-worker',
+        leaseToken: 'lease-batch',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 5,
+      })
+
+      // Capacity 2 bounds the batch below maxCount, in claim order, and one
+      // lease token covers every record of the claim set.
+      assert.deepStrictEqual(
+        claimed.map((record) => record.jobId),
+        ['multi-a', 'multi-b'],
+      )
+      for (const record of claimed) {
+        assert.strictEqual(record.state, 'running')
+        assert.strictEqual(record.workerId, 'batch-worker')
+        assert.strictEqual(record.leaseToken, 'lease-batch')
+      }
+
+      // At capacity, a further batch claims nothing.
+      const blocked = yield* storage.claimBatch({
+        queues: [{ name: TestQueue.name, concurrency: 2 }],
+        now: fixed,
+        workerId: 'batch-worker-b',
+        leaseToken: 'lease-batch-b',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 5,
+      })
+      assert.deepStrictEqual(blocked, [])
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('never hands the same record to concurrent batch claims', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      for (const jobId of ['race-a', 'race-b', 'race-c', 'race-d']) {
+        yield* storage.enqueue({ record: makeRecord(jobId) })
+      }
+
+      const batchClaim = (workerId: string) =>
+        storage.claimBatch({
+          queues: [{ name: TestQueue.name, concurrency: 4 }],
+          now: fixed,
+          workerId,
+          leaseToken: `lease-${workerId}`,
+          leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+          maxCount: 4,
+        })
+
+      const claims = yield* Effect.all([batchClaim('worker-a'), batchClaim('worker-b')], { concurrency: 2 })
+
+      const claimedIds = claims.flat().map((record) => record.jobId)
+      assert.lengthOf(claimedIds, 4)
+      assert.lengthOf(new Set(claimedIds), 4)
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('fails exhausted expired leases inside a batch claim without blocking claimable records', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      // `exhausted-…` sorts before `fresh-…`, so the spent record is part of
+      // the same candidate selection as the claimable one.
+      yield* storage.enqueue({ record: makeRecord('exhausted-job') })
+      yield* storage.enqueue({ record: makeRecord('fresh-job') })
+
+      const [first] = yield* storage.claimBatch({
+        queues: [{ name: TestQueue.name, concurrency: 2 }],
+        now: fixed,
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
+      })
+      assert.strictEqual(first?.jobId, 'exhausted-job')
+
+      // After the lease expires, the spent record fails inside the claim
+      // transaction (its one attempt is gone) while the fresh record is
+      // claimed by the same batch.
+      const claimed = yield* storage.claimBatch({
+        queues: [{ name: TestQueue.name, concurrency: 2 }],
+        now: later,
+        workerId: 'worker-b',
+        leaseToken: 'lease-b',
+        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
+        maxCount: 5,
+      })
+      assert.deepStrictEqual(
+        claimed.map((record) => record.jobId),
+        ['fresh-job'],
+      )
+
+      const pg = yield* Pg.PgClient
+      const rows = yield* pg<{ state: string; failure: { kind: string } | null }>`
+        select state, failure from qffect_jobs where job_id = 'exhausted-job'
+      `
+      assert.strictEqual(rows[0]?.state, 'failed')
+      assert.strictEqual(rows[0]?.failure?.kind, 'interrupted')
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
+  )
+
+  it.effect('runs a batch handler over records claimed in one poll', () =>
+    Effect.gen(function* () {
+      const calls: string[][] = []
+      const BatchedJob = defineJob({ name: 'postgres.batched', queue: BatchTestQueue, input: Input })
+      const BatchedHandler = defineBatchHandler(BatchedJob, { maxSize: 3 }, ({ items }) =>
+        Effect.sync(() => {
+          calls.push(items.map((item) => item.input.value))
+          return items.map((item) => ({ jobId: item.ctx.jobId, result: Result.void }))
+        }),
+      )
+      const layer = Qffect.layer({ jobs: [BatchedJob], queues: [BatchTestQueue] }).pipe(Layer.provide(StorageLayer))
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* Effect.forEach(['a', 'b', 'c'], (value) => qffect.enqueue(BatchedJob, { value }))
+
+        const events = yield* qffect
+          .processJobs({ concurrency: 3, workerId: 'batch-runtime-test', handlers: [BatchedHandler] })
+          .pipe(Stream.take(9), Stream.runCollect)
+
+        // One handler call received all three records. Claim order ranks by
+        // (runAt, enqueuedAt, jobId), and same-millisecond enqueues tie on
+        // everything but the random ULID tail, so only membership is stable.
+        assert.deepStrictEqual(
+          calls.map((values) => values.toSorted()),
+          [['a', 'b', 'c']],
+        )
+        assert.lengthOf(
+          events.filter((event) => event.type === 'job.completed'),
+          3,
+        )
+      }).pipe(Effect.provide(layer))
+    }),
   )
 })

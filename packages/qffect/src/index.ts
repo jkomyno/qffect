@@ -12,13 +12,22 @@ export {
 } from './errors'
 export { QffectIdGenerator, type JobId, type MakeJobId } from './id-generator'
 export {
+  defineBatchHandler,
   defineHandler,
   defineJob,
   defineQueue,
+  isBatchHandler,
   isPermanentFailure,
   PermanentFailureTypeId,
+  type AnyBatchJobHandler,
   type AnyJobDefinition,
   type AnyJobHandler,
+  type AnyWorkerHandler,
+  type BatchHandlerOptions,
+  type BatchJobHandler,
+  type BatchJobItem,
+  type BatchJobResult,
+  type BatchJobRunArgs,
   type EnqueueOptions,
   type EnqueueResult,
   type JobContext,
@@ -52,8 +61,8 @@ export {
 export { ResolvedRetryBackoff, ResolvedRetryPolicy } from './retry'
 export {
   QffectStorage,
+  type ClaimBatchStorageRequest,
   type ClaimedJobRecord,
-  type ClaimStorageRequest,
   type ClaimTransitionResult,
   type CompleteStorageRequest,
   type EnqueueStorageRequest,

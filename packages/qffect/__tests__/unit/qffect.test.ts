@@ -567,10 +567,10 @@ describe('Qffect memory runtime', () => {
         enqueue: Effect.fn('ObservingWorkerStorage.enqueue')(() =>
           Effect.succeed({ jobId: 'observed', outcome: 'enqueued' as const }),
         ),
-        claim: Effect.fn('ObservingWorkerStorage.claim')((request) =>
+        claimBatch: Effect.fn('ObservingWorkerStorage.claimBatch')((request) =>
           Effect.sync(() => {
             workerIds.push(request.workerId)
-            return undefined
+            return []
           }),
         ),
         heartbeat: Effect.fn('ObservingWorkerStorage.heartbeat')(() => Effect.succeed('stale' as const)),
@@ -651,12 +651,13 @@ describe('Qffect memory runtime', () => {
       const storage = yield* QffectStorage
       yield* storage.enqueue({ record: makeStoredRecord('memory-release-deferred', now) })
 
-      const first = yield* storage.claim({
+      const [first] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],
         now,
         workerId: 'worker-a',
         leaseToken: 'lease-a',
         leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+        maxCount: 1,
       })
       assert.isDefined(first)
 
@@ -669,21 +670,23 @@ describe('Qffect memory runtime', () => {
       })
       assert.strictEqual(release, 'applied')
 
-      const beforeDue = yield* storage.claim({
+      const [beforeDue] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],
         now: DateTime.addDuration(now, '4 minutes'),
         workerId: 'worker-b',
         leaseToken: 'lease-b',
         leaseExpiresAt: DateTime.addDuration(now, '6 minutes'),
+        maxCount: 1,
       })
       assert.isUndefined(beforeDue)
 
-      const afterDue = yield* storage.claim({
+      const [afterDue] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],
         now: dueAgainAt,
         workerId: 'worker-c',
         leaseToken: 'lease-c',
         leaseExpiresAt: DateTime.addDuration(now, '7 minutes'),
+        maxCount: 1,
       })
       assert.strictEqual(afterDue?.jobId, 'memory-release-deferred')
     }).pipe(Effect.provide(QffectStorageMemory)),
@@ -696,30 +699,33 @@ describe('Qffect memory runtime', () => {
       const storage = yield* QffectStorage
       yield* storage.enqueue({ record: makeStoredRecord('memory-reclaim', now, 2) })
 
-      const first = yield* storage.claim({
+      const [first] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],
         now,
         workerId: 'worker-a',
         leaseToken: 'lease-a',
         leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+        maxCount: 1,
       })
       assert.strictEqual(first?.attempt, 1)
 
-      const reclaimed = yield* storage.claim({
+      const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],
         now: later,
         workerId: 'worker-b',
         leaseToken: 'lease-b',
         leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
+        maxCount: 1,
       })
       assert.strictEqual(reclaimed?.attempt, 2)
 
-      const exhausted = yield* storage.claim({
+      const [exhausted] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],
         now: DateTime.addDuration(later, '2 minutes'),
         workerId: 'worker-c',
         leaseToken: 'lease-c',
         leaseExpiresAt: DateTime.addDuration(later, '3 minutes'),
+        maxCount: 1,
       })
       assert.isUndefined(exhausted)
     }).pipe(Effect.provide(QffectStorageMemory)),
@@ -811,13 +817,13 @@ describe('Qffect memory runtime', () => {
         enqueue: Effect.fn('StaleSettlementStorage.enqueue')(() =>
           Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' as const }),
         ),
-        claim: Effect.fn('StaleSettlementStorage.claim')(() =>
+        claimBatch: Effect.fn('StaleSettlementStorage.claimBatch')(() =>
           Effect.sync(() => {
             if (claimed) {
-              return undefined
+              return []
             }
             claimed = true
-            return record
+            return [record]
           }),
         ),
         heartbeat: Effect.fn('StaleSettlementStorage.heartbeat')(() => Effect.succeed('applied' as const)),
@@ -879,13 +885,13 @@ describe('Qffect memory runtime', () => {
         enqueue: Effect.fn('PartialRegistryStorage.enqueue')(() =>
           Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' as const }),
         ),
-        claim: Effect.fn('PartialRegistryStorage.claim')(() =>
+        claimBatch: Effect.fn('PartialRegistryStorage.claimBatch')(() =>
           Effect.sync(() => {
             if (claimed) {
-              return undefined
+              return []
             }
             claimed = true
-            return record
+            return [record]
           }),
         ),
         heartbeat: Effect.fn('PartialRegistryStorage.heartbeat')(() => Effect.succeed('applied' as const)),

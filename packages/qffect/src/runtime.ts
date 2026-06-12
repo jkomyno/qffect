@@ -1,4 +1,5 @@
 import {
+  Array as Arr,
   Cause,
   Config,
   Context,
@@ -9,6 +10,7 @@ import {
   Layer,
   Random,
   Ref,
+  Result,
   Schema,
   SchemaIssue,
   Stream,
@@ -23,10 +25,14 @@ import {
 } from './errors'
 import type { InvalidRuntimePolicyError, QffectEnqueueError, QffectStorageError, QffectWorkerError } from './errors'
 import { QffectIdGenerator } from './id-generator'
-import { isPermanentFailure } from './model'
+import { isBatchHandler, isPermanentFailure } from './model'
 import type {
+  AnyBatchJobHandler,
   AnyJobDefinition,
   AnyJobHandler,
+  AnyWorkerHandler,
+  BatchJobItem,
+  BatchJobResult,
   EnqueueOptions,
   EnqueueResult,
   JobContext,
@@ -79,16 +85,17 @@ export interface QffectService {
   ) => Effect.Effect<EnqueueResult, QffectEnqueueError, QffectIdGenerator>
   /**
    * The worker as a `Stream` of `WorkerEvent`s. Nothing is claimed until the
-   * stream is consumed. The handlers' requirements union surfaces as the
-   * stream's `R`: handler effects run in the fiber that consumes the stream,
-   * so services (and `Context.Reference` overrides) provided around that
-   * fiber reach the handlers at call time.
+   * stream is consumed. The handlers — individual or batch, one per job — are
+   * the worker's registry; their requirements union surfaces as the stream's
+   * `R`: handler effects run in the fiber that consumes the stream, so
+   * services (and `Context.Reference` overrides) provided around that fiber
+   * reach the handlers at call time.
    */
-  readonly processJobs: <const Handlers extends ReadonlyArray<AnyJobHandler>>(
+  readonly processJobs: <const Handlers extends ReadonlyArray<AnyWorkerHandler>>(
     options: WorkerOptions & { readonly handlers: Handlers },
   ) => Stream.Stream<WorkerEvent, QffectWorkerError, JobHandler.Requirements<Handlers[number]>>
   /** The long-running managed worker: drains `processJobs` until interrupted. */
-  readonly runWorker: <const Handlers extends ReadonlyArray<AnyJobHandler>>(
+  readonly runWorker: <const Handlers extends ReadonlyArray<AnyWorkerHandler>>(
     options: WorkerOptions & { readonly handlers: Handlers },
   ) => Effect.Effect<void, QffectWorkerError, JobHandler.Requirements<Handlers[number]>>
   /**
@@ -160,12 +167,34 @@ interface Registry {
  * requirements union can flow out through the stream's `R`; internally the
  * handlers are held type-erased, exactly as the registry holds definitions.
  */
-type WorkerHandlerOptions = WorkerOptions & { readonly handlers: ReadonlyArray<AnyJobHandler> }
+type WorkerHandlerOptions = WorkerOptions & { readonly handlers: ReadonlyArray<AnyWorkerHandler> }
 
 type ClaimedJobRunOutcome =
   | { readonly _tag: 'JobSucceeded' }
   | { readonly _tag: 'JobFailed'; readonly cause: Cause.Cause<unknown> }
   | { readonly _tag: 'ClaimLost' }
+
+type BatchRunOutcome =
+  | { readonly _tag: 'BatchReturned'; readonly results: readonly BatchJobResult<unknown>[] }
+  | { readonly _tag: 'BatchFailed'; readonly cause: Cause.Cause<unknown> }
+  | { readonly _tag: 'ClaimLost' }
+
+/**
+ * One concurrently runnable piece of a poll's claim set: an individual record
+ * for an individual handler, a claim-ordered group of at most `maxSize`
+ * records for a batch handler, or an `unknown-job` release. Units never share
+ * records, so running every unit of one poll concurrently keeps the records
+ * in flight bounded by the claim count — the worker concurrency guarantee is
+ * counted in records, not handler calls (ADR-0020).
+ */
+type ExecutionUnit =
+  | { readonly _tag: 'SingleJob'; readonly handler: AnyJobHandler; readonly record: ClaimedJobRecord }
+  | {
+      readonly _tag: 'BatchCall'
+      readonly handler: AnyBatchJobHandler
+      readonly records: Arr.NonEmptyReadonlyArray<ClaimedJobRecord>
+    }
+  | { readonly _tag: 'UnknownJob'; readonly record: ClaimedJobRecord }
 
 const makeRegistry = (options: QffectOptions): Registry => ({
   jobs: new Map(options.jobs.map((job) => [job.name, job] as const)),
@@ -451,9 +480,10 @@ const processJobs = (
       const wasIdle = yield* Ref.make(false)
       const lastMaintenanceAt = yield* Ref.make(yield* DateTime.now)
 
-      // Each poll claims up to `concurrency` due jobs and runs them as a
-      // stream, so a job's events surface as soon as that job settles instead
-      // of after the whole batch. Claiming pauses until the batch finishes;
+      // Each poll claims up to `concurrency` due jobs in one `claimBatch`,
+      // partitions them into execution units, and runs the units as a stream,
+      // so a unit's events surface as soon as it settles instead of after the
+      // whole claim set. Claiming pauses until the claim set finishes;
       // continuous per-slot claiming is intentionally not implemented yet.
       const poll = Effect.gen(function* () {
         if (yield* Ref.getAndSet(wasIdle, false)) {
@@ -467,8 +497,8 @@ const processJobs = (
         }
         return Stream.concat(
           Stream.fromIterable(maintenanceEvents),
-          Stream.fromIterable(claimed).pipe(
-            Stream.mapEffect((record) => runClaimedJob(handlers, storage, record), { concurrency, unordered: true }),
+          Stream.fromIterable(planExecution(handlers, claimed)).pipe(
+            Stream.mapEffect((unit) => runExecutionUnit(storage, unit), { concurrency, unordered: true }),
             Stream.flattenIterable,
           ),
         )
@@ -489,14 +519,24 @@ const processJobs = (
  */
 const validateWorkerHandlers = (
   registry: Registry,
-  handlers: ReadonlyArray<AnyJobHandler>,
+  handlers: ReadonlyArray<AnyWorkerHandler>,
   queues: readonly QueueClaimPolicy[],
-): Effect.Effect<ReadonlyMap<string, AnyJobHandler>, InvalidDefinitionError> => {
-  const handlerMap = new Map<string, AnyJobHandler>()
+): Effect.Effect<ReadonlyMap<string, AnyWorkerHandler>, InvalidDefinitionError> => {
+  const handlerMap = new Map<string, AnyWorkerHandler>()
   for (const handler of handlers) {
     const subject = `handler for job ${handler.job.name}`
     if (handlerMap.has(handler.job.name)) {
+      // Also the "exactly one execution shape per job" rule: an individual
+      // and a batch handler for the same job collide here (ADR-0020).
       return Effect.fail(new InvalidDefinitionError({ subject, reason: 'duplicate handler for the job' }))
+    }
+    if (isBatchHandler(handler) && (!Number.isInteger(handler.batch.maxSize) || handler.batch.maxSize < 1)) {
+      return Effect.fail(
+        new InvalidDefinitionError({
+          subject,
+          reason: `batch.maxSize must be a positive integer, got ${handler.batch.maxSize}`,
+        }),
+      )
     }
     const registered = registry.jobs.get(handler.job.name)
     if (registered === undefined) {
@@ -532,6 +572,12 @@ const validateWorkerHandlers = (
   return Effect.succeed(handlerMap)
 }
 
+/**
+ * One `claimBatch` per poll: storage selects the whole claim set as one
+ * atomic operation, and one lease token covers every record it returns —
+ * settlement still matches per record by job id, worker id, and token
+ * (ADR-0020).
+ */
 const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
   storage: QffectStorageService,
   queues: readonly QueueClaimPolicy[],
@@ -539,24 +585,84 @@ const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
   workerId: string,
 ) {
   const leaseDuration = yield* QffectLeaseDuration
-  const claimed: ClaimedJobRecord[] = []
-  while (claimed.length < limit) {
-    const now = yield* DateTime.now
-    const leaseToken = yield* makeRuntimeToken('qffect-lease')
-    const record = yield* storage.claim({
-      queues,
-      now,
-      workerId,
-      leaseToken,
-      leaseExpiresAt: DateTime.addDuration(now, leaseDuration),
-    })
-    if (record === undefined) {
-      break
-    }
-    claimed.push(record)
-  }
-  return claimed
+  const now = yield* DateTime.now
+  const leaseToken = yield* makeRuntimeToken('qffect-lease')
+  return yield* storage.claimBatch({
+    queues,
+    now,
+    workerId,
+    leaseToken,
+    leaseExpiresAt: DateTime.addDuration(now, leaseDuration),
+    maxCount: limit,
+  })
 })
+
+/**
+ * Partitions one poll's claim set into `ExecutionUnit`s: records for batch
+ * handlers group by job name in claim order and chunk into groups of at most
+ * `batch.maxSize`; everything else stays an individual unit.
+ */
+const planExecution = (
+  handlers: ReadonlyMap<string, AnyWorkerHandler>,
+  claimed: readonly ClaimedJobRecord[],
+): readonly ExecutionUnit[] => {
+  const units: ExecutionUnit[] = []
+  const groups = new Map<string, { readonly handler: AnyBatchJobHandler; readonly records: ClaimedJobRecord[] }>()
+  for (const record of claimed) {
+    const handler = handlers.get(record.jobName)
+    if (handler === undefined) {
+      units.push({ _tag: 'UnknownJob', record })
+    } else if (isBatchHandler(handler)) {
+      const group = groups.get(record.jobName) ?? { handler, records: [] }
+      group.records.push(record)
+      groups.set(record.jobName, group)
+    } else {
+      units.push({ _tag: 'SingleJob', handler, record })
+    }
+  }
+  for (const group of groups.values()) {
+    for (const records of Arr.chunksOf(group.records, group.handler.batch.maxSize)) {
+      units.push({ _tag: 'BatchCall', handler: group.handler, records })
+    }
+  }
+  return units
+}
+
+const runExecutionUnit = (
+  storage: QffectStorageService,
+  unit: ExecutionUnit,
+): Effect.Effect<readonly WorkerEvent[], QffectWorkerError> => {
+  switch (unit._tag) {
+    case 'SingleJob':
+      return runClaimedJob(unit.handler, storage, unit.record)
+    case 'BatchCall':
+      return runClaimedBatch(unit.handler, storage, unit.records)
+    case 'UnknownJob':
+      return runUnknownJob(storage, unit.record)
+  }
+}
+
+/**
+ * Releases a claim for a job name outside this worker's registry. Shared
+ * storage can hold records enqueued by runtimes with a wider registry;
+ * releasing leaves the data to a worker authoritative enough to interpret it.
+ * Uninterruptible like every settlement write: a torn release would hold
+ * queue capacity until the lease expired.
+ */
+const runUnknownJob = Effect.fn('Qffect.runUnknownJob')((storage: QffectStorageService, record: ClaimedJobRecord) =>
+  Effect.uninterruptible(
+    Effect.gen(function* () {
+      const releasedAt = yield* DateTime.now
+      const pollInterval = yield* QffectPollInterval
+      const outcome = yield* storage.release({
+        ...claimFor(record),
+        releasedAt,
+        runAt: DateTime.addDuration(releasedAt, pollInterval),
+      })
+      return [outcome === 'stale' ? lostEvent(record) : lostEvent(record, 'unknown-job')]
+    }),
+  ),
+)
 
 /**
  * Runs one claimed job and records its outcome. Everything except the job
@@ -566,34 +672,11 @@ const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
  * consume queue capacity forever.
  */
 const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
-  (handlers: ReadonlyMap<string, AnyJobHandler>, storage: QffectStorageService, record: ClaimedJobRecord) =>
+  (handler: AnyJobHandler, storage: QffectStorageService, record: ClaimedJobRecord) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const handler = handlers.get(record.jobName)
-        if (handler === undefined) {
-          // Shared storage can hold records enqueued by runtimes with a wider
-          // registry. Release the claim instead of permanently failing data
-          // this worker is not authoritative enough to interpret.
-          const releasedAt = yield* DateTime.now
-          const pollInterval = yield* QffectPollInterval
-          const outcome = yield* storage.release({
-            ...claimFor(record),
-            releasedAt,
-            runAt: DateTime.addDuration(releasedAt, pollInterval),
-          })
-          return [outcome === 'stale' ? lostEvent(record) : lostEvent(record, 'unknown-job')]
-        }
-
         const startedAt = yield* DateTime.now
-        const ctx: JobContext = {
-          jobId: record.jobId,
-          jobName: record.jobName,
-          queueName: record.queueName,
-          attempt: record.attempt,
-          enqueuedAt: record.enqueuedAt,
-          startedAt,
-          ...(record.idempotencyKey !== undefined ? { idempotencyKey: record.idempotencyKey } : undefined),
-        }
+        const ctx = jobContextFor(record, startedAt)
 
         const outcome = yield* restore(
           Effect.raceFirst(
@@ -604,31 +687,181 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
                 onSuccess: () => Effect.succeed({ _tag: 'JobSucceeded' as const }),
               }),
             ),
-            keepClaimAlive(storage, record).pipe(Effect.map(() => ({ _tag: 'ClaimLost' as const }))),
+            keepClaimsAlive(storage, [record]).pipe(Effect.map(() => ({ _tag: 'ClaimLost' as const }))),
           ),
-        ).pipe(Effect.onInterrupt(() => releaseClaimForInterrupt(storage, record)))
+        ).pipe(Effect.onInterrupt(() => releaseClaims(storage, [record])))
 
         const terminal = yield* handleRunOutcome(storage, record, outcome)
 
-        return [
-          {
-            type: 'job.claimed',
-            jobId: record.jobId,
-            jobName: record.jobName,
-            queueName: record.queueName,
-          },
-          {
-            type: 'job.started',
-            jobId: record.jobId,
-            jobName: record.jobName,
-            queueName: record.queueName,
-            attempt: record.attempt,
-          },
-          terminal,
-        ] satisfies readonly WorkerEvent[]
+        return [claimedEvent(record), startedEvent(record), terminal] satisfies readonly WorkerEvent[]
       }),
     ),
 )
+
+/**
+ * Runs one batch handler call over a claim-ordered group of records for one
+ * job and settles every record independently (ADR-0020). The same
+ * interruptibility discipline as `runClaimedJob` applies, to the whole group:
+ * only the decode/run race is interruptible, every settlement write is not.
+ */
+const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
+  (handler: AnyBatchJobHandler, storage: QffectStorageService, records: Arr.NonEmptyReadonlyArray<ClaimedJobRecord>) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const startedAt = yield* DateTime.now
+        const events: WorkerEvent[] = records.flatMap((record) => [claimedEvent(record), startedEvent(record)])
+
+        // Decode every record before the handler runs. A record whose payload
+        // no longer decodes settles through the ordinary expected-failure
+        // path and never reaches the handler, so one bad record cannot poison
+        // the decoded rest of the group.
+        const decoded: { readonly record: ClaimedJobRecord; readonly item: BatchJobItem<never> }[] = []
+        for (const record of records) {
+          const input = yield* Effect.result(Schema.decodeUnknownEffect(handler.job.input)(record.input))
+          if (Result.isSuccess(input)) {
+            // The handler map erased the job's input type; the decode above
+            // re-validated the value against the job's own codec, so the cast
+            // only re-crosses the type boundary the map erased — exactly as
+            // in the individual path.
+            decoded.push({ record, item: { input: input.success as never, ctx: jobContextFor(record, startedAt) } })
+          } else {
+            events.push(yield* recordFailure(storage, record, Cause.fail(input.failure)))
+          }
+        }
+
+        const items = decoded.map((entry) => entry.item)
+        if (!Arr.isReadonlyArrayNonEmpty(items)) {
+          return events
+        }
+        const decodedRecords = decoded.map((entry) => entry.record)
+
+        // The `unknown` requirements narrowing re-crosses the other erased
+        // boundary, exactly as `decodeAndRunJob` documents: the public
+        // `processJobs` signature re-states the real requirements union on
+        // the stream, and the handler effect runs here, in the consuming
+        // fiber, so those services resolve from that fiber's context.
+        const run = handler.run({ items }) as Effect.Effect<readonly BatchJobResult<unknown>[], unknown>
+        const outcome: BatchRunOutcome = yield* restore(
+          Effect.raceFirst(
+            restore(run).pipe(
+              Effect.withSpan(`qffect run-batch ${handler.job.name}`, {
+                attributes: {
+                  'qffect.job.name': handler.job.name,
+                  'qffect.queue.name': handler.job.queue.name,
+                  'qffect.batch.size': items.length,
+                },
+              }),
+              Effect.matchCauseEffect({
+                onFailure: (cause) => Effect.succeed({ _tag: 'BatchFailed' as const, cause }),
+                onSuccess: (results) => Effect.succeed({ _tag: 'BatchReturned' as const, results }),
+              }),
+            ),
+            keepClaimsAlive(storage, decodedRecords).pipe(Effect.map(() => ({ _tag: 'ClaimLost' as const }))),
+          ),
+        ).pipe(Effect.onInterrupt(() => releaseClaims(storage, decodedRecords)))
+
+        switch (outcome._tag) {
+          case 'BatchReturned': {
+            const validated = validateBatchResults(decodedRecords, outcome.results)
+            if (validated._tag === 'Malformed') {
+              // The handler accepted responsibility for the batch and
+              // returned a value qffect cannot interpret safely — a bug, so
+              // every decoded record fails terminally as a defect.
+              const cause = Cause.die(
+                new Error(`Batch handler for job ${handler.job.name} returned malformed results: ${validated.issue}`),
+              )
+              for (const record of decodedRecords) {
+                events.push(yield* recordFailure(storage, record, cause))
+              }
+              return events
+            }
+            for (const { record, result } of validated.settlements) {
+              events.push(
+                yield* Result.isSuccess(result)
+                  ? recordCompletion(storage, record)
+                  : recordFailure(storage, record, Cause.fail(result.failure)),
+              )
+            }
+            return events
+          }
+          case 'BatchFailed': {
+            if (Cause.hasInterruptsOnly(outcome.cause)) {
+              // Mirror the individual path: an interrupted run releases its
+              // claims without consuming attempts, then resumes interruption.
+              yield* releaseClaims(storage, decodedRecords)
+              return yield* Effect.interrupt
+            }
+            // A handler-level failure is every item's failure; each record
+            // still settles independently (their attempt counters may
+            // differ).
+            for (const record of decodedRecords) {
+              events.push(yield* recordFailure(storage, record, outcome.cause))
+            }
+            return events
+          }
+          case 'ClaimLost': {
+            // Partial loss is whole loss: a worker that no longer owns part
+            // of the group must not keep applying side effects for the rest.
+            // Releases are token-conditional, so releasing genuinely stale
+            // records is a safe no-op, and every record reports `job.lost`.
+            yield* releaseClaims(storage, decodedRecords)
+            for (const record of decodedRecords) {
+              events.push(lostEvent(record))
+            }
+            return events
+          }
+        }
+      }),
+    ),
+)
+
+type BatchResultsValidation =
+  | {
+      readonly _tag: 'Valid'
+      readonly settlements: readonly {
+        readonly record: ClaimedJobRecord
+        readonly result: Result.Result<void, unknown>
+      }[]
+    }
+  | { readonly _tag: 'Malformed'; readonly issue: string }
+
+/**
+ * Proves a batch handler's return value names exactly the records it
+ * received — no missing, duplicate, unknown, or non-`Result` entries — and
+ * pairs each record with its result in claim order. Runs before any item
+ * settles, so a malformed value defects the whole call instead of settling
+ * an arbitrary prefix.
+ */
+const validateBatchResults = (
+  records: readonly ClaimedJobRecord[],
+  results: readonly BatchJobResult<unknown>[],
+): BatchResultsValidation => {
+  const resultsById = new Map<JobId, Result.Result<void, unknown>>()
+  for (const entry of results) {
+    if (!Result.isResult(entry.result)) {
+      return { _tag: 'Malformed', issue: `the entry for job ${entry.jobId} carries no Result` }
+    }
+    if (resultsById.has(entry.jobId)) {
+      return { _tag: 'Malformed', issue: `duplicate result for job ${entry.jobId}` }
+    }
+    resultsById.set(entry.jobId, entry.result)
+  }
+  const known = new Set(records.map((record) => record.jobId))
+  for (const jobId of resultsById.keys()) {
+    if (!known.has(jobId)) {
+      return { _tag: 'Malformed', issue: `a result names job ${jobId}, which is not in this batch` }
+    }
+  }
+  const settlements: { readonly record: ClaimedJobRecord; readonly result: Result.Result<void, unknown> }[] = []
+  for (const record of records) {
+    const result = resultsById.get(record.jobId)
+    if (result === undefined) {
+      return { _tag: 'Malformed', issue: `no result for job ${record.jobId}` }
+    }
+    settlements.push({ record, result })
+  }
+  return { _tag: 'Valid', settlements }
+}
 
 const handleRunOutcome = Effect.fn('Qffect.handleRunOutcome')(function* (
   storage: QffectStorageService,
@@ -653,22 +886,31 @@ const claimFor = (record: ClaimedJobRecord) => ({
   leaseToken: record.leaseToken,
 })
 
-const keepClaimAlive = Effect.fn('Qffect.keepClaimAlive')(function* (
+/**
+ * Heartbeats every supplied claim on the heartbeat cadence and returns when
+ * any of them comes back `stale`. For a batch, partial loss is whole loss:
+ * a worker that no longer owns part of a group must not keep applying side
+ * effects as if it owned all of it (ADR-0020).
+ */
+const keepClaimsAlive = Effect.fn('Qffect.keepClaimsAlive')(function* (
   storage: QffectStorageService,
-  record: ClaimedJobRecord,
+  records: readonly ClaimedJobRecord[],
 ): Effect.fn.Return<void, QffectWorkerError> {
   const interval = yield* QffectHeartbeatInterval
   const leaseDuration = yield* QffectLeaseDuration
   while (true) {
     yield* Effect.sleep(interval)
     const now = yield* DateTime.now
-    const outcome = yield* storage.heartbeat({
-      ...claimFor(record),
-      now,
-      leaseExpiresAt: DateTime.addDuration(now, leaseDuration),
-    })
-    if (outcome === 'stale') {
-      return
+    const leaseExpiresAt = DateTime.addDuration(now, leaseDuration)
+    for (const record of records) {
+      const outcome = yield* storage.heartbeat({
+        ...claimFor(record),
+        now,
+        leaseExpiresAt,
+      })
+      if (outcome === 'stale') {
+        return
+      }
     }
   }
 })
@@ -701,16 +943,23 @@ const releaseClaim = Effect.fn('Qffect.releaseClaim')(function* (
   storage: QffectStorageService,
   record: ClaimedJobRecord,
 ): Effect.fn.Return<never, QffectWorkerError> {
-  yield* releaseClaimForInterrupt(storage, record)
+  yield* releaseClaims(storage, [record])
   return yield* Effect.interrupt
 })
 
-const releaseClaimForInterrupt = Effect.fn('Qffect.releaseClaimForInterrupt')(function* (
+/**
+ * Returns still-owned claims to `queued`, due immediately, without consuming
+ * an attempt. Every write is conditional on the claim's lease token, so
+ * releasing a record another worker already reclaimed is a safe no-op.
+ */
+const releaseClaims = Effect.fn('Qffect.releaseClaims')(function* (
   storage: QffectStorageService,
-  record: ClaimedJobRecord,
+  records: readonly ClaimedJobRecord[],
 ): Effect.fn.Return<void, QffectWorkerError> {
   const releasedAt = yield* DateTime.now
-  yield* storage.release({ ...claimFor(record), releasedAt, runAt: releasedAt })
+  for (const record of records) {
+    yield* storage.release({ ...claimFor(record), releasedAt, runAt: releasedAt })
+  }
 })
 
 const recordCompletion = Effect.fn('Qffect.recordCompletion')(function* (
@@ -778,6 +1027,31 @@ const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
     attempt: record.attempt,
     nextRunAt,
   }
+})
+
+const jobContextFor = (record: ClaimedJobRecord, startedAt: DateTime.Utc): JobContext => ({
+  jobId: record.jobId,
+  jobName: record.jobName,
+  queueName: record.queueName,
+  attempt: record.attempt,
+  enqueuedAt: record.enqueuedAt,
+  startedAt,
+  ...(record.idempotencyKey !== undefined ? { idempotencyKey: record.idempotencyKey } : undefined),
+})
+
+const claimedEvent = (record: StoredJobRecord): WorkerEvent => ({
+  type: 'job.claimed',
+  jobId: record.jobId,
+  jobName: record.jobName,
+  queueName: record.queueName,
+})
+
+const startedEvent = (record: StoredJobRecord): WorkerEvent => ({
+  type: 'job.started',
+  jobId: record.jobId,
+  jobName: record.jobName,
+  queueName: record.queueName,
+  attempt: record.attempt,
 })
 
 const failedEvent = (record: StoredJobRecord, failure: JobFailure): WorkerEvent => ({

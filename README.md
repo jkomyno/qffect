@@ -24,6 +24,7 @@ The name comes from `q` already sounding like "queue" in English; spelling out `
 
 - Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload; `defineHandler` binds the worker-side code separately, so enqueue-only processes never link handler code.
 - Handlers take their dependencies from the Effect environment: required services surface in the worker stream's type, and the application provides them as ordinary layers.
+- Batch handlers (`defineBatchHandler`) group claimed jobs into one handler call for batch-shaped side effects — one embedding request, one bulk insert — while every job keeps its own durable record, retries, idempotency key, and events.
 - Expected failures stay in typed Effect error channels; defects fail immediately; interruptions release claims without consuming an attempt; errors marked as permanent failures opt out of their remaining retries.
 - Retry timing is data, not code: fixed or jittered exponential backoff declared on jobs and queues, resolved into a serializable snapshot at enqueue time, and persisted with each record — so a redeploy never changes the retries of jobs already stored.
 - Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`).

@@ -52,12 +52,13 @@ const addTerminalRecord = (
   Effect.gen(function* () {
     const storage = yield* QffectStorage
     yield* storage.enqueue({ record: makeRecord(jobId, overrides) })
-    const claimed = yield* storage.claim({
+    const [claimed] = yield* storage.claimBatch({
       queues: [{ name: queueName, concurrency: 1 }],
       now: base,
       workerId: 'retention-worker',
       leaseToken: `lease-${jobId}`,
       leaseExpiresAt: at(10_000),
+      maxCount: 1,
     })
     assert.strictEqual(claimed?.jobId, jobId)
     const claim = { jobId, workerId: 'retention-worker', leaseToken: `lease-${jobId}` }
@@ -91,12 +92,13 @@ describe('terminal record retention (memory adapter)', () => {
       yield* addTerminalRecord('failed-old', 'failed', at(1))
       // A queued and a running record must never be deleted.
       yield* storage.enqueue({ record: makeRecord('still-queued') })
-      const running = yield* storage.claim({
+      const [running] = yield* storage.claimBatch({
         queues: [{ name: queueName, concurrency: 1 }],
         now: base,
         workerId: 'retention-worker',
         leaseToken: 'lease-running',
         leaseExpiresAt: at(10_000),
+        maxCount: 1,
       })
       assert.strictEqual(running?.jobId, 'still-queued')
 
