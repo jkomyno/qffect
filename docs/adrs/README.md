@@ -29,3 +29,4 @@ Use sequential numbers. Keep each ADR focused on one durable decision.
 | [ADR-0011](./ADR-0011-storage-adapter-error-classification-and-retry.md)   | Accepted | Storage adapter error classification and retry discipline |
 | [ADR-0012](./ADR-0012-configure-runtime-policies-through-effect-config.md) | Accepted | Configure runtime policies through Effect Config          |
 | [ADR-0013](./ADR-0013-schema-migration-ownership-and-validation.md)        | Accepted | Schema migration ownership and validation                 |
+| [ADR-0014](./ADR-0014-adapter-config-ownership-and-shared-clients.md)      | Accepted | Adapter config ownership and shared clients               |
