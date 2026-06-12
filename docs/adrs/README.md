@@ -30,3 +30,4 @@ Use sequential numbers. Keep each ADR focused on one durable decision.
 | [ADR-0012](./ADR-0012-configure-runtime-policies-through-effect-config.md) | Accepted | Configure runtime policies through Effect Config          |
 | [ADR-0013](./ADR-0013-schema-migration-ownership-and-validation.md)        | Accepted | Schema migration ownership and validation                 |
 | [ADR-0014](./ADR-0014-adapter-config-ownership-and-shared-clients.md)      | Accepted | Adapter config ownership and shared clients               |
+| [ADR-0015](./ADR-0015-effect-as-peer-with-version-floors.md)               | Accepted | Declare effect as a peer dependency with version floors   |
