@@ -2,10 +2,13 @@ import * as Pg from '@effect/sql-pg/PgClient'
 import { Cause, Duration, Effect, Layer, Redacted } from 'effect'
 import { QffectStorageError } from '../errors'
 import { QffectStorage } from '../storage'
-import { migrate } from './migrations'
+import { migrate, migrations, validateSchema } from './migrations'
 import { makeStorage } from './storage'
 
+export type { QffectPostgresMigration } from './migrations'
+
 const migratedStorage = migrate().pipe(Effect.flatMap(() => makeStorage()))
+const validatedStorage = validateSchema().pipe(Effect.flatMap(() => makeStorage()))
 
 /**
  * Configuration for the PostgreSQL storage adapter. Every field except
@@ -29,8 +32,10 @@ export interface QffectPostgresConfig {
   readonly spanAttributes?: Record<string, unknown>
   /**
    * Run qffect's built-in versioned migrations when the layer starts.
-   * Defaults to `true`. When `false`, the adapter assumes the schema is
-   * already in place and performs no validation of its own.
+   * Defaults to `true`. When `false`, the adapter runs no DDL and instead
+   * validates at startup that the schema matches this qffect release —
+   * ledger versions, step checksums, and required relations — failing the
+   * layer with a `QffectStorageError` that names the first divergence.
    */
   readonly runMigrations?: boolean
 }
@@ -39,24 +44,27 @@ export interface QffectPostgresConfig {
 export interface QffectPostgresUrlOptions extends Omit<QffectPostgresConfig, 'url'> {}
 
 const storageLayer = (runMigrations: boolean) =>
-  Layer.effect(QffectStorage, runMigrations ? migratedStorage : makeStorage())
+  Layer.effect(QffectStorage, runMigrations ? migratedStorage : validatedStorage)
 
 const toPgConfig = ({ runMigrations: _runMigrations, ...config }: QffectPostgresConfig): Pg.PgPoolConfig => config
 
 const mapLayerFailures = <E>(layer: Layer.Layer<QffectStorage, E>): Layer.Layer<QffectStorage, QffectStorageError> =>
   layer.pipe(
-    Layer.catchCause((cause) =>
-      Layer.effect(
+    Layer.catchCause((cause) => {
+      const squashed = Cause.squash(cause)
+      return Layer.effect(
         QffectStorage,
         Effect.fail(
-          new QffectStorageError({
-            cause: Cause.squash(cause),
-            operation: 'postgres layer',
-            message: 'PostgreSQL storage layer failed',
-          }),
+          squashed instanceof QffectStorageError
+            ? squashed
+            : new QffectStorageError({
+                cause: squashed,
+                operation: 'postgres layer',
+                message: 'PostgreSQL storage layer failed',
+              }),
         ),
-      ),
-    ),
+      )
+    }),
   )
 
 // No policy layer here: the adapter reads QffectStorageTransientRetryPolicy
@@ -71,4 +79,24 @@ export const QffectStoragePostgres = {
   layerConfig: makeLayer,
   /** Builds a `QffectStorage` layer from a connection URL plus optional overrides. */
   layerUrl: (url: Redacted.Redacted, options: QffectPostgresUrlOptions = {}) => makeLayer({ ...options, url }),
+  /**
+   * Applies qffect's pending schema migrations and verifies the result.
+   * Runs the exact steps the layer would run on startup, so a deploy step
+   * with a DDL-capable role can own the schema while the application layer
+   * keeps `runMigrations: false`. Requires a `PgClient` (`@effect/sql-pg`).
+   */
+  migrate,
+  /**
+   * Verifies, without running any DDL, that the connected database matches
+   * this qffect release. This is the check `runMigrations: false` performs
+   * on startup, exported for deploy-time preflight gates.
+   * Requires a `PgClient` (`@effect/sql-pg`).
+   */
+  validateSchema,
+  /**
+   * The adapter's schema migrations as plain SQL artifacts, ascending by
+   * version, for deployments where external tooling owns DDL execution.
+   * Each artifact is idempotent and records its version in qffect's ledger.
+   */
+  migrations,
 } as const
