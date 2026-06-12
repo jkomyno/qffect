@@ -1,7 +1,7 @@
 # ADR-0020: Add durable batch handlers
 
 - Date: 2026-06-12
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0021](./ADR-0021-own-worker-settlement-fibers.md) (execution units run in worker-owned fibers drained on interruption, not `Stream.mapEffect` forks)
 - Amends: [ADR-0007](./ADR-0007-define-high-level-effect-api.md), [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md), [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md), [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md)
 
 ## Context
