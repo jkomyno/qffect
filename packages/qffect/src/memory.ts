@@ -43,13 +43,19 @@ const expiredLeaseFailure: JobFailure = {
   message: 'Lease expired before the job settled',
 }
 
+/**
+ * A record in a terminal state (`completed` / `failed` — see
+ * `StoredJobState` in storage.ts) paired with the timestamp it settled
+ * there, the key the retention index orders by.
+ */
 interface TerminalRecord {
   readonly record: StoredJobRecord
   readonly terminalAt: DateTime.Utc
 }
 
-// Terminal records oldest-first by terminal timestamp, across all job names;
-// jobId breaks ties deterministically.
+// Terminal records oldest-first by terminal timestamp — the record that
+// settled longest ago is the next eviction candidate — across all job
+// names; jobId breaks ties deterministically.
 const oldestTerminalFirst: Order.Order<TerminalRecord> = Order.combine(
   Order.mapInput(DateTime.Order, (entry: TerminalRecord) => entry.terminalAt),
   Order.mapInput(Order.String, (entry: TerminalRecord) => entry.record.jobId),

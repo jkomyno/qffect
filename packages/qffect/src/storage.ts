@@ -2,6 +2,13 @@ import { Context, DateTime, Effect } from 'effect'
 import type { QffectStorageError } from './errors'
 import type { EnqueueResult, JobFailure, JobId } from './model'
 
+/**
+ * Lifecycle states of a stored job. `completed` and `failed` are the
+ * *terminal* states: a record that reaches one of them never transitions
+ * again — nothing claims, retries, or updates it, and its only exit is
+ * deletion by retention pruning. Its terminal timestamp (`completedAt` /
+ * `failedAt`) records when it settled there.
+ */
 export type StoredJobState = 'queued' | 'running' | 'completed' | 'failed'
 
 export interface JobClaim {
