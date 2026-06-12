@@ -69,34 +69,41 @@ writes, so their exits become part of the worker's own exit.
 ## Decision
 
 The worker owns every fiber that carries settlement responsibility, and worker
-stream finalization awaits all of them. This decision replaces the
-`Stream.mapEffect(..., { concurrency })` execution-unit scheduler; until that
-runtime change lands, the deployment guidance in Consequences applies.
+stream finalization awaits all of them. The
+`Stream.mapEffect(..., { concurrency })` execution-unit scheduler is replaced:
+each poll becomes a callback-backed event stream, and the poll itself forks,
+tracks, and tears down the fibers that run its execution units.
 
 **Claiming and forking are one uninterruptible step.** A poll claims its
-records, plans execution units, and forks one fiber per unit inside the same
-`Effect.uninterruptibleMask` region. If the poll is interrupted before it
-enters that step, it owns no records. Once `claimBatch` succeeds, every claimed
-record has a worker-owned fiber whose settlement writes are themselves
-uninterruptible. There is no instant at which a claimed record has no fiber
-responsible for settling, releasing, or reporting that the claim was lost.
+records, plans execution units, records the claim set, and forks one fiber per
+unit inside the same uninterruptible region. If the poll is interrupted before
+it enters that step, it owns no records. Once `claimBatch` succeeds,
+responsibility for every claimed record rests with the worker — with the unit
+fibers while they run, and with the poll's own teardown for the case
+interruption reaches a fiber before its settlement mask begins.
 
 **Unit fibers are tracked by the worker, not by channel internals.** The poll
-forks units into a worker-owned, scope-bound collection. That collection is the
-single source of truth for teardown; qffect does not reconstruct in-flight work
-from permits, latches, or emitted events. Events still flow to the stream as
-each unit settles, preserving ADR-0008's "a job's events surface as soon as
+forks units into a worker-owned collection bound to the poll's scope. Teardown
+interrupts and awaits that collection; qffect does not reconstruct in-flight
+work from permits, latches, or emitted events. Events still flow to the stream
+as each unit settles, preserving ADR-0008's "a job's events surface as soon as
 that job settles" guarantee. The per-poll group completes when every unit has
 reported.
 
 **Teardown drains before it returns.** Closing the worker stream — whether by
 interruption, a finite consumer like `Stream.take`, or a stream failure —
-interrupts the unit fibers and _awaits their exits_ before the stream's own
-finalization completes. Because each unit masks its settlement, awaiting exits
-is awaiting settlement or claim-loss reporting: when
-`Fiber.interrupt(workerFiber)` returns, every record still owned by that worker
-has been completed, retried, failed, or released. The guarantee callers get is
-the one ADR-0008 always intended:
+interrupts the unit fibers, _awaits their exits_, and then releases the poll's
+recorded claim set before the stream's own finalization completes. Because
+each started unit masks its settlement, awaiting exits is awaiting settlement
+or claim-loss reporting. The closing release sweep covers the one window fiber
+exits cannot — a unit fiber that interruption reaches after the fork but
+before its settlement mask begins — and it is safe to run over the whole claim
+set because every release is conditional on the claim's lease token: releasing
+an already-settled record is a no-op. (A poll whose units have all reported
+skips the sweep; the happy path adds no storage writes.) When
+`Fiber.interrupt(workerFiber)` returns, every record still owned by that
+worker has been completed, retried, failed, or released. The guarantee callers
+get is the one ADR-0008 always intended:
 
 > After an interrupted `runWorker` (or `processJobs` consumer) returns, no
 > record claimed by that worker is still `running` under its lease.
@@ -122,13 +129,13 @@ not wait on the outcome.
 ## Alternatives considered
 
 **Keep `Stream.mapEffect` and add a drain latch.** Register a permit per unit
-and `Stream.ensuring` an acquire-all before teardown completes. Rejected:
-registration at unit start leaves the claimed-but-never-started window open,
-and registration at claim time forces two-phase bookkeeping in which teardown
-must distinguish never-started records (release them itself) from in-flight
-ones (await them). That derived state can drift from the truth the fibers
-already embody. Owning the forks makes the fiber collection the single source
-of truth.
+and `Stream.ensuring` an acquire-all before teardown completes. Rejected: the
+channel still owns the fibers, so teardown can only infer in-flight work from
+permit counts — derived state that must distinguish never-started records
+(release them itself) from in-flight ones (wait on their permit) and that can
+drift from the truth the fibers embody. Owning the forks lets teardown await
+the fibers themselves and finish with one token-guarded release of the claim
+set, with no started/not-started distinction to maintain.
 
 **Report upstream and wait.** The empirical behavior may or may not be
 intended `Channel.mapEffectConcurrent` semantics; either way, an upstream fix
@@ -156,11 +163,11 @@ unchanged. This ships as its own runtime change, separate from ADR-0020's
 feature commit.
 
 Worker shutdown becomes deterministic and slightly slower: interruption now
-waits for in-flight settlement writes. The wait is bounded — one storage write
-per record plus the transient retry budget, which the policy layer already
-caps below `leaseDuration - heartbeatInterval` (ADR-0012) — and it buys the
-guarantee that makes "interrupt, await, close the pool" a correct shutdown
-sequence.
+waits for an in-flight `claimBatch` to resolve and for in-flight settlement
+writes. The wait is bounded — at most one claim, one storage write per record,
+and the transient retry budget, which the policy layer already caps below
+`leaseDuration - heartbeatInterval` (ADR-0012) — and it buys the guarantee
+that makes "interrupt, await, close the pool" a correct shutdown sequence.
 
 Tests must cover the strengthened contract directly:
 
@@ -168,23 +175,19 @@ Tests must cover the strengthened contract directly:
   `concurrency >= 2` returns, the interrupted records are immediately
   claimable on attempt 1, with no latch or `Deferred` observing
   `storage.release`;
-- after `Fiber.interrupt` of a worker running a batch handler at
-  `concurrency >= 2` returns, every interrupted record from that batch is
-  immediately claimable on attempt 1, replacing the release-latch workaround
-  the ADR-0020 test suite needed under the old structure;
-- interruption between `claimBatch` success and handler start releases every
+- `Fiber.interrupt` of a worker running a batch handler at `concurrency >= 2`
+  does not return while a release write is still in flight, and every
+  interrupted record from that batch is immediately claimable on attempt 1 —
+  replacing the release-latch workaround the ADR-0020 test suite needed under
+  the old structure;
+- interruption that lands after `claimBatch` has succeeded in storage but
+  before any handler starts waits for the claim to resolve and releases every
   claimed record before the worker exits;
 - a finite consumer (`Stream.take`) that closes the stream mid-poll drains
   in-flight units before `Stream.run*` returns, the same way interruption does;
 - the pull-driven properties hold unchanged: nothing claims before
   consumption, and finite consumers under `TestClock` never wait on the idle
   sleep.
-
-Until the restructuring lands, the practical guidance for deployments is to
-treat worker interruption as initiating settlement rather than completing it:
-keep the storage layer (and its pool) open until the scope owning it closes,
-which Effect's layer teardown ordering already does for applications that
-provide storage through layers rather than closing connections by hand.
 
 ## Links
 
