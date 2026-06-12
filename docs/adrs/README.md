@@ -32,3 +32,4 @@ Use sequential numbers. Keep each ADR focused on one durable decision.
 | [ADR-0014](./ADR-0014-adapter-config-ownership-and-shared-clients.md)      | Accepted | Adapter config ownership and shared clients               |
 | [ADR-0015](./ADR-0015-effect-as-peer-with-version-floors.md)               | Accepted | Declare effect as a peer dependency with version floors   |
 | [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md)                | Proposed | Split job contracts from handlers                         |
+| [ADR-0017](./ADR-0017-mark-permanent-failures-on-error-values.md)          | Accepted | Mark permanent failures on error values                   |

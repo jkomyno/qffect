@@ -14,6 +14,8 @@ export { QffectIdGenerator, type JobId, type MakeJobId } from './id-generator'
 export {
   defineJob,
   defineQueue,
+  isPermanentFailure,
+  PermanentFailureTypeId,
   type AnyJobDefinition,
   type EnqueueOptions,
   type EnqueueResult,
@@ -21,6 +23,7 @@ export {
   type JobDefinition,
   type JobFailure,
   type JobRunArgs,
+  type PermanentFailure,
   type QueueDefinition,
   type RetryPolicy,
   type WorkerEvent,

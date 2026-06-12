@@ -24,6 +24,7 @@ import {
 } from './errors'
 import type { InvalidRuntimePolicyError, QffectEnqueueError, QffectWorkerError } from './errors'
 import { QffectIdGenerator } from './id-generator'
+import { isPermanentFailure } from './model'
 import type {
   AnyJobDefinition,
   EnqueueOptions,
@@ -589,9 +590,11 @@ const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
 
   // Effect doctrine: only expected errors are retried. A defect is a bug —
   // re-running the job cannot fix it — so it fails immediately regardless of
-  // remaining attempts. (Pure interruptions never reach this function: the
-  // worker releases those claims without consuming an attempt.)
-  if (failure.kind !== 'expected' || record.attempt >= record.maxAttempts) {
+  // remaining attempts, and an expected error marked `PermanentFailure`
+  // declares that re-running cannot change the outcome either. (Pure
+  // interruptions never reach this function: the worker releases those
+  // claims without consuming an attempt.)
+  if (failure.kind !== 'expected' || isPermanentFailure(failure.error) || record.attempt >= record.maxAttempts) {
     const failedAt = yield* DateTime.now
     const outcome = yield* storage.fail({ ...claimFor(record), failedAt, failure })
     if (outcome === 'stale') {
@@ -673,7 +676,9 @@ const jobSpanAttributes = (record: {
 /**
  * Collapses a `Cause` into a serializable `JobFailure`. A cause can hold
  * several reasons at once (e.g. concurrent failures); defects win over
- * expected errors because they indicate a bug rather than a domain failure.
+ * expected errors because they indicate a bug rather than a domain failure,
+ * and among expected errors a `PermanentFailure` wins because it alone
+ * settles the job — the recorded error must be the one that decided.
  */
 const jobFailureFromCause = (cause: Cause.Cause<unknown>): JobFailure => {
   const message = renderCause(cause)
@@ -681,7 +686,8 @@ const jobFailureFromCause = (cause: Cause.Cause<unknown>): JobFailure => {
   if (die !== undefined) {
     return { kind: 'defect', message, defect: die.defect }
   }
-  const fail = cause.reasons.find(Cause.isFailReason)
+  const fails = cause.reasons.filter(Cause.isFailReason)
+  const fail = fails.find((reason) => isPermanentFailure(reason.error)) ?? fails[0]
   if (fail !== undefined) {
     return { kind: 'expected', message, error: fail.error }
   }

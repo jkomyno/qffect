@@ -79,6 +79,32 @@ export type EnqueueResult =
       readonly outcome: 'idempotent'
     }
 
+/**
+ * Property key that marks an expected error as a *permanent* failure: when a
+ * job fails with a marked error, the worker records the failure terminally
+ * instead of consuming the remaining retry attempts. The key is a plain
+ * string (Effect v4 type-id style), so the marker survives the JSON
+ * round-trip into a persisted `JobFailure`.
+ */
+export const PermanentFailureTypeId = '~qffect/PermanentFailure'
+export type PermanentFailureTypeId = typeof PermanentFailureTypeId
+
+/**
+ * An expected error that decides its own retryability. Declare the field on
+ * an error class (`readonly [PermanentFailureTypeId] = true`) when retrying
+ * can never change the outcome, or compute it per instance with a getter
+ * (e.g. permanent for HTTP 4xx, retryable for 5xx). Only `true` opts out of
+ * retries; defects and interruptions are classified before this marker is
+ * consulted.
+ */
+export interface PermanentFailure {
+  readonly [PermanentFailureTypeId]: boolean
+}
+
+/** Whether `value` is an expected error marked as a permanent failure. */
+export const isPermanentFailure = (value: unknown): value is PermanentFailure =>
+  typeof value === 'object' && value !== null && (value as Partial<PermanentFailure>)[PermanentFailureTypeId] === true
+
 /** Serializable record of why a job attempt failed: an expected (typed) error, a defect, or an interruption. */
 export type JobFailure =
   | {

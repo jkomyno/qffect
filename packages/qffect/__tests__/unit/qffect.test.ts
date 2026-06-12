@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { assertDefined, assertTrue } from '@effect/vitest/utils'
+import { assertDefined, assertInstanceOf, assertTrue } from '@effect/vitest/utils'
 import {
   Cause,
   Config,
@@ -29,9 +29,11 @@ import {
   QffectRuntimePolicies,
   QffectStorageError,
   QffectStorage,
+  PermanentFailureTypeId,
   QffectStorageTransientRetryPolicy,
   defineJob,
   defineQueue,
+  isPermanentFailure,
 } from 'src'
 import type { ClaimedJobRecord, StoredJobRecord } from 'src'
 import type { ReleaseStorageRequest } from 'src'
@@ -51,6 +53,12 @@ const fixedEpochMillis = Date.UTC(2024, 0, 2, 3, 4, 5, 6)
 class UnitJobFailed extends Schema.TaggedErrorClass<UnitJobFailed>()('UnitJobFailed', {
   reason: Schema.String,
 }) {}
+
+class UnitJobRejected extends Schema.TaggedErrorClass<UnitJobRejected>()('UnitJobRejected', {
+  reason: Schema.String,
+}) {
+  readonly [PermanentFailureTypeId] = true
+}
 
 const SucceedJob = defineJob({
   name: 'test.succeed',
@@ -997,6 +1005,112 @@ describe('Qffect memory runtime', () => {
         const afterFailure = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runCollect)
         assert.strictEqual(afterFailure[0]?.type, 'worker.idle')
       }).pipe(Effect.provide(layerFor(DefectJob)))
+    }),
+  )
+
+  it.effect('fails permanent expected errors immediately without consuming retries', () =>
+    Effect.gen(function* () {
+      const PermanentJob = defineJob({
+        name: 'test.permanent',
+        queue: PdfQueue,
+        input: Input,
+        retry: { attempts: 3, delay: '5 minutes' },
+        run: () => Effect.fail(new UnitJobRejected({ reason: 'not retryable' })),
+      })
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(PermanentJob, { value: 'bad' })
+
+        // The error is expected — not a defect — yet the `PermanentFailure`
+        // marker settles the job on its first attempt despite the retry policy.
+        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const failed = events[2]
+        assertTrue(failed?.type === 'job.failed')
+        assertTrue(failed.failure.kind === 'expected')
+        assert.strictEqual(failed.attempt, 1)
+        assertTrue(isPermanentFailure(failed.failure.error))
+
+        // The job is settled: the next poll has nothing left to claim.
+        const afterFailure = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runCollect)
+        assert.strictEqual(afterFailure[0]?.type, 'worker.idle')
+      }).pipe(Effect.provide(layerFor(PermanentJob)))
+    }),
+  )
+
+  it.effect('lets an error instance decide permanence per occurrence', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      class UnitUpstreamFailure extends Schema.TaggedErrorClass<UnitUpstreamFailure>()('UnitUpstreamFailure', {
+        status: Schema.Number,
+      }) {
+        get [PermanentFailureTypeId](): boolean {
+          return this.status >= 400 && this.status < 500
+        }
+      }
+      let attempts = 0
+      const UpstreamJob = defineJob({
+        name: 'test.upstream',
+        queue: PdfQueue,
+        input: Input,
+        retry: { attempts: 3, delay: '5 minutes' },
+        run: () =>
+          Effect.suspend(() => {
+            attempts += 1
+            return Effect.fail(new UnitUpstreamFailure({ status: attempts === 1 ? 503 : 404 }))
+          }),
+      })
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(UpstreamJob, { value: 'flaky' })
+
+        // The 503 computes the marker as `false`, so the first attempt retries.
+        const firstRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        assertTrue(firstRun[2]?.type === 'job.retrying')
+
+        // The 404 computes it as `true`, so the second attempt settles the
+        // job even though one attempt remains.
+        yield* TestClock.setTime(fixedEpochMillis + 5 * 60_000)
+        const secondRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const failed = secondRun[2]
+        assertTrue(failed?.type === 'job.failed')
+        assert.strictEqual(failed.attempt, 2)
+        assertTrue(failed.failure.kind === 'expected')
+        assertTrue(isPermanentFailure(failed.failure.error))
+      }).pipe(Effect.provide(layerFor(UpstreamJob)))
+    }),
+  )
+
+  it.effect('records the permanent error when concurrent expected failures disagree', () =>
+    Effect.gen(function* () {
+      const ConcurrentJob = defineJob({
+        name: 'test.concurrent-permanent',
+        queue: PdfQueue,
+        input: Input,
+        retry: { attempts: 3 },
+        run: () =>
+          Effect.failCause(
+            Cause.fromReasons<UnitJobFailed | UnitJobRejected>([
+              Cause.makeFailReason(new UnitJobFailed({ reason: 'transient' })),
+              Cause.makeFailReason(new UnitJobRejected({ reason: 'permanent' })),
+            ]),
+          ),
+      })
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(ConcurrentJob, { value: 'bad' })
+
+        // One concurrent branch declared the outcome unretryable, so retrying
+        // cannot lead to success; the recorded error is the one that decided.
+        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const failed = events[2]
+        assertTrue(failed?.type === 'job.failed')
+        assert.strictEqual(failed.attempt, 1)
+        assertTrue(failed.failure.kind === 'expected')
+        assertInstanceOf(failed.failure.error, UnitJobRejected)
+      }).pipe(Effect.provide(layerFor(ConcurrentJob)))
     }),
   )
 

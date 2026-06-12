@@ -12,7 +12,7 @@
 ## Features
 
 - Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload. Inputs are validated on enqueue, persisted in encoded form, and decoded again before each run.
-- Failures keep their types. A job's typed error channel drives retries; a defect fails the job immediately; an interruption releases the claim without consuming an attempt.
+- Failures keep their types. A job's typed error channel drives retries; a defect fails the job immediately; an interruption releases the claim without consuming an attempt; an expected error marked as a [permanent failure](#permanent-failures) opts out of its remaining retries.
 - Workers are `Stream`s of lifecycle events, so tests, CLIs, and dashboards observe the exact same events the managed worker drains.
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
 - Idempotent enqueue: a key scoped per job name dedupes work, and re-enqueueing reports the existing job instead of creating a twin.
@@ -123,6 +123,32 @@ Interrupting a worker never strands claims: the running job is interruptible, bu
 `RetryPolicy` is `{ attempts, delay? }`. `attempts` counts every run including the first; `delay` (a `Duration.Input`) is applied between a failed attempt and the retry becoming due. A job's `retry` overrides its queue's `retry`, which overrides the global default.
 
 Retries follow Effect's doctrine: **only expected (typed) failures are retried**. A defect (a thrown bug, `Effect.die`, a rejected `Effect.promise`) fails the job immediately regardless of remaining attempts. Job failures never fail the worker stream; they are recorded in storage and surfaced as `job.retrying` or `job.failed` events.
+
+### Permanent failures
+
+Some expected errors describe outcomes that retrying can never change — an invalid recipient, a 404, a rejected card. Mark them with `PermanentFailureTypeId` and the worker fails the job immediately, without consuming the remaining attempts and without misrecording a business outcome as a defect:
+
+```ts
+import { Schema } from 'effect'
+import { PermanentFailureTypeId } from 'qffect'
+
+class InvalidRecipient extends Schema.TaggedErrorClass<InvalidRecipient>()('InvalidRecipient', {
+  address: Schema.String,
+}) {
+  readonly [PermanentFailureTypeId] = true
+}
+
+class UpstreamError extends Schema.TaggedErrorClass<UpstreamError>()('UpstreamError', {
+  status: Schema.Number,
+}) {
+  // Permanence can also be decided per occurrence: 4xx settles the job, 5xx retries.
+  get [PermanentFailureTypeId](): boolean {
+    return this.status >= 400 && this.status < 500
+  }
+}
+```
+
+The error stays in the typed error channel and is recorded as an `expected` failure; `isPermanentFailure(failure.error)` distinguishes it on a `job.failed` event. When concurrent expected failures disagree, a permanent one wins: it alone settles the job, so it is the error that gets recorded.
 
 ## Idempotency
 

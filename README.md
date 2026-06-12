@@ -23,7 +23,7 @@ The name comes from `q` already sounding like "queue" in English; spelling out `
 ## Features
 
 - Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload.
-- Expected failures stay in typed Effect error channels; defects fail immediately; interruptions release claims without consuming an attempt.
+- Expected failures stay in typed Effect error channels; defects fail immediately; interruptions release claims without consuming an attempt; errors marked as permanent failures opt out of their remaining retries.
 - Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`).
 - Storage behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, and versioned migrations for durability.
 - Idempotent enqueue with keys scoped per job name, plus delayed jobs.
