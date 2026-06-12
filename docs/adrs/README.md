@@ -45,3 +45,4 @@ would be marked `Superseded` instead — none is today.
 | [ADR-0020](./ADR-0020-add-durable-batch-handlers.md)                       | Accepted | Add durable batch handlers                                         | 0021, 0022                               |
 | [ADR-0021](./ADR-0021-own-worker-settlement-fibers.md)                     | Accepted | Own worker settlement fibers so interruption drains them           | 0022                                     |
 | [ADR-0022](./ADR-0022-claim-continuously-per-slot.md)                      | Accepted | Claim continuously per worker slot                                 |                                          |
+| [ADR-0023](./ADR-0023-add-job-priorities.md)                               | Accepted | Add job priorities                                                 |                                          |
