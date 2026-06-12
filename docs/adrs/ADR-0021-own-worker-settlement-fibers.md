@@ -1,7 +1,7 @@
 # ADR-0021: Own worker settlement fibers so interruption drains them
 
 - Date: 2026-06-12
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0022](./ADR-0022-claim-continuously-per-slot.md) (fiber and claim-set ownership move from poll scope to worker scope; the teardown guarantee itself is unchanged)
 - Amends: [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md), [ADR-0020](./ADR-0020-add-durable-batch-handlers.md)
 
 ## Context
