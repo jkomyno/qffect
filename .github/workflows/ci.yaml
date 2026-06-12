@@ -9,6 +9,7 @@ on:
       - '.vscode/**'
       - 'LICENSE'
       - 'README.md'
+      - 'COMPARISON.md'
   workflow_dispatch:
 
 concurrency:

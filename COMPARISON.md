@@ -1,0 +1,52 @@
+# Comparison
+
+How qffect compares to [BullMQ](https://github.com/taskforcesh/bullmq) (5.x) and [@boringnode/queue](https://github.com/boringnode/queue) (0.5.x), as of June 2026 against qffect pre-1.0. The table is deliberately uncensored: ❌ rows on the qffect column are either explicit design deferrals ([ADR-0007](docs/adrs/ADR-0007-define-high-level-effect-api.md)) or roadmap input, not omissions we pretend don't exist.
+
+## Core model
+
+| Feature                              | qffect                                                                                                                                                                                  | BullMQ                                                                                 | @boringnode/queue                                                                             |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Job definition                       | ✅ plain data: `defineJob` with name, queue, retry, `Schema` codec                                                                                                                      | ⚠️ name string + one processor function per worker, dispatch by hand                   | ⚠️ class extending `Job`, static `options`, name defaults to class name (minifier risk)       |
+| Runtime payload validation           | ✅ Effect Schema at enqueue _and_ execution; schema drift fails the attempt explicitly                                                                                                  | ❌ TypeScript generics only, unchecked at runtime                                      | ❌ TypeScript generics only, unchecked at runtime                                             |
+| Typed failure model                  | ✅ expected errors in the Effect error channel retry; defects fail immediately; interruptions release the claim without consuming an attempt                                            | ❌ every thrown error is retried alike; `UnrecoverableError` opts out                  | ❌ every thrown error is retried alike; only timeouts are typed                               |
+| Dependency injection                 | ⚠️ Effect layers around definitions today; per-handler typed requirements proposed in [ADR-0016](docs/adrs/ADR-0016-split-job-contracts-from-handlers.md)                               | ❌ closures around the processor; severed entirely by sandboxed processors             | ⚠️ constructor injection through one process-wide `jobFactory`; failures surface at first pop |
+| Enqueue without linking handler code | ⚠️ contract and handler are fused today; split proposed in [ADR-0016](docs/adrs/ADR-0016-split-job-contracts-from-handlers.md)                                                          | ✅ queue addressed by string — maximally decoupled, but untyped                        | ⚠️ typed dispatch is a static on the handler class; the name-string path is untyped           |
+| Misconfigured worker detection       | ✅ unknown-job records released for a wider worker (`job.lost`); per-worker handler coverage at startup proposed in [ADR-0016](docs/adrs/ADR-0016-split-job-contracts-from-handlers.md) | ❌ a job name the processor switch misses falls through, typically completing silently | ❌ `E_JOB_NOT_FOUND` per record, at runtime, after claiming it                                |
+
+## Storage and scale
+
+| Feature                       | qffect                                                                                             | BullMQ                                             | @boringnode/queue                                           |
+| ----------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------- |
+| Backends                      | ✅ PostgreSQL (Drizzle: leases, heartbeats, versioned + validated migrations); in-memory for tests | ⚠️ Redis/Valkey/Dragonfly only                     | ✅ Redis (Lua scripts), SQL via Knex, fake + sync for tests |
+| Multi-process workers         | ✅ lease + heartbeat coordination on PostgreSQL (in-memory adapter is process-local)               | ✅ atomic claims + stalled-job checker             | ✅ stalled-job recovery with `maxStalledCount`              |
+| Queue-level concurrency       | ✅ durable cap enforced across workers, plus a local worker cap                                    | ⚠️ worker cap + global concurrency set out-of-band | ❌ worker-level cap only (default 1)                        |
+| Deploy skew on a shared queue | ✅ released back with a delay, emitted as `job.lost`/`unknown-job`                                 | ❌ falls through the processor switch              | ❌ fails the record at pop                                  |
+
+## Queue features
+
+| Feature                     | qffect                                       | BullMQ                                  | @boringnode/queue                                          |
+| --------------------------- | -------------------------------------------- | --------------------------------------- | ---------------------------------------------------------- |
+| Delayed jobs                | ✅                                           | ✅                                      | ✅                                                         |
+| Retry backoff               | ⚠️ attempts + fixed delay only               | ✅ fixed/exponential/custom             | ✅ exponential/linear/fixed/custom, with jitter            |
+| "Don't retry" signal        | ❌ only `Effect.die`, which records a defect | ✅ `UnrecoverableError`                 | ❌ config-level `maxRetries` only                          |
+| Idempotency / deduplication | ⚠️ permanent key scoped per job name         | ✅ dedup id with TTL and debounce modes | ✅ dedup id with TTL, extend, and replace modes            |
+| Priorities                  | ❌ deferred (ADR-0007)                       | ✅                                      | ✅                                                         |
+| Recurring / cron schedules  | ❌ deferred (ADR-0007)                       | ✅ job schedulers (cron + every)        | ✅ cron + fixed interval, pausable                         |
+| Job results / return values | ❌ fire-and-forget by design (ADR-0007)      | ✅ stored `returnvalue`                 | ❌                                                         |
+| Flows / parent-child jobs   | ❌                                           | ✅                                      | ❌                                                         |
+| Rate limiting               | ❌                                           | ✅                                      | ❌                                                         |
+| Per-job execution timeout   | ❌                                           | ❌ left to the processor                | ✅ `timeout` + `failOnTimeout` (best-effort `AbortSignal`) |
+| Batch enqueue               | ❌                                           | ✅ `addBulk`                            | ✅ `dispatchMany` (without dedup)                          |
+| Completed/failed retention  | ❌ records are kept; no cleanup policy yet   | ✅ `removeOnComplete` / `removeOnFail`  | ✅ age- and count-based retention                          |
+| Pause/resume queues         | ❌                                           | ✅                                      | ❌ (schedules only)                                        |
+
+## Operations and observability
+
+| Feature                     | qffect                                                        | BullMQ                                                      | @boringnode/queue                             |
+| --------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------- |
+| Worker lifecycle events     | ✅ typed Effect `Stream` of events, in-process                | ✅ `EventEmitter` per worker + cross-process `QueueEvents`  | ⚠️ async iterator of cycle events, in-process |
+| Tracing, logs, metrics      | ✅ native Effect spans/logs/metrics, exported over OTLP       | ⚠️ telemetry interface + separate `bullmq-otel` package     | ✅ built-in OpenTelemetry spans               |
+| Deterministic time in tests | ✅ Effect `TestClock`: retry timing testable without sleeping | ❌                                                          | ⚠️ fake adapter, but no clock control         |
+| Dashboard / UI              | ❌                                                            | ✅ third-party (`bull-board`) and commercial (Taskforce.sh) | ❌                                            |
+| Multi-language clients      | ❌ TypeScript only                                            | ✅ official Python client                                   | ❌ TypeScript only                            |
+| Licensing                   | ✅ MIT, no paid tier                                          | ⚠️ MIT core + paid Pro (groups, batches, …)                 | ✅ MIT                                        |
