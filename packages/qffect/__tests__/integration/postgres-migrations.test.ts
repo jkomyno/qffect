@@ -1,7 +1,7 @@
 import * as Pg from '@effect/sql-pg/PgClient'
 import { assert, beforeEach, describe, it } from '@effect/vitest'
 import { assertDefined } from '@effect/vitest/utils'
-import { DateTime, Effect, Redacted } from 'effect'
+import { DateTime, Effect, Layer, Redacted } from 'effect'
 import { QffectStorage, QffectStorageError } from 'src'
 import type { StoredJobRecord } from 'src'
 import { QffectStoragePostgres } from 'src/postgres'
@@ -14,6 +14,11 @@ const PgLayer = Pg.layer({
 })
 
 const NoMigrationsStorageLayer = QffectStoragePostgres.layerUrl(Redacted.make(databaseUrl), { runMigrations: false })
+
+// The shared-client constructor borrows the application's PgClient instead of
+// opening its own connection, so runMigrations defaults to false there.
+const SharedClientStorageLayer = QffectStoragePostgres.layer().pipe(Layer.provide(PgLayer))
+const SharedClientMigratingLayer = QffectStoragePostgres.layer({ runMigrations: true }).pipe(Layer.provide(PgLayer))
 
 const version1Checksum = '6bd3db6659c173c45ccd36c617108be356bc7332cc429c5668a4f6c2ea69d5fc'
 const version1Description = 'create the qffect_jobs table and its claim and idempotency indexes'
@@ -228,6 +233,43 @@ describe('QffectStoragePostgres schema migrations', () => {
       // not be re-wrapped into a generic layer-construction error.
       assert.strictEqual(error.operation, 'validate schema')
       assert.include(error.message, 'not initialized')
+    }),
+  )
+
+  it.effect('the shared-client layer defaults to validating, so an uninitialized database fails fast with no DDL', () =>
+    Effect.gen(function* () {
+      const error = yield* enqueueThroughStorage.pipe(Effect.provide(SharedClientStorageLayer), Effect.flip)
+
+      assert.instanceOf(error, QffectStorageError)
+      assert.strictEqual(error.operation, 'validate schema')
+      assert.include(error.message, 'not initialized')
+
+      // Validation must leave the borrowed connection's database untouched.
+      const pg = yield* Pg.PgClient
+      const relations = yield* pg<{ table_name: string }>`
+        select table_name from information_schema.tables
+        where table_name in ('qffect_jobs', 'qffect_schema_migrations')
+      `
+      assert.deepStrictEqual(relations, [])
+    }).pipe(Effect.provide(PgLayer)),
+  )
+
+  it.effect('the shared-client layer serves storage once the schema is owned elsewhere', () =>
+    Effect.gen(function* () {
+      yield* QffectStoragePostgres.migrate().pipe(Effect.provide(PgLayer))
+
+      const result = yield* enqueueThroughStorage.pipe(Effect.provide(SharedClientStorageLayer))
+      assert.deepStrictEqual(result, { jobId: record.jobId, outcome: 'enqueued' })
+    }),
+  )
+
+  it.effect('the shared-client layer migrates an uninitialized database when explicitly asked to', () =>
+    Effect.gen(function* () {
+      const result = yield* enqueueThroughStorage.pipe(Effect.provide(SharedClientMigratingLayer))
+      assert.deepStrictEqual(result, { jobId: record.jobId, outcome: 'enqueued' })
+
+      const ledger = yield* readLedger.pipe(Effect.provide(PgLayer))
+      assert.deepStrictEqual(ledger, [{ version: 1, checksum: version1Checksum, description: version1Description }])
     }),
   )
 })

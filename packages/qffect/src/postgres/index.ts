@@ -1,5 +1,5 @@
 import * as Pg from '@effect/sql-pg/PgClient'
-import { Cause, Duration, Effect, Layer, Redacted } from 'effect'
+import { Cause, Effect, Layer, Redacted } from 'effect'
 import { QffectStorageError } from '../errors'
 import { QffectStorage } from '../storage'
 import { migrate, migrations, validateSchema } from './migrations'
@@ -11,34 +11,34 @@ const migratedStorage = migrate().pipe(Effect.flatMap(() => makeStorage()))
 const validatedStorage = validateSchema().pipe(Effect.flatMap(() => makeStorage()))
 
 /**
- * Configuration for the PostgreSQL storage adapter. Every field except
- * `runMigrations` passes through unchanged to `@effect/sql-pg`'s `PgClient`
- * pool configuration.
+ * The options qffect itself owns for the PostgreSQL adapter. Everything about
+ * the connection — pool sizing, TLS, timeouts — belongs to `@effect/sql-pg`'s
+ * `PgClient` configuration, not here.
  */
-export interface QffectPostgresConfig {
-  readonly url?: Redacted.Redacted
-  readonly host?: string
-  readonly port?: number
-  readonly database?: string
-  readonly username?: string
-  readonly password?: Redacted.Redacted
-  readonly ssl?: boolean
-  readonly connectTimeout?: Duration.Input
-  readonly idleTimeout?: Duration.Input
-  readonly maxConnections?: number
-  readonly minConnections?: number
-  readonly connectionTTL?: Duration.Input
-  readonly applicationName?: string
-  readonly spanAttributes?: Record<string, unknown>
+export interface QffectPostgresOptions {
   /**
-   * Run qffect's built-in versioned migrations when the layer starts.
-   * Defaults to `true`. When `false`, the adapter runs no DDL and instead
-   * validates at startup that the schema matches this qffect release —
-   * ledger versions, step checksums, and required relations — failing the
-   * layer with a `QffectStorageError` that names the first divergence.
+   * Whether the layer runs qffect's built-in versioned migrations on startup.
+   * When `false`, the adapter runs no DDL and instead validates that the
+   * schema matches this qffect release — ledger versions, step checksums,
+   * and required relations — failing the layer with a `QffectStorageError`
+   * that names the first divergence.
+   *
+   * The default follows connection ownership. `layerConfig` and `layerUrl`
+   * open their own connection, so they default to `true`. `layer` borrows a
+   * `PgClient` provided from context — running DDL on a pool the application
+   * owns is a stronger action, so it defaults to `false` and validates
+   * instead; pass `{ runMigrations: true }` to opt in.
    */
   readonly runMigrations?: boolean
 }
+
+/**
+ * Self-contained configuration for the PostgreSQL adapter: `@effect/sql-pg`'s
+ * full `PgPoolConfig` plus the qffect-owned `runMigrations`. The connection
+ * fields are upstream's own type, so anything `PgClient` accepts — now or in
+ * a future `@effect/sql-pg` release — is accepted here unchanged.
+ */
+export interface QffectPostgresConfig extends Pg.PgPoolConfig, QffectPostgresOptions {}
 
 /** `QffectPostgresConfig` minus `url`, which `layerUrl` supplies as its first argument. */
 export interface QffectPostgresUrlOptions extends Omit<QffectPostgresConfig, 'url'> {}
@@ -48,7 +48,9 @@ const storageLayer = (runMigrations: boolean) =>
 
 const toPgConfig = ({ runMigrations: _runMigrations, ...config }: QffectPostgresConfig): Pg.PgPoolConfig => config
 
-const mapLayerFailures = <E>(layer: Layer.Layer<QffectStorage, E>): Layer.Layer<QffectStorage, QffectStorageError> =>
+const mapLayerFailures = <E, R>(
+  layer: Layer.Layer<QffectStorage, E, R>,
+): Layer.Layer<QffectStorage, QffectStorageError, R> =>
   layer.pipe(
     Layer.catchCause((cause) => {
       const squashed = Cause.squash(cause)
@@ -70,15 +72,35 @@ const mapLayerFailures = <E>(layer: Layer.Layer<QffectStorage, E>): Layer.Layer<
 // No policy layer here: the adapter reads QffectStorageTransientRetryPolicy
 // from the calling fiber per operation, so config-resolved values arrive
 // through `Qffect.layer` (which merges the policy layer into its output).
-const makeLayer = (config: QffectPostgresConfig): Layer.Layer<QffectStorage, QffectStorageError> =>
+const makeOwnedLayer = (config: QffectPostgresConfig): Layer.Layer<QffectStorage, QffectStorageError> =>
   mapLayerFailures(storageLayer(config.runMigrations ?? true).pipe(Layer.provide(Pg.layer(toPgConfig(config)))))
 
 /** PostgreSQL storage adapter, built on `@effect/sql-pg` and Drizzle ORM. */
 export const QffectStoragePostgres = {
-  /** Builds a `QffectStorage` layer from a full `QffectPostgresConfig`. */
-  layerConfig: makeLayer,
-  /** Builds a `QffectStorage` layer from a connection URL plus optional overrides. */
-  layerUrl: (url: Redacted.Redacted, options: QffectPostgresUrlOptions = {}) => makeLayer({ ...options, url }),
+  /**
+   * Builds a `QffectStorage` layer on a `PgClient` provided from context, so
+   * an application already running `@effect/sql-pg` shares its pool instead
+   * of qffect opening a second one. Because the connection belongs to the
+   * application, `runMigrations` defaults to `false` here: the layer
+   * validates the schema on startup and runs no DDL unless asked to.
+   */
+  layer: (options: QffectPostgresOptions = {}): Layer.Layer<QffectStorage, QffectStorageError, Pg.PgClient> =>
+    mapLayerFailures(storageLayer(options.runMigrations ?? false)),
+  /**
+   * Builds a self-contained `QffectStorage` layer that opens its own
+   * connection from a full `QffectPostgresConfig`. Because qffect owns the
+   * connection, `runMigrations` defaults to `true`.
+   */
+  layerConfig: makeOwnedLayer,
+  /**
+   * Builds a self-contained `QffectStorage` layer from a connection URL plus
+   * optional overrides. Because qffect owns the connection, `runMigrations`
+   * defaults to `true`.
+   */
+  layerUrl: (
+    url: Redacted.Redacted,
+    options: QffectPostgresUrlOptions = {},
+  ): Layer.Layer<QffectStorage, QffectStorageError> => makeOwnedLayer({ ...options, url }),
   /**
    * Applies qffect's pending schema migrations and verifies the result.
    * Runs the exact steps the layer would run on startup, so a deploy step
