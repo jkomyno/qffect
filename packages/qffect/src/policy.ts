@@ -1,6 +1,5 @@
 import { Config, ConfigProvider, Context, Duration, Effect, Layer, Schedule, Schema } from 'effect'
 import { InvalidRuntimePolicyError } from './errors'
-import type { RetryPolicy } from './model'
 
 /**
  * Every shared runtime policy, fully resolved. One flat struct so the
@@ -45,14 +44,27 @@ const defaults: QffectRuntimePolicy = {
 // channel — workers and enqueue stay callable with no policy wiring at all.
 
 /**
- * Fallback `RetryPolicy` for jobs whose definition and queue both omit
+ * A retry policy with its delay already parsed. Definitions accept the looser
+ * `Duration.Input` for ergonomics and are validated at layer build; everything
+ * past that boundary — including this fallback reference — carries a real
+ * `Duration` so workers never decode (and never throw on) a delay mid-run.
+ */
+export interface ResolvedRetryPolicy {
+  /** Total number of attempts, including the first run. */
+  readonly attempts: number
+  /** Delay between a failed attempt and the retry becoming due. */
+  readonly delay: Duration.Duration
+}
+
+/**
+ * Fallback retry policy for jobs whose definition and queue both omit
  * `retry`. Override with `Layer.succeed(QffectDefaultJobRetryPolicy, ...)` or
  * `Effect.provideService`.
  */
-export const QffectDefaultJobRetryPolicy: Context.Reference<RetryPolicy> = Context.Reference<RetryPolicy>(
-  'qffect/DefaultJobRetryPolicy',
-  { defaultValue: () => ({ attempts: defaults.defaultJobAttempts, delay: defaults.defaultJobRetryDelay }) },
-)
+export const QffectDefaultJobRetryPolicy: Context.Reference<ResolvedRetryPolicy> =
+  Context.Reference<ResolvedRetryPolicy>('qffect/DefaultJobRetryPolicy', {
+    defaultValue: () => ({ attempts: defaults.defaultJobAttempts, delay: defaults.defaultJobRetryDelay }),
+  })
 
 /**
  * Shared transient retry budget for storage adapters. Override with

@@ -54,6 +54,19 @@ export class InvalidDefinitionError extends Schema.TaggedErrorClass<InvalidDefin
   }
 }
 
+/** Raised when `enqueue` is called with invalid options (e.g. a malformed or negative `delay`). */
+export class InvalidEnqueueOptionsError extends Schema.TaggedErrorClass<InvalidEnqueueOptionsError>()(
+  'InvalidEnqueueOptionsError',
+  {
+    subject: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Invalid enqueue ${this.subject}: ${this.reason}`
+  }
+}
+
 /** Raised when worker runtime configuration would violate durable queue invariants. */
 export class InvalidWorkerOptionsError extends Schema.TaggedErrorClass<InvalidWorkerOptionsError>()(
   'InvalidWorkerOptionsError',
@@ -81,7 +94,7 @@ export class InvalidRuntimePolicyError extends Schema.TaggedErrorClass<InvalidRu
 }
 
 /** Union of all typed errors that can surface from `Qffect.enqueue`. */
-export type QffectEnqueueError = EnqueueInputError | QffectStorageError | UnknownJobError
+export type QffectEnqueueError = EnqueueInputError | InvalidEnqueueOptionsError | QffectStorageError | UnknownJobError
 
 /** Union of all typed errors that can surface from the job worker. */
 export type QffectWorkerError = InvalidWorkerOptionsError | QffectStorageError | UnknownQueueError

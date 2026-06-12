@@ -17,6 +17,7 @@ import { TestClock } from 'effect/testing'
 import {
   EnqueueInputError,
   InvalidDefinitionError,
+  InvalidEnqueueOptionsError,
   InvalidRuntimePolicyError,
   InvalidWorkerOptionsError,
   Qffect,
@@ -113,6 +114,63 @@ describe('Qffect memory runtime', () => {
     }),
   )
 
+  it.effect('rejects retry delays that are not valid non-negative durations when the layer is built', () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<{ delay: Duration.Input; reason: RegExp }> = [
+        { delay: '1 fortnight' as never, reason: /^retry\.delay must be a valid duration/ },
+        { delay: 'Infinity', reason: /^retry\.delay must be finite$/ },
+        { delay: Number.NEGATIVE_INFINITY, reason: /^retry\.delay must be finite$/ },
+        { delay: -1, reason: /^retry\.delay must not be negative$/ },
+      ]
+      yield* Effect.forEach(cases, ({ delay, reason }) =>
+        Effect.gen(function* () {
+          const queue = defineQueue({ name: 'delayed', concurrency: 1, retry: { attempts: 2, delay } })
+          const queueError = yield* Effect.gen(function* () {
+            yield* Qffect
+          }).pipe(
+            Effect.provide(Qffect.layer({ jobs: [], queues: [queue] }).pipe(Layer.provide(QffectStorageMemory))),
+            Effect.flip,
+          )
+          assert.instanceOf(queueError, InvalidDefinitionError)
+          assert.strictEqual(queueError.subject, 'queue delayed')
+          assert.match(queueError.reason, reason)
+
+          const job = defineJob({
+            name: 'test.delayed',
+            queue: PdfQueue,
+            input: Input,
+            retry: { attempts: 2, delay },
+            run: () => Effect.succeed(undefined),
+          })
+          const jobError = yield* Effect.gen(function* () {
+            yield* Qffect
+          }).pipe(Effect.provide(layerFor(job)), Effect.flip)
+          assert.instanceOf(jobError, InvalidDefinitionError)
+          assert.strictEqual(jobError.subject, 'job test.delayed')
+          assert.match(jobError.reason, reason)
+        }),
+      )
+    }),
+  )
+
+  it.effect('rejects invalid enqueue delays with a typed error', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+
+      const malformed = yield* qffect
+        .enqueue(SucceedJob, { value: 'x' }, { delay: '1 fortnight' as never })
+        .pipe(Effect.flip)
+      assert.instanceOf(malformed, InvalidEnqueueOptionsError)
+      assert.strictEqual(malformed.subject, 'delay')
+      assert.match(malformed.reason, /^must be a valid duration/)
+
+      const negative = yield* qffect.enqueue(SucceedJob, { value: 'x' }, { delay: '-5 seconds' }).pipe(Effect.flip)
+      assert.instanceOf(negative, InvalidEnqueueOptionsError)
+      assert.strictEqual(negative.subject, 'delay')
+      assert.strictEqual(negative.reason, 'must not be negative')
+    }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
   it.effect('releases claimed jobs when the worker is interrupted mid-run', () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()
@@ -204,7 +262,7 @@ describe('Qffect memory runtime', () => {
       const heartbeatInterval = yield* QffectHeartbeatInterval
 
       assert.strictEqual(defaultRetry.attempts, 4)
-      assert.strictEqual(Duration.toMillis(defaultRetry.delay ?? Duration.zero), 250)
+      assert.strictEqual(Duration.toMillis(defaultRetry.delay), 250)
       assert.strictEqual(storageRetry.times, 2)
       assert.strictEqual(Duration.toMillis(storageRetry.baseDelay), 500)
       assert.isFalse(storageRetry.jitter)
@@ -344,7 +402,7 @@ describe('Qffect memory runtime', () => {
 
       // Zero is meaningful for the retry delay (retry immediately), and a
       // nanos-backed base delay must pass the budget check, not crash it.
-      assert.strictEqual(Duration.toMillis(defaultRetry.delay ?? Duration.seconds(1)), 0)
+      assert.strictEqual(Duration.toMillis(defaultRetry.delay), 0)
       assert.strictEqual(Duration.toMillis(storageRetry.baseDelay), 0.5)
     }).pipe(
       Effect.provide(

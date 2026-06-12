@@ -154,7 +154,7 @@ Concurrency has two levels:
 Cross-cutting configuration lives in Effect services and references with defaults, overridable globally with layers or locally with `Effect.provideService`:
 
 - `QffectIdGenerator`: `() => Effect.Effect<JobId>`, defaults to a ULID derived from `DateTime.now` (via `uniku/ulid`). The generator reads the Effect clock when invoked.
-- `QffectDefaultJobRetryPolicy`: a `RetryPolicy`, used when neither a job nor its queue declares `retry`. Defaults to one attempt with no retry delay.
+- `QffectDefaultJobRetryPolicy`: a `ResolvedRetryPolicy` (`attempts` plus a parsed `Duration` delay), used when neither a job nor its queue declares `retry`. Defaults to one attempt with no retry delay.
 - `QffectStorageTransientRetryPolicy`: the retry budget durable storage adapters apply to transient infrastructure failures. Defaults to three jittered exponential retries with a one-second base delay. Which failures count as transient stays adapter-owned.
 - `QffectPollInterval`: how long a worker sleeps after a poll that found no due jobs. Defaults to one second. The sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
 - `QffectLeaseDuration`: how long a durable claim stays valid without a heartbeat. Defaults to 30 seconds.

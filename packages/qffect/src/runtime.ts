@@ -7,6 +7,7 @@ import {
   Effect,
   Inspectable,
   Layer,
+  Option,
   Random,
   Ref,
   Schema,
@@ -16,6 +17,7 @@ import {
 import {
   EnqueueInputError,
   InvalidDefinitionError,
+  InvalidEnqueueOptionsError,
   InvalidWorkerOptionsError,
   UnknownJobError,
   UnknownQueueError,
@@ -156,6 +158,27 @@ const validateDefinitions = (options: QffectOptions): Effect.Effect<void, Invali
   return issue === undefined ? Effect.void : Effect.fail(issue)
 }
 
+/**
+ * Why a user-supplied delay is unusable, or `undefined` when it is fine.
+ * `DateTime.addDuration` decodes `Duration.Input` lazily and throws on a
+ * malformed value, so every delay must pass this check at its boundary
+ * (definition validation, enqueue options) before the runtime stores or
+ * schedules with it.
+ */
+const findDelayIssue = (input: Duration.Input): string | undefined => {
+  const decoded = Duration.fromInput(input)
+  if (Option.isNone(decoded)) {
+    return `must be a valid duration, got ${Inspectable.toStringUnknown(input, 0)}`
+  }
+  if (!Duration.isFinite(decoded.value)) {
+    return 'must be finite'
+  }
+  if (Duration.isNegative(decoded.value)) {
+    return 'must not be negative'
+  }
+  return undefined
+}
+
 const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | undefined => {
   const queueNames = new Set<string>()
   for (const queue of options.queues) {
@@ -176,6 +199,12 @@ const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | u
         reason: `retry.attempts must be a positive integer, got ${queue.retry.attempts}`,
       })
     }
+    if (queue.retry?.delay !== undefined) {
+      const delayIssue = findDelayIssue(queue.retry.delay)
+      if (delayIssue !== undefined) {
+        return new InvalidDefinitionError({ subject, reason: `retry.delay ${delayIssue}` })
+      }
+    }
   }
 
   const jobNames = new Set<string>()
@@ -193,6 +222,12 @@ const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | u
         subject,
         reason: `retry.attempts must be a positive integer, got ${job.retry.attempts}`,
       })
+    }
+    if (job.retry?.delay !== undefined) {
+      const delayIssue = findDelayIssue(job.retry.delay)
+      if (delayIssue !== undefined) {
+        return new InvalidDefinitionError({ subject, reason: `retry.delay ${delayIssue}` })
+      }
     }
   }
 
@@ -233,6 +268,14 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
   const definition = yield* ensureRegisteredJob(registry, job.name)
   const encoded = yield* encodeJobInput(definition, input)
 
+  const delay = options?.delay
+  if (delay !== undefined) {
+    const delayIssue = findDelayIssue(delay)
+    if (delayIssue !== undefined) {
+      return yield* new InvalidEnqueueOptionsError({ subject: 'delay', reason: delayIssue })
+    }
+  }
+
   const now = yield* DateTime.now
   const makeJobId = yield* QffectIdGenerator
   const jobId = yield* makeJobId()
@@ -248,7 +291,7 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
       attempt: 1,
       maxAttempts: (yield* resolveRetryPolicy(definition)).attempts,
       enqueuedAt: now,
-      runAt: options?.delay !== undefined ? DateTime.addDuration(now, options.delay) : now,
+      runAt: delay !== undefined ? DateTime.addDuration(now, delay) : now,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : undefined),
     },
   })
@@ -268,7 +311,16 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
 
 /** A job's `retry` overrides its queue's `retry`; the runtime-wide default is the final fallback. */
 const resolveRetryPolicy = Effect.fn('Qffect.resolveRetryPolicy')(function* (job: AnyJobDefinition) {
-  return job.retry ?? job.queue.retry ?? (yield* QffectDefaultJobRetryPolicy)
+  const policy = job.retry ?? job.queue.retry
+  if (policy === undefined) {
+    return yield* QffectDefaultJobRetryPolicy
+  }
+  return {
+    attempts: policy.attempts,
+    // Definition validation already proved this delay decodes, so the unsafe
+    // decode cannot throw here.
+    delay: policy.delay !== undefined ? Duration.fromInputUnsafe(policy.delay) : Duration.zero,
+  }
 })
 
 const formatSchemaIssues = SchemaIssue.makeFormatterStandardSchemaV1()
@@ -550,7 +602,7 @@ const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
 
   const now = yield* DateTime.now
   const delay = (yield* resolveRetryPolicy(job)).delay
-  const nextRunAt = delay !== undefined ? DateTime.addDuration(now, delay) : now
+  const nextRunAt = DateTime.addDuration(now, delay)
   const outcome = yield* storage.retry({
     ...claimFor(record),
     retriedAt: now,

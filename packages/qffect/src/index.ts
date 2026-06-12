@@ -1,6 +1,7 @@
 export {
   EnqueueInputError,
   InvalidDefinitionError,
+  InvalidEnqueueOptionsError,
   InvalidRuntimePolicyError,
   InvalidWorkerOptionsError,
   QffectStorageError,
@@ -35,6 +36,7 @@ export {
   QffectRuntimePolicies,
   QffectStorageTransientRetryPolicy,
   type QffectRuntimePolicy,
+  type ResolvedRetryPolicy,
   type StorageTransientRetryPolicy,
 } from './policy'
 export {
