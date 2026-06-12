@@ -22,7 +22,7 @@ import {
   UnknownJobError,
   UnknownQueueError,
 } from './errors'
-import type { InvalidRuntimePolicyError, QffectEnqueueError, QffectWorkerError } from './errors'
+import type { InvalidRuntimePolicyError, QffectEnqueueError, QffectStorageError, QffectWorkerError } from './errors'
 import { QffectIdGenerator } from './id-generator'
 import { isPermanentFailure } from './model'
 import type {
@@ -44,9 +44,12 @@ import {
   QffectHeartbeatInterval,
   QffectLeaseDuration,
   QffectPollInterval,
+  QffectRetentionMaintenanceInterval,
   QffectRuntimePolicies,
+  QffectTerminalRetentionPolicy,
 } from './policy'
-import type { QueueClaimPolicy, StoredJobRecord } from './storage'
+import type { TerminalRetentionBounds } from './policy'
+import type { PruneStorageResult, QueueClaimPolicy, StoredJobRecord, TerminalStatePruneRequest } from './storage'
 import { QffectStorage, type QffectStorageService } from './storage'
 import type { ClaimedJobRecord } from './storage'
 
@@ -83,6 +86,16 @@ export interface QffectService {
   readonly runWorker: <const Handlers extends ReadonlyArray<AnyJobHandler>>(
     options: WorkerOptions & { readonly handlers: Handlers },
   ) => Effect.Effect<void, QffectWorkerError, JobHandler.Requirements<Handlers[number]>>
+  /**
+   * One terminal-retention maintenance pass: resolves the retention policy
+   * from the calling fiber, computes the cutoffs from Effect's clock, and
+   * prunes through the storage port. Workers run this on the maintenance
+   * cadence; deployments that want cleanup independent of worker lifetimes
+   * can run it from an external scheduler instead — same contract, no ad hoc
+   * SQL against qffect-owned tables. Returns zero counts without touching
+   * storage when retention is fully disabled.
+   */
+  readonly pruneTerminalRecords: Effect.Effect<PruneStorageResult, QffectStorageError>
 }
 
 /**
@@ -102,6 +115,9 @@ export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qff
         processJobs: (workerOptions: WorkerHandlerOptions) => processJobs(registry, storage, workerOptions),
         runWorker: (workerOptions: WorkerHandlerOptions) =>
           Stream.runDrain(processJobs(registry, storage, workerOptions)),
+        pruneTerminalRecords: pruneTerminalRecords(storage).pipe(
+          Effect.map((result) => result ?? { deletedCompleted: 0, deletedFailed: 0 }),
+        ),
       }
     }),
 }) {
@@ -368,6 +384,74 @@ const encodeJobInput = (job: AnyJobDefinition, input: unknown): Effect.Effect<un
     ),
   )
 
+const toStatePruneRequest = (bounds: TerminalRetentionBounds, now: DateTime.Utc): TerminalStatePruneRequest => ({
+  ...(bounds.maxAge !== 'unbounded' ? { before: DateTime.subtractDuration(now, bounds.maxAge) } : undefined),
+  ...(bounds.maxCount !== 'unbounded' ? { maxCount: bounds.maxCount } : undefined),
+})
+
+const hasPruneBounds = (request: TerminalStatePruneRequest): boolean =>
+  request.before !== undefined || request.maxCount !== undefined
+
+/**
+ * One retention pass: cutoffs come from Effect's clock and the policy
+ * references on the calling fiber; adapters only execute the resolved
+ * request. Returns `undefined` without touching storage when retention is
+ * fully disabled — an explicit operator choice, not the default.
+ */
+const pruneTerminalRecords = Effect.fn('Qffect.pruneTerminalRecords')(function* (
+  storage: QffectStorageService,
+): Effect.fn.Return<PruneStorageResult | undefined, QffectStorageError> {
+  const policy = yield* QffectTerminalRetentionPolicy
+  const now = yield* DateTime.now
+  const completed = toStatePruneRequest(policy.completed, now)
+  const failed = toStatePruneRequest(policy.failed, now)
+  if (!hasPruneBounds(completed) && !hasPruneBounds(failed)) {
+    return undefined
+  }
+  const result = yield* storage.pruneTerminalRecords({
+    completed,
+    failed,
+    batchLimit: policy.pruneBatchLimit,
+    now,
+  })
+  yield* Effect.annotateCurrentSpan({
+    'qffect.prune.deleted_completed': result.deletedCompleted,
+    'qffect.prune.deleted_failed': result.deletedFailed,
+  })
+  return result
+})
+
+/**
+ * Runs a retention pass when the maintenance cadence has elapsed since the
+ * last one, surfacing it as a `worker.pruned` event — the stream stays the
+ * one observability surface for everything a worker does. The first pass
+ * becomes due one cadence interval after the worker starts. Returns no
+ * events when the cadence has not elapsed or retention is fully disabled.
+ */
+const runDueMaintenance = Effect.fn('Qffect.runDueMaintenance')(function* (
+  storage: QffectStorageService,
+  lastMaintenanceAt: Ref.Ref<DateTime.Utc>,
+): Effect.fn.Return<readonly WorkerEvent[], QffectStorageError> {
+  const interval = yield* QffectRetentionMaintenanceInterval
+  const now = yield* DateTime.now
+  const last = yield* Ref.get(lastMaintenanceAt)
+  if (DateTime.Order(now, DateTime.addDuration(last, interval)) < 0) {
+    return []
+  }
+  yield* Ref.set(lastMaintenanceAt, now)
+  const result = yield* pruneTerminalRecords(storage)
+  if (result === undefined) {
+    return []
+  }
+  return [
+    {
+      type: 'worker.pruned',
+      deletedCompleted: result.deletedCompleted,
+      deletedFailed: result.deletedFailed,
+    },
+  ]
+})
+
 const processJobs = (
   registry: Registry,
   storage: QffectStorageService,
@@ -388,6 +472,7 @@ const processJobs = (
       // after `worker.idle` has already been emitted. Consumers pulling a finite
       // number of events (e.g. Stream.take under TestClock) never wait on it.
       const wasIdle = yield* Ref.make(false)
+      const lastMaintenanceAt = yield* Ref.make(yield* DateTime.now)
 
       // Each poll claims up to `concurrency` due jobs and runs them as a
       // stream, so a job's events surface as soon as that job settles instead
@@ -397,14 +482,18 @@ const processJobs = (
         if (yield* Ref.getAndSet(wasIdle, false)) {
           yield* Effect.sleep(yield* QffectPollInterval)
         }
+        const maintenanceEvents = yield* runDueMaintenance(storage, lastMaintenanceAt)
         const claimed = yield* claimDueJobs(storage, queues, concurrency, workerId)
         if (claimed.length === 0) {
           yield* Ref.set(wasIdle, true)
-          return Stream.fromIterable([idleEvent])
+          return Stream.fromIterable([...maintenanceEvents, idleEvent])
         }
-        return Stream.fromIterable(claimed).pipe(
-          Stream.mapEffect((record) => runClaimedJob(handlers, storage, record), { concurrency, unordered: true }),
-          Stream.flattenIterable,
+        return Stream.concat(
+          Stream.fromIterable(maintenanceEvents),
+          Stream.fromIterable(claimed).pipe(
+            Stream.mapEffect((record) => runClaimedJob(handlers, storage, record), { concurrency, unordered: true }),
+            Stream.flattenIterable,
+          ),
         )
       })
 

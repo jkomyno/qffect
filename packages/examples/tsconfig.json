@@ -4,7 +4,7 @@
   "compilerOptions": {
     // Disable emitting file from a compilation.
     "noEmit": true,
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2023", "DOM"],
     "types": ["node"]
   },
   "references": [

@@ -16,8 +16,9 @@
 - Failures keep their types. A job's typed error channel drives retries; a defect fails the job immediately; an interruption releases the claim without consuming an attempt; an expected error marked as a [permanent failure](#permanent-failures) opts out of its remaining retries.
 - Workers are `Stream`s of lifecycle events, so tests, CLIs, and dashboards observe the exact same events the managed worker drains.
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
-- Idempotent enqueue: a key scoped per job name dedupes work, and re-enqueueing reports the existing job instead of creating a twin.
-- Runtime policies (poll interval, lease duration, heartbeat cadence, retry budgets) resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
+- Idempotent enqueue: a key scoped per job name dedupes work while the original record is retained, and re-enqueueing reports the existing job instead of creating a twin.
+- Bounded terminal retention: completed and failed records are pruned by age and by a count backstop on a worker maintenance cadence, so the queue table does not grow forever. Defaults are production-safe; disabling retention is an explicit operator choice.
+- Runtime policies (poll interval, lease duration, heartbeat cadence, retry budgets, retention bounds) resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
 - A worker's memory is bounded by its concurrency, not by the backlog: each poll claims at most `concurrency` jobs and holds one decoded payload per running job. With a durable adapter, the backlog lives in storage.
 - ESM-only, three entrypoints, and a core whose only runtime dependency is `uniku`. `effect` is a peer, so your application owns the one copy of Effect.
 
@@ -147,6 +148,7 @@ Enqueueing is typed against the contract alone, so an enqueue-only process regis
 | `job.failed`    | Terminal failure, carrying a serializable `JobFailure` (`expected` \| `defect` \| `interrupted`).               |
 | `job.lost`      | This worker no longer owns the claim: `stale-claim` (another worker reclaimed it) or `unknown-job` (see below). |
 | `worker.idle`   | A poll claimed nothing on the selected queues: nothing due, or no free queue capacity.                          |
+| `worker.pruned` | A terminal-retention maintenance pass ran; `deletedCompleted` and `deletedFailed` count the deleted records.    |
 
 Each poll claims up to the worker's concurrency, and a job's events surface as soon as that job settles rather than after the whole batch. `unknown-job` means the worker claimed a job name outside its registry and released the claim, so a better-matched worker can pick it up; such a claim surfaces as a single `job.lost` event with no `job.claimed` or `job.started` before it.
 
@@ -202,6 +204,29 @@ const enqueueOnce = Effect.gen(function* () {
 })
 ```
 
+A key deduplicates **while the original job record is retained**: terminal records are subject to the [retention policy](#terminal-record-retention) below, and once the record is pruned the key may be used again. A duplicate enqueued before pruning reports `idempotent`; one enqueued after starts a fresh job.
+
+## Terminal record retention
+
+Completed and failed records are no longer claimable work; keeping every one forever would grow the queue table and its indexes without bound. qffect prunes them with a policy that bounds each terminal state two ways:
+
+- **Age** is the operative knob and the user-facing contract: how long a failure stays inspectable and an idempotency key stays deduplicating. It applies uniformly per record. Defaults: completed records are kept for 24 hours, failed records for 7 days.
+- **Count** is a global hard backstop per state — when a state exceeds it, eviction is oldest-first across all job names, because under storage pressure bounding the table wins over fairness between job names. The default is deliberately large: 1,000,000 records per state. Sustained overflow past the backstop shortens the effective age window.
+
+Every worker runs a maintenance pass on the retention cadence (every minute by default), deleting at most the batch limit per state and pass (1,000 by default) so cleanup never monopolizes the database. Each pass surfaces on the worker event stream as `worker.pruned` with the deleted counts. Because enforcement is periodic, the operational bound between passes is the configured count plus one cadence interval of throughput.
+
+Deployments that want cleanup independent of worker lifetimes can run the same pass from an external scheduler through the `Qffect` service — same storage contract, no ad hoc SQL against qffect-owned tables:
+
+```ts
+const maintenance = Effect.gen(function* () {
+  const qffect = yield* Qffect
+  const { deletedCompleted, deletedFailed } = yield* qffect.pruneTerminalRecords
+  yield* Effect.log(`pruned ${deletedCompleted} completed and ${deletedFailed} failed records`)
+})
+```
+
+Every bound is configurable through the [environment variables](#configuration) below or the `QffectTerminalRetentionPolicy` and `QffectRetentionMaintenanceInterval` references. Setting a bound to `unbounded` disables that dimension; setting all four to `unbounded` disables retention entirely — an explicit operator choice, not the library's production posture. Pruning never touches `queued` or `running` records and is idempotent across concurrent workers.
+
 ## Concurrency
 
 Concurrency has two levels:
@@ -221,6 +246,8 @@ Cross-cutting configuration lives in Effect services and references with default
 - `QffectPollInterval`: how long a worker sleeps after a poll that found no due jobs. Defaults to one second. The sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
 - `QffectLeaseDuration`: how long a durable claim stays valid without a heartbeat. Defaults to 30 seconds.
 - `QffectHeartbeatInterval`: how often a worker extends active durable claims while a job runs. Defaults to 10 seconds.
+- `QffectTerminalRetentionPolicy`: age and count bounds for completed and failed records plus the per-pass batch limit. Defaults to the bounded [retention policy](#terminal-record-retention) above.
+- `QffectRetentionMaintenanceInterval`: how often a worker runs the retention maintenance pass. Defaults to one minute.
 
 `Qffect.layer` installs `QffectRuntimePolicies.layerConfig`, which reads these environment variables from `process.env` (storage adapters pick the values up from the calling fiber at operation time):
 
@@ -234,8 +261,14 @@ Cross-cutting configuration lives in Effect services and references with default
 | `QFFECT_POLL_INTERVAL`                      | `1 second`   |
 | `QFFECT_LEASE_DURATION`                     | `30 seconds` |
 | `QFFECT_HEARTBEAT_INTERVAL`                 | `10 seconds` |
+| `QFFECT_RETENTION_COMPLETED_MAX_AGE`        | `24 hours`   |
+| `QFFECT_RETENTION_COMPLETED_MAX_COUNT`      | `1000000`    |
+| `QFFECT_RETENTION_FAILED_MAX_AGE`           | `7 days`     |
+| `QFFECT_RETENTION_FAILED_MAX_COUNT`         | `1000000`    |
+| `QFFECT_RETENTION_PRUNE_BATCH_LIMIT`        | `1000`       |
+| `QFFECT_RETENTION_MAINTENANCE_INTERVAL`     | `1 minute`   |
 
-Missing variables use built-in defaults. Present but malformed values fail policy layer construction, as do values that break a cross-policy invariant: `heartbeatInterval` must stay shorter than `leaseDuration`, and the worst-case storage retry budget must fit inside their difference. Tests and embedding applications can resolve the same schema against an explicit Effect `ConfigProvider` with `QffectRuntimePolicies.layerProvider(provider)`.
+The four `QFFECT_RETENTION_*_MAX_*` bounds also accept the literal `unbounded` to disable that dimension explicitly. Missing variables use built-in defaults. Present but malformed values fail policy layer construction, as do values that break a cross-policy invariant: `heartbeatInterval` must stay shorter than `leaseDuration`, and the worst-case storage retry budget must fit inside their difference. Tests and embedding applications can resolve the same schema against an explicit Effect `ConfigProvider` with `QffectRuntimePolicies.layerProvider(provider)`.
 
 ```ts
 import { DateTime, Duration, Effect, Layer } from 'effect'
@@ -343,9 +376,11 @@ Claims select due jobs with `FOR UPDATE SKIP LOCKED`, ordered by due time and en
 
 ### Writing your own
 
-Adapters implement the `QffectStorage` port: `enqueue`, a lease-aware `claim`, `heartbeat`, `complete`, `retry`, `fail`, and `release` over `StoredJobRecord`. The required state transition for each method is documented on `QffectStorageService`.
+Adapters implement the `QffectStorage` port: `enqueue`, a lease-aware `claim`, `heartbeat`, `complete`, `retry`, `fail`, `release`, and the `pruneTerminalRecords` maintenance operation over `StoredJobRecord`. The required state transition for each method is documented on `QffectStorageService`.
 
 The split of responsibilities is deliberate. The runtime owns settlement: it decides whether a failure retries or fails terminally and computes the next attempt number for `retry`. The adapter owns claim-time recovery: when `claim` meets a `running` record whose lease expired, it increments the attempt on reclaim, or fails the record with an `interrupted` failure once attempts are exhausted. Every settlement write is conditional on the claim's lease token, so a stale worker cannot complete, retry, fail, or release a record that another worker has reclaimed. Adapters must not leak infrastructure types into domain modules.
+
+Retention follows the same split: the runtime resolves the policy and computes cutoff timestamps from Effect's clock, and the adapter only executes the resolved request — it never reads configuration or calls database-local time functions to decide eligibility. `pruneTerminalRecords` must never delete `queued` or `running` records, must evict count overflow oldest-first across job names, and must release the idempotency key of every record it deletes.
 
 ## Development
 

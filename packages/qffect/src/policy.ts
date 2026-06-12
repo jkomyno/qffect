@@ -15,6 +15,36 @@ export interface QffectRuntimePolicy {
   readonly pollInterval: Duration.Duration
   readonly leaseDuration: Duration.Duration
   readonly heartbeatInterval: Duration.Duration
+  readonly retentionCompletedMaxAge: Duration.Duration | 'unbounded'
+  readonly retentionCompletedMaxCount: number | 'unbounded'
+  readonly retentionFailedMaxAge: Duration.Duration | 'unbounded'
+  readonly retentionFailedMaxCount: number | 'unbounded'
+  readonly retentionPruneBatchLimit: number
+  readonly retentionMaintenanceInterval: Duration.Duration
+}
+
+/**
+ * Retention bounds for one terminal state (ADR-0018). The age bound is the
+ * operative, per-record contract: how long a failure stays inspectable and an
+ * idempotency key stays deduplicating. The count bound is a global hard
+ * backstop per state — when it triggers, eviction is oldest-first across all
+ * job names. `'unbounded'` disables a bound; disabling both is an explicit
+ * operator opt-out, not the production default.
+ */
+export interface TerminalRetentionBounds {
+  readonly maxAge: Duration.Duration | 'unbounded'
+  readonly maxCount: number | 'unbounded'
+}
+
+/**
+ * The qffect-owned terminal retention policy: separate bounds for completed
+ * and failed records, plus the per-state batch limit one maintenance pass may
+ * delete, so a cleanup pass never monopolizes the database.
+ */
+export interface TerminalRetentionPolicy {
+  readonly completed: TerminalRetentionBounds
+  readonly failed: TerminalRetentionBounds
+  readonly pruneBatchLimit: number
 }
 
 /**
@@ -37,6 +67,18 @@ const defaults: QffectRuntimePolicy = {
   pollInterval: Duration.seconds(1),
   leaseDuration: Duration.seconds(30),
   heartbeatInterval: Duration.seconds(10),
+  // ADR-0018: the production posture is bounded by both age and count.
+  // Ages are the operative knobs (failures stay inspectable longer than
+  // successes); counts are deliberately large emergency backstops.
+  retentionCompletedMaxAge: Duration.hours(24),
+  retentionCompletedMaxCount: 1_000_000,
+  retentionFailedMaxAge: Duration.days(7),
+  retentionFailedMaxCount: 1_000_000,
+  retentionPruneBatchLimit: 1_000,
+  // Enforcement is periodic, so the operational bound between passes is the
+  // count backstop plus one cadence interval of throughput — the default
+  // cadence keeps that slack small relative to the backstop.
+  retentionMaintenanceInterval: Duration.minutes(1),
 }
 
 // Each policy is a `Context.Reference`, not a `Context.Service`: a reference
@@ -107,6 +149,30 @@ export const QffectHeartbeatInterval: Context.Reference<Duration.Duration> = Con
   { defaultValue: () => defaults.heartbeatInterval },
 )
 
+/**
+ * Terminal retention bounds for completed and failed records. Override with
+ * `Layer.succeed(QffectTerminalRetentionPolicy, ...)` or
+ * `Effect.provideService`.
+ */
+export const QffectTerminalRetentionPolicy: Context.Reference<TerminalRetentionPolicy> =
+  Context.Reference<TerminalRetentionPolicy>('qffect/TerminalRetentionPolicy', {
+    defaultValue: () => ({
+      completed: { maxAge: defaults.retentionCompletedMaxAge, maxCount: defaults.retentionCompletedMaxCount },
+      failed: { maxAge: defaults.retentionFailedMaxAge, maxCount: defaults.retentionFailedMaxCount },
+      pruneBatchLimit: defaults.retentionPruneBatchLimit,
+    }),
+  })
+
+/**
+ * How often a worker runs the terminal retention maintenance pass. Override
+ * with `Layer.succeed(QffectRetentionMaintenanceInterval, ...)` or
+ * `Effect.provideService`.
+ */
+export const QffectRetentionMaintenanceInterval: Context.Reference<Duration.Duration> =
+  Context.Reference<Duration.Duration>('qffect/RetentionMaintenanceInterval', {
+    defaultValue: () => defaults.retentionMaintenanceInterval,
+  })
+
 /** The `Schedule` a storage adapter runs its transient retries on. */
 export const makeStorageTransientRetrySchedule = (
   policy: StorageTransientRetryPolicy,
@@ -128,6 +194,11 @@ const nonNegative = Schema.makeFilter<Duration.Duration>(
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0))
 const PositiveDuration = Schema.DurationFromString.check(finite, positive)
 const NonNegativeDuration = Schema.DurationFromString.check(finite, nonNegative)
+
+// Retention bounds accept the literal `unbounded` to disable one dimension —
+// an explicit operator opt-out, never a fallback for a malformed value.
+const PositiveDurationOrUnbounded = Schema.Union([PositiveDuration, Schema.Literal('unbounded')])
+const PositiveIntOrUnbounded = Schema.Union([PositiveInt, Schema.Literal('unbounded')])
 
 // `Config.withDefault` fills *missing* keys only: a present-but-malformed
 // value fails layer construction instead of silently falling back to the
@@ -152,6 +223,24 @@ const RuntimePolicyConfig: Config.Config<QffectRuntimePolicy> = Config.all({
   leaseDuration: Config.schema(PositiveDuration, 'LEASE_DURATION').pipe(Config.withDefault(defaults.leaseDuration)),
   heartbeatInterval: Config.schema(PositiveDuration, 'HEARTBEAT_INTERVAL').pipe(
     Config.withDefault(defaults.heartbeatInterval),
+  ),
+  retentionCompletedMaxAge: Config.schema(PositiveDurationOrUnbounded, 'RETENTION_COMPLETED_MAX_AGE').pipe(
+    Config.withDefault(defaults.retentionCompletedMaxAge),
+  ),
+  retentionCompletedMaxCount: Config.schema(PositiveIntOrUnbounded, 'RETENTION_COMPLETED_MAX_COUNT').pipe(
+    Config.withDefault(defaults.retentionCompletedMaxCount),
+  ),
+  retentionFailedMaxAge: Config.schema(PositiveDurationOrUnbounded, 'RETENTION_FAILED_MAX_AGE').pipe(
+    Config.withDefault(defaults.retentionFailedMaxAge),
+  ),
+  retentionFailedMaxCount: Config.schema(PositiveIntOrUnbounded, 'RETENTION_FAILED_MAX_COUNT').pipe(
+    Config.withDefault(defaults.retentionFailedMaxCount),
+  ),
+  retentionPruneBatchLimit: Config.schema(PositiveInt, 'RETENTION_PRUNE_BATCH_LIMIT').pipe(
+    Config.withDefault(defaults.retentionPruneBatchLimit),
+  ),
+  retentionMaintenanceInterval: Config.schema(PositiveDuration, 'RETENTION_MAINTENANCE_INTERVAL').pipe(
+    Config.withDefault(defaults.retentionMaintenanceInterval),
   ),
 }).pipe(Config.nested('QFFECT'))
 
@@ -199,6 +288,12 @@ const resolvePolicyLayer = Effect.gen(function* () {
     Layer.succeed(QffectPollInterval, policy.pollInterval),
     Layer.succeed(QffectLeaseDuration, policy.leaseDuration),
     Layer.succeed(QffectHeartbeatInterval, policy.heartbeatInterval),
+    Layer.succeed(QffectTerminalRetentionPolicy, {
+      completed: { maxAge: policy.retentionCompletedMaxAge, maxCount: policy.retentionCompletedMaxCount },
+      failed: { maxAge: policy.retentionFailedMaxAge, maxCount: policy.retentionFailedMaxCount },
+      pruneBatchLimit: policy.retentionPruneBatchLimit,
+    }),
+    Layer.succeed(QffectRetentionMaintenanceInterval, policy.retentionMaintenanceInterval),
   )
 })
 

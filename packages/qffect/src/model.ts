@@ -150,7 +150,8 @@ export type JobFailure =
  * `JobFailure`), or `job.lost` (the claim went stale mid-run). A claim for a
  * job name outside this worker's registry is released and surfaces as a
  * single `job.lost` event instead. `worker.idle` marks a poll that claimed
- * nothing.
+ * nothing. `worker.pruned` reports a terminal-retention maintenance pass and
+ * how many completed and failed records it deleted.
  */
 export type WorkerEvent =
   | {
@@ -201,6 +202,11 @@ export type WorkerEvent =
   | {
       readonly type: 'worker.idle'
       readonly queueNames: readonly string[]
+    }
+  | {
+      readonly type: 'worker.pruned'
+      readonly deletedCompleted: number
+      readonly deletedFailed: number
     }
 
 /** Tuning for one worker stream. */

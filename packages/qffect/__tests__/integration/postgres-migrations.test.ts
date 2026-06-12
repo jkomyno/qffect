@@ -22,6 +22,13 @@ const SharedClientMigratingLayer = QffectStoragePostgres.layer({ runMigrations: 
 
 const version1Checksum = '6bd3db6659c173c45ccd36c617108be356bc7332cc429c5668a4f6c2ea69d5fc'
 const version1Description = 'create the qffect_jobs table and its claim and idempotency indexes'
+const version2Checksum = 'ca0520454482fda5ee1ad376428eabc39b21bdbdb4d74b214fa7e088c72e3c86'
+const version2Description = 'add partial retention indexes over terminal record timestamps'
+
+const expectedLedger = [
+  { version: 1, checksum: version1Checksum, description: version1Description },
+  { version: 2, checksum: version2Checksum, description: version2Description },
+]
 
 const dropSchema = Effect.gen(function* () {
   const pg = yield* Pg.PgClient
@@ -73,7 +80,7 @@ describe('QffectStoragePostgres schema migrations', () => {
       yield* QffectStoragePostgres.validateSchema()
 
       const ledger = yield* readLedger
-      assert.deepStrictEqual(ledger, [{ version: 1, checksum: version1Checksum, description: version1Description }])
+      assert.deepStrictEqual(ledger, expectedLedger)
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -108,6 +115,24 @@ describe('QffectStoragePostgres schema migrations', () => {
     }).pipe(Effect.provide(PgLayer)),
   )
 
+  it.effect('validateSchema reports a database stuck at version 1 as behind this release', () =>
+    Effect.gen(function* () {
+      const pg = yield* Pg.PgClient
+      // A deployment that applied only the first artifact (ADR-0013's
+      // multi-version path): startup must fail naming the pending version
+      // instead of running retention cleanup against an unindexed table.
+      const [initial] = QffectStoragePostgres.migrations
+      assertDefined(initial)
+      yield* pg.unsafe(initial.sql)
+
+      const error = yield* QffectStoragePostgres.validateSchema().pipe(Effect.flip)
+
+      assert.strictEqual(error.operation, 'validate schema')
+      assert.include(error.message, 'behind this qffect release')
+      assert.include(error.message, 'migration version 2')
+    }).pipe(Effect.provide(PgLayer)),
+  )
+
   it.effect('migrate adopts ledgers written by releases that predate checksum tracking', () =>
     Effect.gen(function* () {
       const pg = yield* Pg.PgClient
@@ -122,7 +147,7 @@ describe('QffectStoragePostgres schema migrations', () => {
       yield* QffectStoragePostgres.validateSchema()
 
       const ledger = yield* readLedger
-      assert.deepStrictEqual(ledger, [{ version: 1, checksum: version1Checksum, description: version1Description }])
+      assert.deepStrictEqual(ledger, expectedLedger)
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -139,7 +164,7 @@ describe('QffectStoragePostgres schema migrations', () => {
       yield* QffectStoragePostgres.validateSchema()
 
       const ledger = yield* readLedger
-      assert.deepStrictEqual(ledger, [{ version: 1, checksum: version1Checksum, description: version1Description }])
+      assert.deepStrictEqual(ledger, expectedLedger)
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -211,7 +236,7 @@ describe('QffectStoragePostgres schema migrations', () => {
       yield* QffectStoragePostgres.validateSchema()
 
       const ledger = yield* readLedger
-      assert.deepStrictEqual(ledger, [{ version: 1, checksum: version1Checksum, description: version1Description }])
+      assert.deepStrictEqual(ledger, expectedLedger)
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -269,7 +294,7 @@ describe('QffectStoragePostgres schema migrations', () => {
       assert.deepStrictEqual(result, { jobId: record.jobId, outcome: 'enqueued' })
 
       const ledger = yield* readLedger.pipe(Effect.provide(PgLayer))
-      assert.deepStrictEqual(ledger, [{ version: 1, checksum: version1Checksum, description: version1Description }])
+      assert.deepStrictEqual(ledger, expectedLedger)
     }),
   )
 })

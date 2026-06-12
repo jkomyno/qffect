@@ -113,7 +113,7 @@ describe('QffectStoragePostgres', () => {
         order by version
       `
 
-      assert.deepStrictEqual(versions, [{ version: 1 }])
+      assert.deepStrictEqual(versions, [{ version: 1 }, { version: 2 }])
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -467,6 +467,150 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(later, '3 minutes'),
       })
       assert.isUndefined(exhausted)
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('prunes terminal records by age and count without touching live records', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const claim = (jobId: string, leaseToken: string) =>
+        storage.claim({
+          queues: [{ name: TestQueue.name, concurrency: 1 }],
+          now: fixed,
+          workerId: 'prune-worker',
+          leaseToken,
+          leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
+        })
+      const addTerminal = (jobId: string, state: 'completed' | 'failed', terminalAt: DateTime.Utc) =>
+        Effect.gen(function* () {
+          yield* storage.enqueue({ record: makeRecord(jobId) })
+          const claimed = yield* claim(jobId, `lease-${jobId}`)
+          assert.strictEqual(claimed?.jobId, jobId)
+          const settlement = { jobId, workerId: 'prune-worker', leaseToken: `lease-${jobId}` }
+          const outcome = yield* state === 'completed'
+            ? storage.complete({ ...settlement, completedAt: terminalAt })
+            : storage.fail({
+                ...settlement,
+                failedAt: terminalAt,
+                failure: { kind: 'expected', message: 'prune test', error: { _tag: 'PruneTest' } },
+              })
+          assert.strictEqual(outcome, 'applied')
+        })
+
+      const minute = (minutes: number) => DateTime.addDuration(fixed, `${minutes} minutes`)
+      yield* addTerminal('prune-completed-old', 'completed', minute(1))
+      yield* addTerminal('prune-completed-new', 'completed', minute(10))
+      yield* addTerminal('prune-failed-a', 'failed', minute(1))
+      yield* addTerminal('prune-failed-b', 'failed', minute(2))
+      yield* addTerminal('prune-failed-c', 'failed', minute(3))
+      yield* storage.enqueue({ record: makeRecord('prune-queued') })
+      const running = yield* claim('prune-queued', 'lease-running')
+      assert.strictEqual(running?.jobId, 'prune-queued')
+
+      // Age prunes the old completed record (the cutoff is strictly-before,
+      // so minute(5) keeps minute(10)); the count backstop keeps the single
+      // newest failed record, evicting oldest-first.
+      const result = yield* storage.pruneTerminalRecords({
+        completed: { before: minute(5) },
+        failed: { maxCount: 1 },
+        batchLimit: 10,
+        now: minute(30),
+      })
+      assert.deepStrictEqual(result, { deletedCompleted: 1, deletedFailed: 2 })
+
+      const pg = yield* Pg.PgClient
+      const survivors = yield* pg<{ job_id: string }>`
+        select job_id from qffect_jobs order by job_id
+      `
+      assert.deepStrictEqual(
+        survivors.map((row) => row.job_id),
+        ['prune-completed-new', 'prune-failed-c', 'prune-queued'],
+      )
+
+      const secondPass = yield* storage.pruneTerminalRecords({
+        completed: { before: minute(5) },
+        failed: { maxCount: 1 },
+        batchLimit: 10,
+        now: minute(31),
+      })
+      assert.deepStrictEqual(secondPass, { deletedCompleted: 0, deletedFailed: 0 })
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
+  )
+
+  it.effect('caps prune deletions per state at the batch limit', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      for (const jobId of ['batch-a', 'batch-b', 'batch-c']) {
+        yield* storage.enqueue({ record: makeRecord(jobId) })
+        const claimed = yield* storage.claim({
+          queues: [{ name: TestQueue.name, concurrency: 1 }],
+          now: fixed,
+          workerId: 'prune-worker',
+          leaseToken: `lease-${jobId}`,
+          leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
+        })
+        assert.strictEqual(claimed?.jobId, jobId)
+        yield* storage.complete({
+          jobId,
+          workerId: 'prune-worker',
+          leaseToken: `lease-${jobId}`,
+          completedAt: fixed,
+        })
+      }
+
+      const request = {
+        completed: { before: DateTime.addDuration(fixed, '1 minute') },
+        failed: {},
+        batchLimit: 2,
+        now: later,
+      }
+      const first = yield* storage.pruneTerminalRecords(request)
+      assert.deepStrictEqual(first, { deletedCompleted: 2, deletedFailed: 0 })
+      const second = yield* storage.pruneTerminalRecords(request)
+      assert.deepStrictEqual(second, { deletedCompleted: 1, deletedFailed: 0 })
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('releases idempotency keys when pruning deletes the terminal record', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      yield* storage.enqueue({
+        record: { ...makeRecord('prune-idem'), idempotencyKey: 'prune-key' },
+      })
+      const claimed = yield* storage.claim({
+        queues: [{ name: TestQueue.name, concurrency: 1 }],
+        now: fixed,
+        workerId: 'prune-worker',
+        leaseToken: 'lease-idem',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
+      })
+      assert.strictEqual(claimed?.jobId, 'prune-idem')
+      yield* storage.complete({
+        jobId: 'prune-idem',
+        workerId: 'prune-worker',
+        leaseToken: 'lease-idem',
+        completedAt: fixed,
+      })
+
+      // While the terminal record is retained, the key still deduplicates.
+      const whileRetained = yield* storage.enqueue({
+        record: { ...makeRecord('prune-idem-duplicate'), idempotencyKey: 'prune-key' },
+      })
+      assert.deepStrictEqual(whileRetained, { jobId: 'prune-idem', outcome: 'idempotent' })
+
+      const result = yield* storage.pruneTerminalRecords({
+        completed: { before: later },
+        failed: {},
+        batchLimit: 10,
+        now: later,
+      })
+      assert.strictEqual(result.deletedCompleted, 1)
+
+      // After pruning, the key may be used again (ADR-0018's bounded contract).
+      const afterPrune = yield* storage.enqueue({
+        record: { ...makeRecord('prune-idem-fresh'), idempotencyKey: 'prune-key' },
+      })
+      assert.deepStrictEqual(afterPrune, { jobId: 'prune-idem-fresh', outcome: 'enqueued' })
     }).pipe(Effect.provide(StorageLayer)),
   )
 

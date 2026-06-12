@@ -492,6 +492,9 @@ describe('Qffect memory runtime', () => {
         retry: Effect.fn('ObservingWorkerStorage.retry')(() => Effect.succeed('stale' as const)),
         fail: Effect.fn('ObservingWorkerStorage.fail')(() => Effect.succeed('stale' as const)),
         release: Effect.fn('ObservingWorkerStorage.release')(() => Effect.succeed('stale' as const)),
+        pruneTerminalRecords: Effect.fn('ObservingWorkerStorage.pruneTerminalRecords')(() =>
+          Effect.succeed({ deletedCompleted: 0, deletedFailed: 0 }),
+        ),
       })
       const layer = Qffect.layer({
         jobs: [SucceedJob],
@@ -735,6 +738,9 @@ describe('Qffect memory runtime', () => {
         retry: Effect.fn('StaleSettlementStorage.retry')(() => Effect.succeed('stale' as const)),
         fail: Effect.fn('StaleSettlementStorage.fail')(() => Effect.succeed('stale' as const)),
         release: Effect.fn('StaleSettlementStorage.release')(() => Effect.succeed('stale' as const)),
+        pruneTerminalRecords: Effect.fn('StaleSettlementStorage.pruneTerminalRecords')(() =>
+          Effect.succeed({ deletedCompleted: 0, deletedFailed: 0 }),
+        ),
       })
 
       const layer = Qffect.layer({
@@ -803,6 +809,9 @@ describe('Qffect memory runtime', () => {
             releaseRequest = request
             return 'applied' as const
           }),
+        ),
+        pruneTerminalRecords: Effect.fn('PartialRegistryStorage.pruneTerminalRecords')(() =>
+          Effect.succeed({ deletedCompleted: 0, deletedFailed: 0 }),
         ),
       })
       const layer = Qffect.layer({

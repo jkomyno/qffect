@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNotNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import { DateTime, Effect } from 'effect'
 import { QffectStorageError } from '../errors'
@@ -13,8 +13,11 @@ import {
   type EnqueueStorageRequest,
   type FailStorageRequest,
   type HeartbeatStorageRequest,
+  type PruneStorageRequest,
+  type PruneStorageResult,
   type ReleaseStorageRequest,
   type RetryStorageRequest,
+  type TerminalStatePruneRequest,
 } from '../storage'
 import { catchStorageError, isRetryableStorageCause, toStorageError, transitionResult } from './errors'
 import { decodeClaimedJob, toDbDate, toInsert, toStoredFailure } from './rows'
@@ -291,6 +294,93 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         .pipe(catchStorageError('fail'))
 
       return yield* transitionResult('fail', request.jobId, rows)
+    }),
+
+    pruneTerminalRecords: Effect.fn('QffectStoragePostgres.pruneTerminalRecords')(function* (
+      request: PruneStorageRequest,
+    ): Effect.fn.Return<PruneStorageResult, QffectStorageError> {
+      return yield* db
+        .transaction((tx) => {
+          // One pass per state: age-expired records first, then — oldest-first
+          // across all job names — whatever still exceeds the count backstop,
+          // never more than `batchLimit` deletions per state. Only terminal
+          // rows match the predicates, so live claims are never touched.
+          const pruneState = (
+            state: 'completed' | 'failed',
+            terminalAt: typeof qffectJobs.completedAt,
+            bounds: TerminalStatePruneRequest,
+          ) =>
+            Effect.gen(function* () {
+              let remaining = request.batchLimit
+              let deleted = 0
+
+              if (bounds.before !== undefined && remaining > 0) {
+                const rows = yield* tx
+                  .delete(qffectJobs)
+                  .where(
+                    inArray(
+                      qffectJobs.jobId,
+                      tx
+                        .select({ jobId: qffectJobs.jobId })
+                        .from(qffectJobs)
+                        .where(and(eq(qffectJobs.state, state), lt(terminalAt, toDbDate(bounds.before))))
+                        .orderBy(asc(terminalAt), asc(qffectJobs.jobId))
+                        .limit(remaining),
+                    ),
+                  )
+                  .returning({ jobId: qffectJobs.jobId })
+                deleted += rows.length
+                remaining -= rows.length
+              }
+
+              if (bounds.maxCount !== undefined && remaining > 0) {
+                // Exact count is required to evict oldest-first under the
+                // batch limit. It scans the whole terminal population, but
+                // the partial retention index keeps it an index-only scan.
+                const total = yield* tx.$count(qffectJobs, eq(qffectJobs.state, state))
+                const overflow = total - bounds.maxCount
+                if (overflow > 0) {
+                  const rows = yield* tx
+                    .delete(qffectJobs)
+                    .where(
+                      inArray(
+                        qffectJobs.jobId,
+                        tx
+                          .select({ jobId: qffectJobs.jobId })
+                          .from(qffectJobs)
+                          .where(eq(qffectJobs.state, state))
+                          .orderBy(asc(terminalAt), asc(qffectJobs.jobId))
+                          .limit(Math.min(overflow, remaining)),
+                      ),
+                    )
+                    .returning({ jobId: qffectJobs.jobId })
+                  deleted += rows.length
+                }
+              }
+
+              return deleted
+            })
+
+          return Effect.gen(function* () {
+            // One pass at a time keeps the count-bound math exact when
+            // several workers share the cadence. The lock is try-only:
+            // maintenance runs inline in the poll loop, so a worker that
+            // loses the race skips the pass and keeps claiming jobs instead
+            // of stalling behind the winner — pruning is idempotent, and a
+            // skipped pass is just "less work than requested" (ADR-0018).
+            const lock = yield* tx.execute<{ readonly acquired: boolean }>(
+              sql`select pg_try_advisory_xact_lock(746339, hashtext('qffect-prune')) as acquired`,
+            )
+            if (lock[0]?.acquired !== true) {
+              return { deletedCompleted: 0, deletedFailed: 0 }
+            }
+            const deletedCompleted = yield* pruneState('completed', qffectJobs.completedAt, request.completed)
+            const deletedFailed = yield* pruneState('failed', qffectJobs.failedAt, request.failed)
+            return { deletedCompleted, deletedFailed }
+          })
+        })
+        .pipe(retryTransient)
+        .pipe(catchStorageError('prune terminal records'))
     }),
 
     release: Effect.fn('QffectStoragePostgres.release')(function* (

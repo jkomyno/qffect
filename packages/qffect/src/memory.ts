@@ -1,4 +1,4 @@
-import { DateTime, Effect, Layer } from 'effect'
+import { DateTime, Effect, Layer, Order } from 'effect'
 import { QffectStorageError } from './errors'
 import type { EnqueueResult, JobFailure, JobId } from './model'
 import {
@@ -11,9 +11,12 @@ import {
   type FailStorageRequest,
   type HeartbeatStorageRequest,
   type JobClaim,
+  type PruneStorageRequest,
+  type PruneStorageResult,
   type ReleaseStorageRequest,
   type RetryStorageRequest,
   type StoredJobRecord,
+  type TerminalStatePruneRequest,
 } from './storage'
 
 const clearClaim = (record: StoredJobRecord): StoredJobRecord => {
@@ -38,6 +41,18 @@ const expiredLeaseFailure: JobFailure = {
   kind: 'interrupted',
   message: 'Lease expired before the job settled',
 }
+
+interface TerminalRecord {
+  readonly record: StoredJobRecord
+  readonly terminalAt: DateTime.Utc
+}
+
+// Terminal records oldest-first by terminal timestamp, across all job names;
+// jobId breaks ties deterministically.
+const oldestTerminalFirst: Order.Order<TerminalRecord> = Order.combine(
+  Order.mapInput(DateTime.Order, (entry: TerminalRecord) => entry.terminalAt),
+  Order.mapInput(Order.String, (entry: TerminalRecord) => entry.record.jobId),
+)
 
 /**
  * In-memory storage adapter for tests, demos, and local development.
@@ -191,6 +206,56 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           state: 'queued',
           runAt: request.runAt,
         })),
+      ),
+      pruneTerminalRecords: Effect.fn('QffectStorageMemory.pruneTerminalRecords')((request: PruneStorageRequest) =>
+        Effect.sync((): PruneStorageResult => {
+          const deleteRecord = (record: StoredJobRecord): void => {
+            records.delete(record.jobId)
+            // Deleting a terminal record releases its idempotency key: the
+            // dedup contract is "while the original record is retained".
+            if (record.idempotencyKey !== undefined) {
+              const keys = idempotency.get(record.jobName)
+              if (keys?.get(record.idempotencyKey) === record.jobId) {
+                keys.delete(record.idempotencyKey)
+                if (keys.size === 0) {
+                  idempotency.delete(record.jobName)
+                }
+              }
+            }
+          }
+
+          const pruneState = (state: 'completed' | 'failed', bounds: TerminalStatePruneRequest): number => {
+            if (bounds.before === undefined && bounds.maxCount === undefined) {
+              return 0
+            }
+            const terminal = [...records.values()]
+              .flatMap((record) => {
+                const terminalAt = state === 'completed' ? record.completedAt : record.failedAt
+                return record.state === state && terminalAt !== undefined ? [{ record, terminalAt }] : []
+              })
+              .toSorted(oldestTerminalFirst)
+
+            // Both bounds evict oldest-first from this ordering, so a pass
+            // always deletes a prefix of it: every record strictly before the
+            // age cutoff, or however many the count backstop must shed —
+            // whichever prefix is longer, capped at the batch limit.
+            const before = bounds.before
+            const firstRetainedByAge =
+              before === undefined ? 0 : terminal.findIndex(({ terminalAt }) => DateTime.Order(terminalAt, before) >= 0)
+            const ageVictims = firstRetainedByAge === -1 ? terminal.length : firstRetainedByAge
+            const countVictims = bounds.maxCount === undefined ? 0 : Math.max(0, terminal.length - bounds.maxCount)
+            const victims = terminal.slice(0, Math.min(request.batchLimit, Math.max(ageVictims, countVictims)))
+            for (const { record } of victims) {
+              deleteRecord(record)
+            }
+            return victims.length
+          }
+
+          return {
+            deletedCompleted: pruneState('completed', request.completed),
+            deletedFailed: pruneState('failed', request.failed),
+          }
+        }),
       ),
     })
   }),

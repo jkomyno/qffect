@@ -88,6 +88,33 @@ export interface HeartbeatStorageRequest extends JobClaim {
 }
 
 /**
+ * Retention bounds for one terminal state, already resolved by the runtime —
+ * adapters never read configuration or call database-local time functions to
+ * decide eligibility.
+ */
+export interface TerminalStatePruneRequest {
+  /** Delete records whose terminal timestamp is strictly before this instant. Absent: no age bound. */
+  readonly before?: DateTime.Utc
+  /** Keep at most this many records in the state, evicting oldest-first across job names. Absent: no count bound. */
+  readonly maxCount?: number
+}
+
+export interface PruneStorageRequest {
+  readonly completed: TerminalStatePruneRequest
+  readonly failed: TerminalStatePruneRequest
+  /** Maximum number of records one pass may delete per terminal state, so a pass never monopolizes the database. */
+  readonly batchLimit: number
+  /** The runtime's current instant, for deterministic tests and consistent event timing. */
+  readonly now: DateTime.Utc
+}
+
+/** How many records one pruning pass deleted, by terminal state. */
+export interface PruneStorageResult {
+  readonly deletedCompleted: number
+  readonly deletedFailed: number
+}
+
+/**
  * Storage port for queue adapters. The runtime owns all state-transition
  * decisions; adapters only persist the transitions described on each method.
  */
@@ -124,6 +151,19 @@ export interface QffectStorageService {
    * conditional on the current lease token; the runtime owns the next due time.
    */
   readonly release: (request: ReleaseStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
+  /**
+   * Deletes terminal (`completed` / `failed`) records that fall outside the
+   * supplied retention bounds: first records whose terminal timestamp is
+   * strictly before the state's `before` cutoff, then — oldest-first across
+   * all job names — whatever still exceeds the state's `maxCount`, deleting
+   * at most `batchLimit` records per state in one pass.
+   *
+   * Must never delete `queued` or `running` records. Pruning is idempotent:
+   * concurrent workers or repeated passes may do less work than requested,
+   * but they must not corrupt live claims or settleable records. Deleting a
+   * terminal record releases any idempotency key it held.
+   */
+  readonly pruneTerminalRecords: (request: PruneStorageRequest) => Effect.Effect<PruneStorageResult, QffectStorageError>
 }
 
 /**

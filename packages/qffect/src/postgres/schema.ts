@@ -30,6 +30,12 @@ export const qffectJobs = pgTable(
       .where(sql`${jobs.idempotencyKey} is not null`),
     index('qffect_jobs_claim_queue_due_idx').on(jobs.queueName, jobs.state, jobs.runAt, jobs.enqueuedAt),
     index('qffect_jobs_claim_lease_idx').on(jobs.queueName, jobs.state, jobs.leaseExpiresAt),
+    index('qffect_jobs_completed_retention_idx')
+      .on(jobs.completedAt, jobs.jobId)
+      .where(sql`${jobs.state} = 'completed'`),
+    index('qffect_jobs_failed_retention_idx')
+      .on(jobs.failedAt, jobs.jobId)
+      .where(sql`${jobs.state} = 'failed'`),
   ],
 )
 
@@ -105,6 +111,18 @@ export const migrationSteps: readonly PostgresMigrationStep[] = [
   on qffect_jobs (queue_name, state, lease_expires_at)`,
     ],
   },
+  {
+    version: 2,
+    description: 'add partial retention indexes over terminal record timestamps',
+    statements: [
+      `create index if not exists qffect_jobs_completed_retention_idx
+  on qffect_jobs (completed_at, job_id)
+  where state = 'completed'`,
+      `create index if not exists qffect_jobs_failed_retention_idx
+  on qffect_jobs (failed_at, job_id)
+  where state = 'failed'`,
+    ],
+  },
 ]
 
 /**
@@ -117,6 +135,8 @@ export const requiredRelations: readonly string[] = [
   'qffect_jobs_job_name_idempotency_key_unique',
   'qffect_jobs_claim_queue_due_idx',
   'qffect_jobs_claim_lease_idx',
+  'qffect_jobs_completed_retention_idx',
+  'qffect_jobs_failed_retention_idx',
 ]
 
 export const migrationLock = sql`

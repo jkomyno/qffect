@@ -18,7 +18,10 @@ describe('QffectStoragePostgres.migrations', () => {
   it('keeps shipped migration step checksums frozen', () => {
     assert.deepStrictEqual(
       QffectStoragePostgres.migrations.map(({ version, checksum }) => ({ version, checksum })),
-      [{ version: 1, checksum: '6bd3db6659c173c45ccd36c617108be356bc7332cc429c5668a4f6c2ea69d5fc' }],
+      [
+        { version: 1, checksum: '6bd3db6659c173c45ccd36c617108be356bc7332cc429c5668a4f6c2ea69d5fc' },
+        { version: 2, checksum: 'ca0520454482fda5ee1ad376428eabc39b21bdbdb4d74b214fa7e088c72e3c86' },
+      ],
     )
   })
 
@@ -45,5 +48,15 @@ describe('QffectStoragePostgres.migrations', () => {
     assert.strictEqual(initial.description, 'create the qffect_jobs table and its claim and idempotency indexes')
     assert.include(initial.sql, 'create table if not exists qffect_jobs')
     assert.include(initial.sql, 'create unique index if not exists qffect_jobs_job_name_idempotency_key_unique')
+  })
+
+  it('describes the retention migration', () => {
+    const [, retention] = QffectStoragePostgres.migrations
+    assertDefined(retention)
+    assert.strictEqual(retention.description, 'add partial retention indexes over terminal record timestamps')
+    assert.include(retention.sql, 'create index if not exists qffect_jobs_completed_retention_idx')
+    assert.include(retention.sql, 'create index if not exists qffect_jobs_failed_retention_idx')
+    assert.include(retention.sql, "where state = 'completed'")
+    assert.include(retention.sql, "where state = 'failed'")
   })
 })

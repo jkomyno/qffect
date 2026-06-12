@@ -89,6 +89,8 @@ const formatWorkerEvent = (event: WorkerEvent): string => {
       return `Lost ${event.jobName} ${event.jobId}: ${event.reason}`
     case 'worker.idle':
       return `Worker idle for ${event.queueNames.join(', ')}`
+    case 'worker.pruned':
+      return `Pruned ${event.deletedCompleted} completed and ${event.deletedFailed} failed records`
   }
 
   const exhaustive: never = event
