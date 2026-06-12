@@ -10,5 +10,8 @@ export default defineConfig({
     name: 'integration',
     include: ['__tests__/integration/**/*.test.ts'],
     setupFiles: ['__tests__/setup-policy-env.ts'],
+    // Integration files share one PostgreSQL database, and the migration
+    // suite drops and recreates the schema, so files must not interleave.
+    fileParallelism: false,
   },
 })
