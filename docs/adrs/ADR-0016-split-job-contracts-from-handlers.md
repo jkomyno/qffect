@@ -46,6 +46,42 @@ dependencies. Today an enqueue-only deployment must link every handler and,
 under any design that surfaces handler requirements on `Qffect.layer`, would
 also have to _provide_ every handler dependency it never uses.
 
+### Prior art surveyed
+
+Two established shapes were examined as background; both separate producing
+from consuming, and both pay for it in places this design must not.
+
+The first is a class-per-job API: a job subclasses an abstract class, the
+handler is an `execute` method, and dependencies arrive by constructor
+injection through a single process-wide factory hook. Four properties follow.
+Injection is all-or-nothing — one factory constructs every job class, so one
+faulty wiring affects all jobs and a broken construction surfaces only when
+the worker first pops that job, not at startup. Construction is two-phase —
+the instance is hydrated with payload and context after the constructor runs,
+so dependency wiring and job state initialize at different times under
+different rules. The typed enqueue path is a static method on the handler
+class itself, so a type-safe producer links the handler (and the types of its
+dependencies) anyway; only an untyped name-string path avoids it. And a
+worker that pops a job with no registered class fails that job at pop time —
+per record, at runtime, after claiming it.
+
+The second is a processor-per-queue API: the producer addresses a queue by
+name string with no shared code, and the worker attaches one processor
+function per queue that dispatches on the job's name internally. The
+decoupling is maximal but unchecked: the payload type parameters on producer
+and worker are assertions kept in sync by hand, nothing validates that the
+processor's internal dispatch covers every job name on the queue, and a name
+the dispatch misses falls through — typically completing the job without
+having done anything. Dependencies are closures around the processor, which
+the library's own out-of-process execution mode severs entirely.
+
+The split adopted here keeps what both get right — producers free of handler
+code — while replacing their weak points with checked equivalents:
+per-handler dependency requirements verified by the compiler instead of a
+process-wide factory or closures, an enqueue path that is simultaneously
+typed and handler-free because the contract is data, and handler coverage
+proven per worker at startup instead of discovered per job at runtime.
+
 ## Decision
 
 Split the fused definition into a contract and a handler, and accept handlers
@@ -161,6 +197,24 @@ worse than refusing to start. Coverage failure is a typed
 `InvalidDefinitionError` (or a dedicated `MissingHandlerError`) on the stream
 before any claim is made. If `WorkerOptions.queues` is omitted, the selected
 queues default to the distinct queues of the provided handlers' jobs.
+
+Startup validation deliberately covers only what the worker can know at
+startup. Two distinct mismatches exist and get two distinct mechanisms:
+
+- _Misconfiguration_ — a contract registered in this runtime's `Qffect.layer`
+  has no handler in the worker's list. Knowable before the first poll;
+  refusing to start is strictly better than any per-record reaction, because
+  the operator learns immediately and no claim is wasted.
+- _Deployment skew_ — shared storage holds a record whose `jobName` this
+  runtime's registry does not contain at all (a newer producer enqueued it
+  during a rolling deploy). Not knowable at startup; only discoverable per
+  claimed record. The runtime already handles this correctly today:
+  `runClaimedJob` releases the claim back to `queued` with a poll-interval
+  delay and emits `job.lost` with reason `unknown-job`, instead of failing
+  data this worker is not authoritative enough to interpret. That path is
+  unchanged by this ADR and composes with the new rule: a skewed worker
+  passes startup validation (its own registry is fully covered) and releases
+  the newer jobs for a wider worker to claim.
 
 ### What this enables
 
