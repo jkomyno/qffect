@@ -73,3 +73,12 @@ Assume a correct architecture has no bugs — so every bug is evidence that the 
 Prefer fixes that remove the structural condition that let the bug exist — so this bug and others like it can no longer occur — over patches at the symptom layer (a guard, a special case, or a workaround that leaves the enabling structure in place). Reach for a symptom-layer patch only when the root-cause fix is **provably** infeasible or genuinely belongs in a separate change, never merely because it is larger or harder; when you do, say so and name the root cause you are deferring.
 
 This is a thinking-first rule, not a mandate to refactor on every fix: the root-cause analysis is **always** required; reshaping the architecture to act on it is frequent but conditional on its being the right and feasible move.
+
+### Choosing data structures
+
+Before writing any algorithmic code, stop and name the access pattern the task actually needs — ordered eviction, priority selection, keyed lookup, range scan, FIFO — and pick the data structure whose native operations express it. Hand-rolled imperative passes (nested loops, mutable counters, re-filtering or re-sorting derived state on every call) are a smell that the data is in the wrong shape, not a reason to add more branches.
+
+- Prefer a named, tested structure (heap, ordered index, map keyed by the lookup actually performed) driven by an explicit `Order` over inline comparison logic.
+- Reusable structures live in `packages/qffect/src/util/` with their own unit tests; domain modules consume them, they do not reimplement them.
+- Mirror the storage adapters' shapes: when PostgreSQL needs an index to make an operation efficient, the in-memory adapter usually wants the in-memory analogue of that index (a partial B-tree index ↔ an ordered heap).
+- Maintain derived structures at a single write path so no caller can forget to update them; an index that can drift from the source of truth is a bug class, not a convenience.

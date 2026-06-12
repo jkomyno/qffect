@@ -18,6 +18,7 @@ import {
   type StoredJobRecord,
   type TerminalStatePruneRequest,
 } from './storage'
+import { BinaryHeap, minBinaryHeap } from './util/heap'
 
 const clearClaim = (record: StoredJobRecord): StoredJobRecord => {
   const {
@@ -68,6 +69,25 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
     const records = new Map<JobId, StoredJobRecord>()
     // jobName -> idempotency key -> jobId, so keys are scoped per job name.
     const idempotency = new Map<string, Map<string, JobId>>()
+    // Per-state retention index with the oldest terminal record at the root —
+    // the in-memory analogue of the PostgreSQL partial retention indexes.
+    // Terminal records are insert-only (their only exit is pruning), so the
+    // heaps never hold stale entries: settlement pushes, pruning pops.
+    const terminalIndex = {
+      completed: minBinaryHeap<TerminalRecord>(oldestTerminalFirst),
+      failed: minBinaryHeap<TerminalRecord>(oldestTerminalFirst),
+    }
+
+    // The single write path for records: any transition that lands in a
+    // terminal state is indexed here, so no caller can forget to.
+    const setRecord = (record: StoredJobRecord): void => {
+      records.set(record.jobId, record)
+      if (record.state === 'completed' && record.completedAt !== undefined) {
+        terminalIndex.completed.push({ record, terminalAt: record.completedAt })
+      } else if (record.state === 'failed' && record.failedAt !== undefined) {
+        terminalIndex.failed.push({ record, terminalAt: record.failedAt })
+      }
+    }
 
     const transition = (
       _operation: string,
@@ -88,7 +108,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
         ) {
           return Effect.succeed('stale')
         }
-        records.set(claim.jobId, update(record))
+        setRecord(update(record))
         return Effect.succeed('applied')
       })
 
@@ -117,7 +137,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
             keys.set(key, record.jobId)
             idempotency.set(record.jobName, keys)
           }
-          records.set(record.jobId, record)
+          setRecord(record)
           return Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' })
         }),
       ),
@@ -140,7 +160,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
               continue
             }
             if (record.state === 'running' && record.attempt >= record.maxAttempts) {
-              records.set(record.jobId, {
+              setRecord({
                 ...clearClaim(record),
                 state: 'failed',
                 failedAt: request.now,
@@ -158,7 +178,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
               leaseExpiresAt: request.leaseExpiresAt,
               lastHeartbeatAt: request.now,
             }
-            records.set(claimed.jobId, claimed)
+            setRecord(claimed)
             return claimed
           }
 
@@ -224,36 +244,29 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
             }
           }
 
-          const pruneState = (state: 'completed' | 'failed', bounds: TerminalStatePruneRequest): number => {
-            if (bounds.before === undefined && bounds.maxCount === undefined) {
-              return 0
+          // The heap root is always the oldest terminal record, so eviction
+          // is one comparison per deletion: pop while the root is older than
+          // the age cutoff or the state still exceeds the count backstop,
+          // never more than `batchLimit` per state and pass.
+          const pruneState = (heap: BinaryHeap<TerminalRecord>, bounds: TerminalStatePruneRequest): number => {
+            let deleted = 0
+            while (deleted < request.batchLimit && !heap.isEmpty()) {
+              const oldest = heap.peek()
+              const beyondAge = bounds.before !== undefined && DateTime.Order(oldest.terminalAt, bounds.before) < 0
+              const beyondCount = bounds.maxCount !== undefined && heap.size > bounds.maxCount
+              if (!beyondAge && !beyondCount) {
+                break
+              }
+              heap.pop()
+              deleteRecord(oldest.record)
+              deleted += 1
             }
-            const terminal = [...records.values()]
-              .flatMap((record) => {
-                const terminalAt = state === 'completed' ? record.completedAt : record.failedAt
-                return record.state === state && terminalAt !== undefined ? [{ record, terminalAt }] : []
-              })
-              .toSorted(oldestTerminalFirst)
-
-            // Both bounds evict oldest-first from this ordering, so a pass
-            // always deletes a prefix of it: every record strictly before the
-            // age cutoff, or however many the count backstop must shed —
-            // whichever prefix is longer, capped at the batch limit.
-            const before = bounds.before
-            const firstRetainedByAge =
-              before === undefined ? 0 : terminal.findIndex(({ terminalAt }) => DateTime.Order(terminalAt, before) >= 0)
-            const ageVictims = firstRetainedByAge === -1 ? terminal.length : firstRetainedByAge
-            const countVictims = bounds.maxCount === undefined ? 0 : Math.max(0, terminal.length - bounds.maxCount)
-            const victims = terminal.slice(0, Math.min(request.batchLimit, Math.max(ageVictims, countVictims)))
-            for (const { record } of victims) {
-              deleteRecord(record)
-            }
-            return victims.length
+            return deleted
           }
 
           return {
-            deletedCompleted: pruneState('completed', request.completed),
-            deletedFailed: pruneState('failed', request.failed),
+            deletedCompleted: pruneState(terminalIndex.completed, request.completed),
+            deletedFailed: pruneState(terminalIndex.failed, request.failed),
           }
         }),
       ),
