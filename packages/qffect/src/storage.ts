@@ -37,6 +37,12 @@ export interface StoredJobRecord {
    * linked when a later attempt fails.
    */
   readonly retryPolicy: ResolvedRetryPolicy
+  /**
+   * Claim order within the queue, resolved at enqueue time (ADR-0023): a
+   * signed 32-bit integer where smaller claims earlier. Claim order within a
+   * queue is `(priority, runAt, enqueuedAt, jobId)`, all ascending.
+   */
+  readonly priority: number
   readonly enqueuedAt: DateTime.Utc
   readonly runAt: DateTime.Utc
   readonly idempotencyKey?: string
@@ -148,11 +154,16 @@ export interface QffectStorageService {
    * and due (`runAt <= now`), or `running` with an expired lease — across the
    * requested queues, subject to each queue's remaining durable capacity,
    * flips them to `running` under the supplied lease token, and returns them.
-   * One lease token covers every record of one claim batch; settlement stays
-   * conditional on (`jobId`, `workerId`, `leaseToken`) per record. An expired
-   * `running` record whose attempts are exhausted is failed with an
-   * `interrupted` failure instead of being reclaimed, without consuming
-   * capacity. Returns an empty array when nothing is claimable.
+   * Queues are visited in stable name order; within a queue both claimable
+   * populations compete in `(priority, runAt, enqueuedAt, jobId)` ascending
+   * order (ADR-0023). The `jobId` tiebreak follows each adapter's native
+   * string ordering — code units in memory, database collation in
+   * PostgreSQL — which agree for the default ULID generator. One lease token
+   * covers every record of one claim batch; settlement stays conditional on
+   * (`jobId`, `workerId`, `leaseToken`) per record. An expired `running`
+   * record whose attempts are exhausted is failed with an `interrupted`
+   * failure instead of being reclaimed, without consuming capacity. Returns
+   * an empty array when nothing is claimable.
    */
   readonly claimBatch: (
     request: ClaimBatchStorageRequest,

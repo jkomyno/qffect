@@ -165,7 +165,14 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                       ),
                     ),
                   )
-                  .orderBy(asc(qffectJobs.runAt), asc(qffectJobs.enqueuedAt), asc(qffectJobs.jobId))
+                  .orderBy(
+                    // Claim order within a queue (ADR-0023): smaller priority
+                    // claims earlier, every column ascending.
+                    asc(qffectJobs.priority),
+                    asc(qffectJobs.runAt),
+                    asc(qffectJobs.enqueuedAt),
+                    asc(qffectJobs.jobId),
+                  )
                   .limit(take)
                   .for('update', { skipLocked: true })
 

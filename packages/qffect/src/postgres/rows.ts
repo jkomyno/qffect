@@ -36,6 +36,7 @@ const JobRow = Schema.Struct({
   // requires the snapshot on every one of them — a null here is data loss,
   // not a legacy row, so it fails the decode loudly.
   retryPolicy: ResolvedRetryPolicy,
+  priority: Schema.Int,
   enqueuedAt: Schema.DateTimeUtcFromDate,
   runAt: Schema.DateTimeUtcFromDate,
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromDate),
@@ -91,6 +92,7 @@ const normalizeRow = (row: typeof JobRow.Type): StoredJobRecord => ({
   attempt: row.attempt,
   maxAttempts: row.maxAttempts,
   retryPolicy: row.retryPolicy,
+  priority: row.priority,
   enqueuedAt: row.enqueuedAt,
   runAt: row.runAt,
   ...(row.idempotencyKey !== null ? { idempotencyKey: row.idempotencyKey } : undefined),
@@ -120,6 +122,7 @@ export const toInsert = Effect.fn('QffectStoragePostgres.toInsert')(function* (r
     attempt: record.attempt,
     maxAttempts: record.maxAttempts,
     retryPolicy,
+    priority: record.priority,
     enqueuedAt: toDbDate(record.enqueuedAt),
     runAt: toDbDate(record.runAt),
     idempotencyKey: record.idempotencyKey ?? null,

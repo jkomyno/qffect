@@ -37,6 +37,7 @@ const makeRecord = (
   attempt: 1,
   maxAttempts: 1,
   retryPolicy: { attempts: 1 },
+  priority: 0,
   enqueuedAt: base,
   runAt: base,
   ...(overrides?.idempotencyKey !== undefined ? { idempotencyKey: overrides.idempotencyKey } : undefined),

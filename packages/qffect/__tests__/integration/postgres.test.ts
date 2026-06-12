@@ -13,6 +13,7 @@ import {
 import type { StoredJobRecord } from 'src'
 import { QffectStoragePostgres } from 'src/postgres'
 import { migrate } from 'src/postgres/migrations'
+import { claimsInPriorityOrder, expiredLeasesCompeteInClaimOrder } from '../claim-order-contract'
 
 const databaseUrl =
   process.env.QFFECT_POSTGRES_TEST_DATABASE_URL ?? 'postgres://qffect:qffect@localhost:55432/qffect_test'
@@ -107,6 +108,7 @@ const makeRecord = (jobId: string, maxAttempts = 1): StoredJobRecord => ({
   attempt: 1,
   maxAttempts,
   retryPolicy: { attempts: maxAttempts },
+  priority: 0,
   enqueuedAt: fixed,
   runAt: fixed,
 })
@@ -127,7 +129,7 @@ describe('QffectStoragePostgres', () => {
         order by version
       `
 
-      assert.deepStrictEqual(versions, [{ version: 1 }, { version: 2 }, { version: 3 }])
+      assert.deepStrictEqual(versions, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }])
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -162,6 +164,14 @@ describe('QffectStoragePostgres', () => {
       assert.strictEqual(second.outcome, 'enqueued')
       assert.notStrictEqual(second.jobId, first.jobId)
     }).pipe(Effect.provide(appLayer)),
+  )
+
+  it.effect('claims records in (priority, runAt, enqueuedAt, jobId) order within a queue', () =>
+    claimsInPriorityOrder.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('lets expired-lease records compete with queued records in the same claim order', () =>
+    expiredLeasesCompeteInClaimOrder.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('allows only one concurrent claim for one job', () =>

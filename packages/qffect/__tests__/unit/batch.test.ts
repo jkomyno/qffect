@@ -62,7 +62,11 @@ describe('Qffect batch handlers', () => {
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
-        const enqueued = yield* Effect.forEach(['a', 'b', 'c'], (value) => qffect.enqueue(EmbedJob, { value }))
+        // Same-instant enqueues tie on everything but the random job id tail;
+        // stepping the clock pins the claim order to the enqueue order.
+        const enqueued = yield* Effect.forEach(['a', 'b', 'c'], (value) =>
+          qffect.enqueue(EmbedJob, { value }).pipe(Effect.tap(() => TestClock.adjust(Duration.millis(1)))),
+        )
 
         const events = yield* qffect
           .processJobs({ concurrency: 3, handlers: [EmbedHandler] })
@@ -349,6 +353,7 @@ describe('Qffect batch handlers', () => {
           attempt: 1,
           maxAttempts: 1,
           retryPolicy: { attempts: 1 },
+          priority: 0,
           enqueuedAt: now,
           runAt: now,
         }
@@ -471,6 +476,7 @@ describe('Qffect batch handlers', () => {
         attempt: 1,
         maxAttempts: 1,
         retryPolicy: { attempts: 1 },
+        priority: 0,
         enqueuedAt: now,
         runAt: now,
         workerId: 'worker-a',
@@ -559,7 +565,10 @@ describe('Qffect batch handlers', () => {
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
+        // Stepped so the claim order is the enqueue order, not the random
+        // job id tail of same-instant enqueues.
         yield* qffect.enqueue(RequireJob, { value: 'chunk-1' })
+        yield* TestClock.adjust(Duration.millis(1))
         yield* qffect.enqueue(RequireJob, { value: 'chunk-2' })
 
         // The handler's requirement surfaces on the stream's `R`; providing
@@ -599,8 +608,12 @@ describe('Qffect batch handlers', () => {
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
+        // Stepped so the claim order is the enqueue order, not the random
+        // job id tail of same-instant enqueues.
         yield* qffect.enqueue(GroupedJob, { value: 'g1' })
+        yield* TestClock.adjust(Duration.millis(1))
         yield* qffect.enqueue(SoloJob, { value: 's1' })
+        yield* TestClock.adjust(Duration.millis(1))
         yield* qffect.enqueue(GroupedJob, { value: 'g2' })
 
         const events = yield* qffect
@@ -671,6 +684,7 @@ describe('QffectStorageMemory.claimBatch', () => {
     attempt: 1,
     maxAttempts: 1,
     retryPolicy: { attempts: 1 },
+    priority: 0,
     enqueuedAt: now,
     runAt: now,
   })

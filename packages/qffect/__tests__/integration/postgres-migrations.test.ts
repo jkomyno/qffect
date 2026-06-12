@@ -27,17 +27,28 @@ const version2Checksum = 'ca0520454482fda5ee1ad376428eabc39b21bdbdb4d74b214fa7e0
 const version2Description = 'add partial retention indexes over terminal record timestamps'
 const version3Checksum = '64cd1253dff6b01cf383d03aa6b0791f47426c0e0fc753eb0f2f66198cfda97a'
 const version3Description = 'add the resolved retry policy snapshot column for non-terminal records'
+const version4Checksum = 'e43171d70d5743f7b4ad50d9446e048c316d4f8df1b27509e684a4a7ef86f8dd'
+const version4Description = 'add the priority column and replace the claim index with a priority-aware one'
 
 const expectedLedger = [
   { version: 1, checksum: version1Checksum, description: version1Description },
   { version: 2, checksum: version2Checksum, description: version2Description },
   { version: 3, checksum: version3Checksum, description: version3Description },
+  { version: 4, checksum: version4Checksum, description: version4Description },
 ]
 
 /** Replays the schema a pre-ADR-0019 deployment would have: versions 1 and 2 only. */
 const applyLegacyArtifacts = Effect.gen(function* () {
   const pg = yield* Pg.PgClient
   for (const migration of QffectStoragePostgres.migrations.filter((step) => step.version <= 2)) {
+    yield* pg.unsafe(migration.sql)
+  }
+})
+
+/** Replays the schema a pre-ADR-0023 deployment would have: versions 1 through 3, no priority column. */
+const applyPrePriorityArtifacts = Effect.gen(function* () {
+  const pg = yield* Pg.PgClient
+  for (const migration of QffectStoragePostgres.migrations.filter((step) => step.version <= 3)) {
     yield* pg.unsafe(migration.sql)
   }
 })
@@ -75,6 +86,7 @@ const record: StoredJobRecord = {
   attempt: 1,
   maxAttempts: 1,
   retryPolicy: { attempts: 1 },
+  priority: 0,
   enqueuedAt: fixed,
   runAt: fixed,
 }
@@ -317,6 +329,67 @@ describe('QffectStoragePostgres schema migrations', () => {
       assertInstanceOf(error.reason.cause, Error)
       assert.include(error.reason.cause.message, 'qffect_jobs_retry_policy_required')
     }).pipe(Effect.provide(PgLayer)),
+  )
+
+  it.effect('migration version 4 defaults legacy rows to priority 0 and interleaves them with prioritized rows', () =>
+    Effect.gen(function* () {
+      yield* Effect.gen(function* () {
+        const pg = yield* Pg.PgClient
+        yield* applyPrePriorityArtifacts
+        // A record enqueued by a pre-ADR-0023 release: the priority column
+        // does not exist yet, so its standing is defined by (run_at,
+        // enqueued_at) alone.
+        yield* pg`
+          insert into qffect_jobs (job_id, job_name, queue_name, input, state, attempt, max_attempts, retry_policy, enqueued_at, run_at)
+          values ('legacy-default', ${record.jobName}, ${record.queueName}, '{}'::jsonb, 'queued', 1, 1, '{"attempts": 1}'::jsonb, ${DateTime.toDateUtc(fixed)}, ${DateTime.toDateUtc(fixed)})
+        `
+
+        yield* QffectStoragePostgres.migrate()
+        yield* QffectStoragePostgres.validateSchema()
+
+        // The migrated default is historically exact: the legacy record keeps
+        // exactly the standing it had, now spelled as priority 0.
+        const migrated = yield* pg<{ priority: number }>`
+          select priority from qffect_jobs where job_id = 'legacy-default'
+        `
+        assert.deepStrictEqual(migrated, [{ priority: 0 }])
+      }).pipe(Effect.provide(PgLayer))
+
+      // The storage layer is built only now, after the migration it validates.
+      yield* Effect.gen(function* () {
+        const later = DateTime.addDuration(fixed, '2 minutes')
+        const storage = yield* QffectStorage
+        const prioritized = (jobId: string, priority: number, at: DateTime.Utc): StoredJobRecord => ({
+          ...record,
+          jobId,
+          priority,
+          enqueuedAt: at,
+          runAt: at,
+        })
+        // Despite becoming due two minutes after the legacy record, the
+        // negative priority claims first; the positive one yields to the
+        // legacy default.
+        yield* storage.enqueue({ record: prioritized('priority-ahead', -1, later) })
+        yield* storage.enqueue({ record: prioritized('priority-behind', 1, fixed) })
+
+        const claimed = yield* storage.claimBatch({
+          queues: [{ name: record.queueName, concurrency: 5 }],
+          now: later,
+          workerId: 'legacy-interleave-worker',
+          leaseToken: 'lease-legacy-interleave',
+          leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
+          maxCount: 5,
+        })
+        assert.deepStrictEqual(
+          claimed.map((claimedRecord) => claimedRecord.jobId),
+          ['priority-ahead', 'legacy-default', 'priority-behind'],
+        )
+        assert.deepStrictEqual(
+          claimed.map((claimedRecord) => claimedRecord.priority),
+          [-1, 0, 1],
+        )
+      }).pipe(Effect.provide(SharedClientStorageLayer))
+    }),
   )
 
   it.effect('the layer with runMigrations disabled serves storage once external tooling applied the artifacts', () =>

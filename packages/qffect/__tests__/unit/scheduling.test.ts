@@ -139,8 +139,13 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
+        // Stepped so the claim order is the enqueue order, not the random
+        // job id tail of same-instant enqueues.
         yield* qffect.enqueue(SlowJob, { value: 'slow' })
-        yield* Effect.forEach(['b1', 'b2', 'b3', 'b4', 'b5', 'b6'], (value) => qffect.enqueue(BatchJob, { value }))
+        yield* TestClock.adjust(Duration.millis(1))
+        yield* Effect.forEach(['b1', 'b2', 'b3', 'b4', 'b5', 'b6'], (value) =>
+          qffect.enqueue(BatchJob, { value }).pipe(Effect.tap(() => TestClock.adjust(Duration.millis(1)))),
+        )
 
         // Concurrency 3 with one slot pinned by the slow job: every claim —
         // initial and refill — has two free slots, so `maxSize: 10` never
@@ -266,8 +271,12 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
+        // Stepped so the first claim deterministically takes the fast and
+        // slow records, leaving the extra one to the refill this test pins.
         const fast = yield* qffect.enqueue(FastJob, { value: 'fast' })
+        yield* TestClock.adjust(Duration.millis(1))
         const slow = yield* qffect.enqueue(SlowJob, { value: 'slow' })
+        yield* TestClock.adjust(Duration.millis(1))
         const extra = yield* qffect.enqueue(SlowJob, { value: 'extra' })
 
         const worker = yield* Effect.forkChild(
@@ -459,10 +468,16 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
 
         yield* Deferred.succeed(firstCallGate, void 0)
         const events = yield* Fiber.join(consumer)
-        assert.deepStrictEqual(calls, [
-          ['b1', 'b2'],
-          ['b3', 'b4'],
-        ])
+        // Same-instant enqueues tie claim order up to the random job id
+        // tail, so each call's membership is asserted sorted; the split into
+        // two calls is what this test pins down.
+        assert.deepStrictEqual(
+          calls.map((call) => call.toSorted()),
+          [
+            ['b1', 'b2'],
+            ['b3', 'b4'],
+          ],
+        )
         assert.lengthOf(eventsOfType(events, 'job.completed'), 4)
       }).pipe(Effect.provide(layerFor(GroupJob)))
     }),

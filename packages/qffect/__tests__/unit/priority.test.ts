@@ -1,0 +1,323 @@
+import { assert, describe, it } from '@effect/vitest'
+import { DateTime, Duration, Effect, Layer, Result, Schema, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
+import {
+  InvalidDefinitionError,
+  InvalidEnqueueOptionsError,
+  Qffect,
+  QffectStorage,
+  defineBatchHandler,
+  defineJob,
+  defineQueue,
+} from 'src'
+import type { StoredJobRecord } from 'src'
+import { QffectStorageMemory } from 'src/memory'
+import { claimsInPriorityOrder, expiredLeasesCompeteInClaimOrder } from '../claim-order-contract'
+
+const PriorityQueue = defineQueue({
+  name: 'priority',
+  concurrency: 10,
+})
+
+const Input = Schema.Struct({
+  value: Schema.String,
+})
+
+const fixedEpochMillis = Date.UTC(2026, 5, 13, 0, 0, 0, 0)
+
+const INT32_MIN = -2_147_483_648
+const INT32_MAX = 2_147_483_647
+
+// provideMerge keeps the storage in the layer output, so tests can inspect
+// persisted records through the same memoized adapter instance.
+const layerFor = (...jobs: Parameters<typeof Qffect.layer>[0]['jobs']) =>
+  Qffect.layer({
+    jobs,
+    queues: [PriorityQueue],
+  }).pipe(Layer.provideMerge(QffectStorageMemory))
+
+const makeStoredRecord = (
+  jobId: string,
+  now: DateTime.Utc,
+  options?: { readonly priority?: number; readonly maxAttempts?: number },
+): StoredJobRecord => ({
+  jobId,
+  jobName: 'priority.stored',
+  queueName: PriorityQueue.name,
+  input: { value: jobId },
+  state: 'queued',
+  attempt: 1,
+  maxAttempts: options?.maxAttempts ?? 1,
+  retryPolicy: { attempts: options?.maxAttempts ?? 1 },
+  priority: options?.priority ?? 0,
+  enqueuedAt: now,
+  runAt: now,
+})
+
+const claimRequest = (now: DateTime.Utc, leaseToken: string, maxCount: number) => ({
+  queues: [{ name: PriorityQueue.name, concurrency: PriorityQueue.concurrency }],
+  now,
+  workerId: 'priority-test-worker',
+  leaseToken,
+  leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+  maxCount,
+})
+
+const settlement = (jobId: string, leaseToken: string) => ({
+  jobId,
+  workerId: 'priority-test-worker',
+  leaseToken,
+})
+
+describe('Qffect job priorities (ADR-0023)', () => {
+  it.effect('claims records in (priority, runAt, enqueuedAt, jobId) order within a queue', () =>
+    claimsInPriorityOrder.pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('lets expired-lease records compete with queued records in the same claim order', () =>
+    expiredLeasesCompeteInClaimOrder.pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('resolves the persisted priority as enqueue override, else contract value, else 0', () =>
+    Effect.gen(function* () {
+      const ContractJob = defineJob({
+        name: 'priority.contract',
+        queue: PriorityQueue,
+        input: Input,
+        priority: 3,
+      })
+      const UnmarkedJob = defineJob({ name: 'priority.unmarked', queue: PriorityQueue, input: Input })
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const overridden = yield* qffect.enqueue(ContractJob, { value: 'override' }, { priority: -2 })
+        const fromContract = yield* qffect.enqueue(ContractJob, { value: 'contract' })
+        const fromDefault = yield* qffect.enqueue(UnmarkedJob, { value: 'default' })
+
+        const storage = yield* QffectStorage
+        const now = yield* DateTime.now
+        const claimed = yield* storage.claimBatch(claimRequest(now, 'lease-resolution', 3))
+        assert.deepStrictEqual(
+          claimed.map((record) => record.jobId),
+          [overridden.jobId, fromDefault.jobId, fromContract.jobId],
+        )
+        assert.deepStrictEqual(
+          claimed.map((record) => record.priority),
+          [-2, 0, 3],
+        )
+      }).pipe(Effect.provide(layerFor(ContractJob, UnmarkedJob)))
+    }),
+  )
+
+  it.effect('accepts the int32 boundary values at both declaration sites', () =>
+    Effect.gen(function* () {
+      const EdgeJob = defineJob({
+        name: 'priority.edge',
+        queue: PriorityQueue,
+        input: Input,
+        priority: INT32_MAX,
+      })
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const last = yield* qffect.enqueue(EdgeJob, { value: 'yields-to-everything' })
+        const first = yield* qffect.enqueue(EdgeJob, { value: 'jumps-everything' }, { priority: INT32_MIN })
+
+        const storage = yield* QffectStorage
+        const now = yield* DateTime.now
+        const claimed = yield* storage.claimBatch(claimRequest(now, 'lease-edge', 2))
+        assert.deepStrictEqual(
+          claimed.map((record) => record.jobId),
+          [first.jobId, last.jobId],
+        )
+        assert.deepStrictEqual(
+          claimed.map((record) => record.priority),
+          [INT32_MIN, INT32_MAX],
+        )
+      }).pipe(Effect.provide(layerFor(EdgeJob)))
+    }),
+  )
+
+  it.effect('rejects definition priorities outside the int32 integers when the layer is built', () =>
+    Effect.gen(function* () {
+      yield* Effect.forEach([1.5, Number.NaN, Number.POSITIVE_INFINITY, INT32_MAX + 1, INT32_MIN - 1], (priority) =>
+        Effect.gen(function* () {
+          const InvalidJob = defineJob({ name: 'priority.invalid', queue: PriorityQueue, input: Input, priority })
+          const error = yield* Effect.gen(function* () {
+            yield* Qffect
+          }).pipe(Effect.provide(layerFor(InvalidJob)), Effect.flip)
+
+          assert.instanceOf(error, InvalidDefinitionError)
+          assert.strictEqual(error.subject, 'job priority.invalid')
+          assert.strictEqual(error.reason, `priority must be an integer in the signed 32-bit range, got ${priority}`)
+        }),
+      )
+    }),
+  )
+
+  it.effect('rejects enqueue priority overrides outside the int32 integers with a typed error', () =>
+    Effect.gen(function* () {
+      const ValidJob = defineJob({ name: 'priority.valid', queue: PriorityQueue, input: Input })
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* Effect.forEach([1.5, Number.NaN, Number.NEGATIVE_INFINITY, INT32_MAX + 1, INT32_MIN - 1], (priority) =>
+          Effect.gen(function* () {
+            const error = yield* qffect.enqueue(ValidJob, { value: 'x' }, { priority }).pipe(Effect.flip)
+
+            assert.instanceOf(error, InvalidEnqueueOptionsError)
+            assert.strictEqual(error.subject, 'priority')
+            assert.strictEqual(error.reason, `must be an integer in the signed 32-bit range, got ${priority}`)
+          }),
+        )
+      }).pipe(Effect.provide(layerFor(ValidJob)))
+    }),
+  )
+
+  it.effect('re-enters retried and released records into the claimable order with their persisted priority', () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe('2026-06-13T00:00:00.000Z')
+      const storage = yield* QffectStorage
+
+      yield* storage.enqueue({ record: makeStoredRecord('retried', now, { priority: 5, maxAttempts: 2 }) })
+      const [retriedClaim] = yield* storage.claimBatch(claimRequest(now, 'lease-first', 1))
+      assert.strictEqual(retriedClaim?.jobId, 'retried')
+      yield* storage.retry({
+        jobId: 'retried',
+        workerId: 'priority-test-worker',
+        leaseToken: 'lease-first',
+        retriedAt: now,
+        attempt: 2,
+        runAt: now,
+      })
+
+      yield* storage.enqueue({ record: makeStoredRecord('released', now, { priority: -7 }) })
+      // The fresh negative priority claims ahead of the retried record even
+      // though the retried record re-entered `queued` first.
+      const [releasedClaim] = yield* storage.claimBatch(claimRequest(now, 'lease-second', 1))
+      assert.strictEqual(releasedClaim?.jobId, 'released')
+      yield* storage.release({
+        jobId: 'released',
+        workerId: 'priority-test-worker',
+        leaseToken: 'lease-second',
+        releasedAt: now,
+        runAt: now,
+      })
+
+      yield* storage.enqueue({ record: makeStoredRecord('unmarked', now) })
+
+      const claimed = yield* storage.claimBatch(claimRequest(now, 'lease-final', 3))
+      assert.deepStrictEqual(
+        claimed.map((record) => record.jobId),
+        ['released', 'unmarked', 'retried'],
+      )
+      assert.deepStrictEqual(
+        claimed.map((record) => record.priority),
+        [-7, 0, 5],
+      )
+      // Release consumed no attempt; the retry consumed one.
+      assert.deepStrictEqual(
+        claimed.map((record) => record.attempt),
+        [1, 1, 2],
+      )
+    }).pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('keeps the claimable membership equal to the queued population across every transition', () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe('2026-06-13T00:00:00.000Z')
+      const storage = yield* QffectStorage
+
+      // enqueue: a, b, c, d are queued.
+      for (const jobId of ['a', 'b', 'c', 'd']) {
+        yield* storage.enqueue({ record: makeStoredRecord(jobId, now, { maxAttempts: 2 }) })
+      }
+
+      // claim: a and b leave the queued population.
+      const claimed = yield* storage.claimBatch(claimRequest(now, 'lease-membership', 2))
+      assert.deepStrictEqual(
+        claimed.map((record) => record.jobId),
+        ['a', 'b'],
+      )
+
+      // retry: a re-enters the queued population once.
+      yield* storage.retry({ ...settlement('a', 'lease-membership'), retriedAt: now, attempt: 2, runAt: now })
+      // fail: b settles terminally and never re-enters.
+      yield* storage.fail({
+        ...settlement('b', 'lease-membership'),
+        failedAt: now,
+        failure: { kind: 'expected', message: 'membership test', error: { _tag: 'MembershipTest' } },
+      })
+
+      // claim + release: a leaves and re-enters again.
+      const [reclaimed] = yield* storage.claimBatch(claimRequest(now, 'lease-membership-2', 1))
+      assert.strictEqual(reclaimed?.jobId, 'a')
+      yield* storage.release({
+        jobId: 'a',
+        workerId: 'priority-test-worker',
+        leaseToken: 'lease-membership-2',
+        releasedAt: now,
+        runAt: now,
+      })
+
+      // prune: deleting the terminal record must not disturb the queued population.
+      const pruned = yield* storage.pruneTerminalRecords({
+        completed: {},
+        failed: { before: DateTime.addDuration(now, '1 minute') },
+        batchLimit: 10,
+        now,
+      })
+      assert.deepStrictEqual(pruned, { deletedCompleted: 0, deletedFailed: 1 })
+
+      // The claimable population is exactly the queued records — each one
+      // claimed once, none duplicated by its retry/release round trips, and
+      // the failed record gone for good.
+      const remaining = yield* storage.claimBatch(claimRequest(now, 'lease-membership-3', 10))
+      assert.deepStrictEqual(
+        remaining.map((record) => record.jobId),
+        ['a', 'c', 'd'],
+      )
+      assert.deepStrictEqual(
+        remaining.map((record) => record.attempt),
+        [2, 1, 1],
+      )
+      const drained = yield* storage.claimBatch(claimRequest(now, 'lease-membership-4', 10))
+      assert.deepStrictEqual(drained, [])
+    }).pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('hands a batch call its records in priority order, mixed priorities sharing one call', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      const calls: string[][] = []
+      const BatchJob = defineJob({ name: 'priority.batch', queue: PriorityQueue, input: Input })
+      const BatchHandler = defineBatchHandler(BatchJob, { maxSize: 10 }, ({ items }) =>
+        Effect.sync(() => {
+          calls.push(items.map((item) => item.input.value))
+          return items.map((item) => ({ jobId: item.ctx.jobId, result: Result.void }))
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        // Enqueue times are stepped so the within-priority order is
+        // deterministic; the enqueue order deliberately disagrees with the
+        // priority order.
+        yield* qffect.enqueue(BatchJob, { value: 'low-1' }, { priority: 5 })
+        yield* TestClock.adjust(Duration.millis(1))
+        yield* qffect.enqueue(BatchJob, { value: 'urgent' }, { priority: -1 })
+        yield* TestClock.adjust(Duration.millis(1))
+        yield* qffect.enqueue(BatchJob, { value: 'mid' })
+        yield* TestClock.adjust(Duration.millis(1))
+        yield* qffect.enqueue(BatchJob, { value: 'low-2' }, { priority: 5 })
+
+        yield* qffect.processJobs({ concurrency: 4, handlers: [BatchHandler] }).pipe(Stream.take(12), Stream.runDrain)
+
+        // Priority decides which records are admitted first; the batch is
+        // only the execution shape of records already claimed (ADR-0023), so
+        // one call receives all four records, priority-ordered.
+        assert.deepStrictEqual(calls, [['urgent', 'mid', 'low-1', 'low-2']])
+      }).pipe(Effect.provide(layerFor(BatchJob)))
+    }),
+  )
+})

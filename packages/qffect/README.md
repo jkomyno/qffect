@@ -18,6 +18,7 @@
 - Workers are `Stream`s of lifecycle events, so tests, CLIs, and dashboards observe the exact same events the managed worker drains.
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
 - Idempotent enqueue: a key scoped per job name dedupes work while the original record is retained, and re-enqueueing reports the existing job instead of creating a twin.
+- [Job priorities](#priorities): a signed integer per record where smaller claims earlier (default `0`), declared on the contract or overridden per enqueue, resolved and persisted at enqueue time.
 - Bounded terminal retention: completed and failed records are pruned by age and by a count backstop on a worker maintenance cadence, so the queue table does not grow forever. Defaults are production-safe; disabling retention is an explicit operator choice.
 - Runtime policies (poll interval, lease duration, heartbeat cadence, retry budgets, retention bounds) resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
 - A worker's memory is bounded by its concurrency, not by the backlog: claims are sized to the worker's free slots, so it never holds more than `concurrency` records — and one decoded payload per running job — at a time. With a durable adapter, the backlog lives in storage.
@@ -265,6 +266,30 @@ const enqueueOnce = Effect.gen(function* () {
 ```
 
 A key deduplicates **while the original job record is retained**: terminal records are subject to the [retention policy](#terminal-record-retention) below, and once the record is pruned the key may be used again. A duplicate enqueued before pruning reports `idempotent`; one enqueued after starts a fresh job.
+
+## Priorities
+
+Within one queue, claimable records are claimed in `(priority, runAt, enqueuedAt, jobId)` order, all ascending: **smaller priorities claim earlier**. The default is `0`, so both directions stay expressible — negative priorities jump ahead of unmarked work, positive priorities yield to it. Declare a default on the job contract and override it per enqueue:
+
+```ts
+const SendDigest = defineJob({
+  name: 'email.send-digest',
+  queue: EmailQueue,
+  input: DigestInput,
+  // Bulk work: yields to anything enqueued with the default priority.
+  priority: 10,
+})
+
+const enqueueUrgentDigest = Effect.gen(function* () {
+  const qffect = yield* Qffect
+  // Overrides the contract's priority for this record alone.
+  yield* qffect.enqueue(SendDigest, { userId: 'user_123' }, { priority: -5 })
+})
+```
+
+The effective priority — enqueue override, else contract value, else `0` — is resolved when the record is written and persisted with it, like the retry policy snapshot: redeploying with different definitions never reorders records already stored. Values must be integers in the signed 32-bit range; anything else is rejected with `InvalidDefinitionError` (on a contract) or `InvalidEnqueueOptionsError` (on an override), never clamped or rounded.
+
+Ordering is strict: a steady stream of smaller-priority records starves larger ones for as long as it lasts — that is the declared meaning of the value, not a defect to engineer around. Priorities order records within one queue and never arbitrate between queues; fairness between workloads is what distinct queues with their own concurrency are for.
 
 ## Terminal record retention
 

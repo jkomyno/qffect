@@ -91,6 +91,14 @@ export interface JobDefinition<Name extends string = string, Input = unknown> {
   readonly queue: QueueDefinition
   readonly input: Schema.Codec<Input, unknown, never, never>
   readonly retry?: RetryPolicy
+  /**
+   * Claim order within the queue; smaller claims earlier (ADR-0023). A signed
+   * 32-bit integer, defaulting to `0`: negative priorities jump ahead of
+   * unmarked work, positive priorities yield to it. Ordering is strict — a
+   * steady stream of lower values starves higher ones for as long as it
+   * lasts; fairness between workloads is what distinct queues are for.
+   */
+  readonly priority?: number
 }
 
 /**
@@ -167,6 +175,13 @@ export interface EnqueueOptions {
     /** Deduplication key, scoped per job name. */
     readonly key: string
   }
+  /**
+   * Overrides the contract's `priority` for this record (ADR-0023). The
+   * effective priority — this override, else the contract value, else `0` —
+   * is resolved when the record is written and persisted with it, so
+   * redeploying with different definitions never reorders stored records.
+   */
+  readonly priority?: number
 }
 
 /**
@@ -314,6 +329,7 @@ export interface AnyJobDefinition {
   readonly queue: QueueDefinition
   readonly input: Schema.Codec<unknown, unknown, never, never>
   readonly retry?: RetryPolicy
+  readonly priority?: number
 }
 
 /**

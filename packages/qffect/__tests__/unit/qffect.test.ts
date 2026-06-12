@@ -110,6 +110,7 @@ const makeStoredRecord = (jobId: string, now: DateTime.Utc, maxAttempts = 1): St
   attempt: 1,
   maxAttempts,
   retryPolicy: { attempts: maxAttempts },
+  priority: 0,
   enqueuedAt: now,
   runAt: now,
 })
@@ -942,6 +943,7 @@ describe('Qffect memory runtime', () => {
         attempt: 1,
         maxAttempts: 1,
         retryPolicy: { attempts: 1 },
+        priority: 0,
         enqueuedAt: now,
         runAt: now,
         workerId: 'worker-a',
@@ -1009,6 +1011,7 @@ describe('Qffect memory runtime', () => {
         attempt: 1,
         maxAttempts: 1,
         retryPolicy: { attempts: 1 },
+        priority: 0,
         enqueuedAt: now,
         runAt: now,
         workerId: 'worker-a',

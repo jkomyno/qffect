@@ -90,6 +90,7 @@ describe('Qffect telemetry', () => {
       assert.strictEqual(runSpan?.attributes.get('qffect.job.name'), 'telemetry.succeed')
       assert.strictEqual(runSpan?.attributes.get('qffect.queue.name'), 'telemetry')
       assert.strictEqual(runSpan?.attributes.get('qffect.job.attempt'), 1)
+      assert.strictEqual(runSpan?.attributes.get('qffect.job.priority'), 0)
 
       // No span leaks: everything opened during the run was also closed.
       for (const span of spans) {

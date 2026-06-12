@@ -18,6 +18,7 @@ import {
   type StoredJobRecord,
   type TerminalStatePruneRequest,
 } from './storage'
+import { BucketedMinHeap } from './util/bucket-heap'
 import { BinaryHeap, minBinaryHeap } from './util/heap'
 
 const clearClaim = (record: StoredJobRecord): StoredJobRecord => {
@@ -33,10 +34,6 @@ const clearClaim = (record: StoredJobRecord): StoredJobRecord => {
 
 const hasActiveLease = (record: StoredJobRecord, now: DateTime.Utc): boolean =>
   record.leaseExpiresAt !== undefined && DateTime.Order(record.leaseExpiresAt, now) > 0
-
-const isClaimable = (record: StoredJobRecord, now: DateTime.Utc): boolean =>
-  (record.state === 'queued' && DateTime.Order(record.runAt, now) <= 0) ||
-  (record.state === 'running' && !hasActiveLease(record, now))
 
 const expiredLeaseFailure: JobFailure = {
   kind: 'interrupted',
@@ -61,6 +58,22 @@ const oldestTerminalFirst: Order.Order<TerminalRecord> = Order.combine(
   Order.mapInput(Order.String, (entry: TerminalRecord) => entry.record.jobId),
 )
 
+// In-bucket order of the claim index: earliest due record first, with the
+// enqueue time and job id breaking ties deterministically.
+const earliestDueFirst: Order.Order<StoredJobRecord> = Order.combineAll([
+  Order.mapInput(DateTime.Order, (record: StoredJobRecord) => record.runAt),
+  Order.mapInput(DateTime.Order, (record: StoredJobRecord) => record.enqueuedAt),
+  Order.mapInput(Order.String, (record: StoredJobRecord) => record.jobId),
+])
+
+// Claim order within a queue (ADR-0023): smaller priority claims earlier,
+// every column ascending. Both claimable populations — due queued records
+// and expired-lease running records — compete in this one order.
+const claimOrder: Order.Order<StoredJobRecord> = Order.combine(
+  Order.mapInput(Order.Number, (record: StoredJobRecord) => record.priority),
+  earliestDueFirst,
+)
+
 /**
  * In-memory storage adapter for tests, demos, and local development.
  *
@@ -71,7 +84,8 @@ const oldestTerminalFirst: Order.Order<TerminalRecord> = Order.combine(
 export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
   QffectStorage,
   Effect.sync(() => {
-    // Map iteration preserves insertion order, which doubles as FIFO claim order.
+    // The record map is the source of truth; claim order lives in the
+    // per-queue claim index below.
     const records = new Map<JobId, StoredJobRecord>()
     // jobName -> idempotency key -> jobId, so keys are scoped per job name.
     const idempotency = new Map<string, Map<string, JobId>>()
@@ -83,12 +97,31 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
       completed: minBinaryHeap<TerminalRecord>(oldestTerminalFirst),
       failed: minBinaryHeap<TerminalRecord>(oldestTerminalFirst),
     }
+    // Per-queue claim index — the in-memory analogue of the PostgreSQL claim
+    // index (ADR-0023): priority buckets ascending, each a min heap over
+    // queued records by (runAt, enqueuedAt, jobId). Records leave `queued`
+    // only through claiming (and pruning never touches it), so membership
+    // cannot drift from the record map: enqueue/retry/release push, claiming
+    // pops, nothing else writes.
+    const claimIndex = new Map<string, BucketedMinHeap<StoredJobRecord>>()
+    const claimIndexFor = (queueName: string): BucketedMinHeap<StoredJobRecord> => {
+      const existing = claimIndex.get(queueName)
+      if (existing !== undefined) {
+        return existing
+      }
+      const index = new BucketedMinHeap<StoredJobRecord>((record) => record.priority, earliestDueFirst)
+      claimIndex.set(queueName, index)
+      return index
+    }
 
-    // The single write path for records: any transition that lands in a
-    // terminal state is indexed here, so no caller can forget to.
+    // The single write path for records: any transition that lands in
+    // `queued` or in a terminal state is indexed here, so no caller can
+    // forget to.
     const setRecord = (record: StoredJobRecord): void => {
       records.set(record.jobId, record)
-      if (record.state === 'completed' && record.completedAt !== undefined) {
+      if (record.state === 'queued') {
+        claimIndexFor(record.queueName).push(record)
+      } else if (record.state === 'completed' && record.completedAt !== undefined) {
         terminalIndex.completed.push({ record, terminalAt: record.completedAt })
       } else if (record.state === 'failed' && record.failedAt !== undefined) {
         terminalIndex.failed.push({ record, terminalAt: record.failedAt })
@@ -149,35 +182,40 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
       ),
       claimBatch: Effect.fn('QffectStorageMemory.claimBatch')((request: ClaimBatchStorageRequest) =>
         Effect.sync((): readonly ClaimedJobRecord[] => {
-          // Remaining claimable slots per requested queue, after running jobs.
-          const capacity = new Map(request.queues.map((queue) => [queue.name, queue.concurrency] as const))
+          // Queues are visited in stable name order, mirroring the PostgreSQL
+          // adapter: priorities order records within one queue and never
+          // arbitrate between queues (ADR-0023). Deduplicated by name (last
+          // entry wins, like the capacity map) so each queue's expired
+          // snapshot below is consumed exactly once.
+          const queues = [...new Map(request.queues.map((queue) => [queue.name, queue] as const)).values()].toSorted(
+            (left, right) => left.name.localeCompare(right.name),
+          )
+
+          // One pass over the record map serves both `running` populations:
+          // active leases consume their queue's capacity, expired ones become
+          // that queue's reclaim candidates. Expired-lease reclaim keeps this
+          // linear scan — the population exists only after crashes and stays
+          // small by construction — but its candidates compete in the same
+          // claim order as the queued index walk; only the index shape
+          // differs (ADR-0023).
+          const capacity = new Map(queues.map((queue) => [queue.name, queue.concurrency] as const))
+          const expiredByQueue = new Map<string, StoredJobRecord[]>()
           for (const record of records.values()) {
-            if (record.state === 'running' && hasActiveLease(record, request.now) && capacity.has(record.queueName)) {
+            if (record.state !== 'running' || !capacity.has(record.queueName)) {
+              continue
+            }
+            if (hasActiveLease(record, request.now)) {
               capacity.set(record.queueName, (capacity.get(record.queueName) ?? 0) - 1)
+            } else {
+              const candidates = expiredByQueue.get(record.queueName) ?? []
+              candidates.push(record)
+              expiredByQueue.set(record.queueName, candidates)
             }
           }
-
+          const isDue = (record: StoredJobRecord): boolean => DateTime.Order(record.runAt, request.now) <= 0
           const claimed: ClaimedJobRecord[] = []
-          for (const record of records.values()) {
-            if (claimed.length >= request.maxCount) {
-              break
-            }
-            const remaining = capacity.get(record.queueName)
-            if (remaining === undefined || remaining <= 0) {
-              continue
-            }
-            if (!isClaimable(record, request.now)) {
-              continue
-            }
-            if (record.state === 'running' && record.attempt >= record.maxAttempts) {
-              setRecord({
-                ...clearClaim(record),
-                state: 'failed',
-                failedAt: request.now,
-                failure: expiredLeaseFailure,
-              })
-              continue
-            }
+
+          const claim = (record: StoredJobRecord): void => {
             const { failure: _failure, ...claimable } = record
             const claimedRecord: ClaimedJobRecord = {
               ...claimable,
@@ -189,8 +227,44 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
               lastHeartbeatAt: request.now,
             }
             setRecord(claimedRecord)
-            capacity.set(record.queueName, remaining - 1)
             claimed.push(claimedRecord)
+          }
+
+          for (const queue of queues) {
+            let remaining = capacity.get(queue.name) ?? 0
+            const expired = (expiredByQueue.get(queue.name) ?? []).toSorted(claimOrder)
+            const index = claimIndexFor(queue.name)
+            let expiredAt = 0
+
+            while (remaining > 0 && claimed.length < request.maxCount) {
+              const queuedNext = index.peekFirst(isDue)
+              const expiredNext = expired[expiredAt]
+              const candidate =
+                queuedNext !== undefined && (expiredNext === undefined || claimOrder(queuedNext, expiredNext) <= 0)
+                  ? queuedNext
+                  : expiredNext
+              if (candidate === undefined) {
+                break
+              }
+              if (candidate === queuedNext) {
+                index.popFirst(isDue)
+              } else {
+                expiredAt += 1
+                if (candidate.attempt >= candidate.maxAttempts) {
+                  // Expired leases whose attempts are exhausted fail here;
+                  // they consume neither capacity nor a slot of `maxCount`.
+                  setRecord({
+                    ...clearClaim(candidate),
+                    state: 'failed',
+                    failedAt: request.now,
+                    failure: expiredLeaseFailure,
+                  })
+                  continue
+                }
+              }
+              claim(candidate)
+              remaining -= 1
+            }
           }
 
           return claimed

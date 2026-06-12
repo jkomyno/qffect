@@ -17,6 +17,10 @@ export const qffectJobs = pgTable(
     // migration version 3; the version-3 check constraint requires it on
     // every non-terminal record, and the runtime always writes it.
     retryPolicy: jsonb('retry_policy'),
+    // The version-4 default is historically exact for pre-priority records:
+    // every one of them had equal standing, which `0` reproduces precisely
+    // under the existing (run_at, enqueued_at) tiebreak (ADR-0023).
+    priority: integer('priority').notNull().default(0),
     enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).notNull(),
     runAt: timestamp('run_at', { withTimezone: true }).notNull(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
@@ -32,7 +36,13 @@ export const qffectJobs = pgTable(
     uniqueIndex('qffect_jobs_job_name_idempotency_key_unique')
       .on(jobs.jobName, jobs.idempotencyKey)
       .where(sql`${jobs.idempotencyKey} is not null`),
-    index('qffect_jobs_claim_queue_due_idx').on(jobs.queueName, jobs.state, jobs.runAt, jobs.enqueuedAt),
+    index('qffect_jobs_claim_queue_priority_due_idx').on(
+      jobs.queueName,
+      jobs.state,
+      jobs.priority,
+      jobs.runAt,
+      jobs.enqueuedAt,
+    ),
     index('qffect_jobs_claim_lease_idx').on(jobs.queueName, jobs.state, jobs.leaseExpiresAt),
     index('qffect_jobs_completed_retention_idx')
       .on(jobs.completedAt, jobs.jobId)
@@ -180,6 +190,23 @@ end
 $qffect$`,
     ],
   },
+  {
+    version: 4,
+    description: 'add the priority column and replace the claim index with a priority-aware one',
+    statements: [
+      // ADR-0023: the default is historically exact, not invented data —
+      // every pre-priority record had equal standing, and `0` with the
+      // existing (run_at, enqueued_at) tiebreak reproduces that standing
+      // precisely, so no ADR-0019-style drain guard is needed.
+      `alter table qffect_jobs add column if not exists priority integer not null default 0`,
+      `create index if not exists qffect_jobs_claim_queue_priority_due_idx
+  on qffect_jobs (queue_name, state, priority, run_at, enqueued_at)`,
+      // A healing replay re-runs every step in order, so version 1 rebuilds
+      // the old claim index just for this drop to remove it again — wasted
+      // work, but forced by checksum freezing, and it converges.
+      `drop index if exists qffect_jobs_claim_queue_due_idx`,
+    ],
+  },
 ]
 
 /**
@@ -190,7 +217,7 @@ $qffect$`,
 export const requiredRelations: readonly string[] = [
   'qffect_jobs',
   'qffect_jobs_job_name_idempotency_key_unique',
-  'qffect_jobs_claim_queue_due_idx',
+  'qffect_jobs_claim_queue_priority_due_idx',
   'qffect_jobs_claim_lease_idx',
   'qffect_jobs_completed_retention_idx',
   'qffect_jobs_failed_retention_idx',

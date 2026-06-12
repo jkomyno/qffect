@@ -225,6 +225,21 @@ const validateWorkerTiming = Effect.fn('Qffect.validateWorkerTiming')(function* 
   }
 })
 
+// The bounds of PostgreSQL's `integer` column type: priorities outside them
+// could not round-trip through the durable adapter exactly.
+const INT32_MIN = -2_147_483_648
+const INT32_MAX = 2_147_483_647
+
+/**
+ * Why a user-supplied priority is unusable, or `undefined` when it is fine.
+ * Rejected, never clamped or rounded (ADR-0023): int32 keeps both adapters
+ * exact and free of float comparison edge cases.
+ */
+const findPriorityIssue = (priority: number): string | undefined =>
+  Number.isInteger(priority) && priority >= INT32_MIN && priority <= INT32_MAX
+    ? undefined
+    : `must be an integer in the signed 32-bit range, got ${priority}`
+
 /**
  * Rejects misconfigured definitions when the layer is built, so the runtime
  * never has to reinterpret them (e.g. by clamping a non-positive concurrency).
@@ -270,6 +285,12 @@ const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | u
       const retryIssue = findRetryPolicyIssue(job.retry)
       if (retryIssue !== undefined) {
         return new InvalidDefinitionError({ subject, reason: `retry.${retryIssue}` })
+      }
+    }
+    if (job.priority !== undefined) {
+      const priorityIssue = findPriorityIssue(job.priority)
+      if (priorityIssue !== undefined) {
+        return new InvalidDefinitionError({ subject, reason: `priority ${priorityIssue}` })
       }
     }
   }
@@ -319,11 +340,24 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
     }
   }
 
+  const priorityOverride = options?.priority
+  if (priorityOverride !== undefined) {
+    const priorityIssue = findPriorityIssue(priorityOverride)
+    if (priorityIssue !== undefined) {
+      return yield* new InvalidEnqueueOptionsError({ subject: 'priority', reason: priorityIssue })
+    }
+  }
+
   const now = yield* DateTime.now
   const makeJobId = yield* QffectIdGenerator
   const jobId = yield* makeJobId()
   const idempotencyKey = options?.idempotency?.key
   const retryPolicy = yield* resolveRetryPolicy(definition)
+  // The whole precedence chain — enqueue override, contract value, `0` — is
+  // consumed here and persisted with the record (ADR-0023), the same
+  // resolution moment as the retry snapshot: redeploying with different
+  // definitions never reorders records already stored.
+  const priority = priorityOverride ?? definition.priority ?? 0
 
   const result = yield* storage.enqueue({
     record: {
@@ -335,6 +369,7 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
       attempt: 1,
       maxAttempts: retryPolicy.attempts,
       retryPolicy,
+      priority,
       enqueuedAt: now,
       runAt: delay !== undefined ? DateTime.addDuration(now, delay) : now,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : undefined),
@@ -1263,12 +1298,14 @@ const jobSpanAttributes = (record: {
   readonly jobName: string
   readonly queueName: string
   readonly attempt?: number
+  readonly priority?: number
   readonly idempotencyKey?: string
 }): Record<string, unknown> => ({
   'qffect.job.id': record.jobId,
   'qffect.job.name': record.jobName,
   'qffect.queue.name': record.queueName,
   ...(record.attempt !== undefined ? { 'qffect.job.attempt': record.attempt } : undefined),
+  ...(record.priority !== undefined ? { 'qffect.job.priority': record.priority } : undefined),
   ...(record.idempotencyKey !== undefined ? { 'qffect.job.idempotency_key': record.idempotencyKey } : undefined),
 })
 
