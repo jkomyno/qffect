@@ -73,6 +73,7 @@ Effect.runPromise(program.pipe(Effect.provide(AppLayer)))
 
 - [`packages/qffect`](packages/qffect): the published package; queue definitions, runtime service, in-memory storage adapter, and PostgreSQL storage adapter.
 - [`packages/examples`](packages/examples): private workspace package with example job definitions, a runnable demo, and integration tests.
+- [`COMPARISON.md`](./COMPARISON.md): feature comparison against other TypeScript queue libraries.
 - [`docs/adrs`](docs/adrs): architecture decision records, from the high-level Effect API (ADR-0007) to runtime policies through Effect Config (ADR-0012).
 - [`docs/vendoring.md`](docs/vendoring.md): provenance and refresh process for the vendored references.
 - `vendor/effect`, `vendor/drizzle-orm`: read-only source references for the pinned dependency versions, kept as git submodules. A plain clone skips them; they are never imported.

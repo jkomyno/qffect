@@ -40,8 +40,9 @@ The current runtime stays intentionally small: a single-process worker runtime p
 
 ## Public Documentation
 
-- Do not name external inspiration repositories in public docs, ADRs, comments, examples, issues, or release notes.
+- Do not name external inspiration repositories as inspiration or provenance in public docs, ADRs, comments, examples, issues, or release notes.
 - It is fine to name direct dependencies and vendored references when documenting provenance or dependency decisions.
+- It is fine to name other queue libraries in factual feature comparisons; `COMPARISON.md` is the home for those, and its claims must stay verifiable against the named versions.
 - Keep public docs focused on `qffect`'s product decisions, constraints, and user-facing tradeoffs.
 
 ## Verification
