@@ -50,7 +50,7 @@ const program = Effect.gen(function* () {
 
 - Constructors: `Config.string`, `nonEmptyString`, `number`, `finite`, `int`, `port`, `boolean`, `url`, `date`, `duration`, `logLevel`, `redacted`, `literal`/`literals` — all shortcuts for `Config.schema(...)` — plus `succeed`/`fail` for constants and forced failures.
 - `Config.boolean` accepts `true/false`, `yes/no`, `on/off`, `1/0`, `y/n`.
-- `Config.withDefault` and `Config.option` only apply on **missing data**. A present-but-invalid value (e.g. `PORT=abc`) still fails — this is deliberate, so typos are not silently masked by defaults.
+- `Config.withDefault` and `Config.option` only apply on **missing data**. A present-but-invalid value (e.g. `PORT=abc`) still fails — this is deliberate, so typos are not silently masked by defaults. Caveat: "missing data" is judged from the schema issue tree, so for JSON-decoded values, missing keys _inside_ the document also count — see the trap below.
 - `Config.orElse((error) => Config.succeed(...))` catches **all** config errors, including validation failures.
 - v3 → v4: `Config.array`, `Config.hashMap`, `Config.secret` are gone. Use `Config.schema` with the `Config.Array(...)` / `Config.Record(...)` schema helpers, and `Config.redacted` for secrets.
 
@@ -111,6 +111,39 @@ const program = Effect.gen(function* () {
 
 - Reusable schema values for config: `Config.Port` (int 1–65535), `Config.Boolean`, `Config.LogLevel`, `Config.Array(item, { separator? })`, `Config.Record(key, value, { separator?, keyValueSeparator? })` — the latter two also decode flat strings like `"a,b,c"` and `"k1=v1,k2=v2"`.
 - Schema v4 is a full rewrite; before using other Schema APIs read `vendor/effect/migration/schema.md`.
+
+### Trap: `withDefault` swallows malformed JSON config values
+
+`Config.withDefault` falls back whenever the failure consists **only of missing-data issues** (`MissingKey`, missing `AnyOf` members). After `Schema.fromJsonString`, a present-but-structurally-wrong value — a JSON document missing a required key, or a tagged union whose discriminant matches no member — fails with exactly those issues, indistinguishable from "env var absent". The deployment misconfiguration is silently masked by the default (verified against beta.78).
+
+```ts
+import { Config, Effect, Option, Schema } from 'effect'
+
+const Endpoint = Schema.Struct({
+  url: Schema.String,
+  timeoutMillis: Schema.Number,
+})
+
+// TRAP: ENDPOINT='{"address":"..."}' (wrong keys) decodes with MissingKey
+// issues inside the JSON document, so withDefault silently yields undefined
+// instead of failing the misconfigured deployment.
+const trap = Config.schema(Schema.fromJsonString(Endpoint), 'ENDPOINT').pipe(Config.withDefault(undefined))
+
+// FIX: probe the variable's presence first; decode only when it exists, so
+// the default covers exactly "variable absent" and any present value must
+// decode or fail.
+const decodeEndpoint = Schema.decodeUnknownEffect(Schema.fromJsonString(Endpoint))
+
+const endpoint: Config.Config<typeof Endpoint.Type | undefined> = Config.option(Config.string('ENDPOINT')).pipe(
+  Config.mapOrFail((raw) =>
+    Option.isNone(raw)
+      ? Effect.succeed(undefined)
+      : decodeEndpoint(raw.value).pipe(Effect.mapError((error) => new Config.ConfigError(error))),
+  ),
+)
+```
+
+Flat constructors (`Config.port`, `Config.boolean`, `Config.schema` on a non-JSON codec) are unaffected: their issues sit on the env var itself, so present-but-invalid still fails.
 
 ### ConfigProvider: swapping config sources (tests, .env, directories)
 

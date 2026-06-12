@@ -34,7 +34,7 @@ const program = Effect.gen(function* () {
 
 - v3 → v4: `Config` and `ConfigProvider` are core `"effect"` modules. The primary v4 API is `Config.schema` — the full Schema toolkit (checks, transformations, unions) now works for config. Shortcuts survive: `Config.string/number/boolean/int/port/url/date/duration/logLevel/redacted(name?)`.
 - v3 `Effect.config(cfg)` is gone — just `yield*` the config, or call `cfg.parse(provider)` for an explicit provider.
-- `Config.withDefault(x)` / `Config.option` only kick in for **missing data**; validation errors (wrong type, out of range) still fail. Use `Config.orElse` to swallow everything.
+- `Config.withDefault(x)` / `Config.option` only kick in for **missing data**; validation errors (wrong type, out of range) still fail. Use `Config.orElse` to swallow everything. Beware `Schema.fromJsonString` values: keys missing _inside_ the JSON document also count as missing data, so a present-but-malformed value silently falls back — see "Trap: `withDefault` swallows malformed JSON config values" in [platform.md](platform.md).
 - Source precedence (defaults → file → env) is a provider concern, not a manual deep-merge: compose with `ConfigProvider.orElse(primary, fallback)` or install fallbacks via `ConfigProvider.layerAdd`. Provider sources (`fromEnv`, `fromDotEnv`, `fromUnknown`, `fromDir`) and their layering are covered in [platform.md](platform.md).
 - `Config.nested("db")` scopes keys under a prefix; with `fromEnv` that means `DB_`-prefixed vars.
 
