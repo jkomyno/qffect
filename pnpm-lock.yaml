@@ -155,9 +155,6 @@ importers:
 
   packages/qffect:
     dependencies:
-      effect:
-        specifier: 'catalog:'
-        version: 4.0.0-beta.78
       uniku:
         specifier: 'catalog:'
         version: 0.0.12
@@ -171,6 +168,9 @@ importers:
       drizzle-orm:
         specifier: 'catalog:'
         version: 1.0.0-rc.4-5d5b77c(@effect/sql-pg@4.0.0-beta.78(effect@4.0.0-beta.78))(effect@4.0.0-beta.78)(pg@8.21.0)
+      effect:
+        specifier: 'catalog:'
+        version: 4.0.0-beta.78
 
 packages:
 
