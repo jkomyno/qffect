@@ -2,7 +2,7 @@
 
 - Date: 2026-06-12
 - Status: Accepted
-- Amends: [ADR-0007](./ADR-0007-define-high-level-effect-api.md)
+- Amends: [ADR-0007](./ADR-0007-define-high-level-effect-api.md), [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)
 
 ## Context
 

@@ -1,7 +1,7 @@
 # ADR-0006: Set the initial durable queue architecture posture
 
 - Date: 2026-06-10
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md) (PostgreSQL durable storage)
 
 ## Context
 
