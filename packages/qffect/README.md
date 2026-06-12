@@ -226,7 +226,7 @@ Cross-cutting configuration lives in Effect services and references with default
 
 | Variable                                    | Default      |
 | ------------------------------------------- | ------------ |
-| `QFFECT_DEFAULT_JOB_ATTEMPTS`               | `1`          |
+| `QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS`         | `1`          |
 | `QFFECT_DEFAULT_JOB_RETRY_DELAY`            | `0 millis`   |
 | `QFFECT_STORAGE_TRANSIENT_RETRY_TIMES`      | `3`          |
 | `QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY` | `1 second`   |

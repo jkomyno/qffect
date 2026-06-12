@@ -7,7 +7,7 @@ import { InvalidRuntimePolicyError } from './errors'
  * can be checked in one place before any value reaches a reference.
  */
 export interface QffectRuntimePolicy {
-  readonly defaultJobAttempts: number
+  readonly defaultJobRetryAttempts: number
   readonly defaultJobRetryDelay: Duration.Duration
   readonly storageTransientRetryTimes: number
   readonly storageTransientRetryBaseDelay: Duration.Duration
@@ -29,7 +29,7 @@ export interface StorageTransientRetryPolicy {
 }
 
 const defaults: QffectRuntimePolicy = {
-  defaultJobAttempts: 1,
+  defaultJobRetryAttempts: 1,
   defaultJobRetryDelay: Duration.zero,
   storageTransientRetryTimes: 3,
   storageTransientRetryBaseDelay: Duration.seconds(1),
@@ -63,7 +63,7 @@ export interface ResolvedRetryPolicy {
  */
 export const QffectDefaultJobRetryPolicy: Context.Reference<ResolvedRetryPolicy> =
   Context.Reference<ResolvedRetryPolicy>('qffect/DefaultJobRetryPolicy', {
-    defaultValue: () => ({ attempts: defaults.defaultJobAttempts, delay: defaults.defaultJobRetryDelay }),
+    defaultValue: () => ({ attempts: defaults.defaultJobRetryAttempts, delay: defaults.defaultJobRetryDelay }),
   })
 
 /**
@@ -133,8 +133,8 @@ const NonNegativeDuration = Schema.DurationFromString.check(finite, nonNegative)
 // value fails layer construction instead of silently falling back to the
 // default — a malformed value means the deployment is misconfigured.
 const RuntimePolicyConfig: Config.Config<QffectRuntimePolicy> = Config.all({
-  defaultJobAttempts: Config.schema(PositiveInt, 'DEFAULT_JOB_ATTEMPTS').pipe(
-    Config.withDefault(defaults.defaultJobAttempts),
+  defaultJobRetryAttempts: Config.schema(PositiveInt, 'DEFAULT_JOB_RETRY_ATTEMPTS').pipe(
+    Config.withDefault(defaults.defaultJobRetryAttempts),
   ),
   defaultJobRetryDelay: Config.schema(NonNegativeDuration, 'DEFAULT_JOB_RETRY_DELAY').pipe(
     Config.withDefault(defaults.defaultJobRetryDelay),
@@ -188,7 +188,7 @@ const resolvePolicyLayer = Effect.gen(function* () {
   }
   return Layer.mergeAll(
     Layer.succeed(QffectDefaultJobRetryPolicy, {
-      attempts: policy.defaultJobAttempts,
+      attempts: policy.defaultJobRetryAttempts,
       delay: policy.defaultJobRetryDelay,
     }),
     Layer.succeed(QffectStorageTransientRetryPolicy, {

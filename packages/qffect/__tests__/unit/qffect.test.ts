@@ -292,7 +292,7 @@ describe('Qffect memory runtime', () => {
         QffectRuntimePolicies.layerProvider(
           ConfigProvider.fromEnv({
             env: {
-              QFFECT_DEFAULT_JOB_ATTEMPTS: '4',
+              QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS: '4',
               QFFECT_DEFAULT_JOB_RETRY_DELAY: '250 millis',
               QFFECT_STORAGE_TRANSIENT_RETRY_TIMES: '2',
               QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY: '500 millis',
@@ -328,7 +328,7 @@ describe('Qffect memory runtime', () => {
     Effect.gen(function* () {
       const provider = ConfigProvider.fromEnv({
         env: {
-          QFFECT_DEFAULT_JOB_ATTEMPTS: 'not-an-int',
+          QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS: 'not-an-int',
         },
       })
       const error = yield* Effect.gen(function* () {
@@ -343,7 +343,7 @@ describe('Qffect memory runtime', () => {
     Effect.gen(function* () {
       const provider = ConfigProvider.fromEnv({
         env: {
-          QFFECT_DEFAULT_JOB_ATTEMPTS: '0',
+          QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS: '0',
         },
       })
       const error = yield* Effect.gen(function* () {
@@ -377,7 +377,7 @@ describe('Qffect memory runtime', () => {
       const defaultRetry = yield* QffectDefaultJobRetryPolicy
       const pollInterval = yield* QffectPollInterval
 
-      assert.strictEqual(defaultRetry.attempts, QffectRuntimePolicies.defaults.defaultJobAttempts)
+      assert.strictEqual(defaultRetry.attempts, QffectRuntimePolicies.defaults.defaultJobRetryAttempts)
       assert.strictEqual(Duration.toMillis(pollInterval), 1_000)
     }),
   )
@@ -457,7 +457,7 @@ describe('Qffect memory runtime', () => {
         Layer.provide(
           Layer.succeed(
             ConfigProvider.ConfigProvider,
-            ConfigProvider.fromEnv({ env: { QFFECT_DEFAULT_JOB_ATTEMPTS: '2' } }),
+            ConfigProvider.fromEnv({ env: { QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS: '2' } }),
           ),
         ),
       )
@@ -915,7 +915,7 @@ describe('Qffect memory runtime', () => {
         const policyLayer = QffectRuntimePolicies.layerProvider(
           ConfigProvider.fromEnv({
             env: {
-              QFFECT_DEFAULT_JOB_ATTEMPTS: '2',
+              QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS: '2',
               QFFECT_DEFAULT_JOB_RETRY_DELAY: '2 seconds',
             },
           }),
