@@ -7,7 +7,8 @@ import { QffectStorageMemory } from 'qffect/memory'
 import {
   DEFAULT_ARXIV_ID,
   DEFAULT_ARXIV_URL,
-  makePdfDownloadJob,
+  PdfDownloadHandler,
+  PdfDownloadJob,
   PdfQueue,
   pdfFilePathForArxivId,
 } from 'src/jobs/download-arxiv-pdf'
@@ -41,13 +42,15 @@ const FixtureHttpClient = Layer.succeed(
   ),
 )
 
-const PdfDownloadJob = makePdfDownloadJob(FixtureHttpClient)
-
+// The handler takes `HttpClient` from the environment, so the hermetic run
+// substitutes the fixture transport as an ordinary layer on the app layer —
+// no factory, and the same job definition the demo and live test use.
 const AppLayer = Layer.mergeAll(
   Qffect.layer({
     jobs: [PdfDownloadJob],
     queues: [PdfQueue],
   }).pipe(Layer.provide(QffectStorageMemory)),
+  FixtureHttpClient,
 )
 
 describe('pdf download queue', () => {
@@ -64,6 +67,7 @@ describe('pdf download queue', () => {
         .processJobs({
           queues: [PdfQueue],
           concurrency: 1,
+          handlers: [PdfDownloadHandler],
         })
         .pipe(
           Stream.takeUntil(

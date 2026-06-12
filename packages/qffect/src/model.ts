@@ -35,24 +35,43 @@ export interface JobContext {
   readonly idempotencyKey?: string
 }
 
-/** Arguments to `JobDefinition.run`: the decoded `input` and the run's `ctx`. */
+/** Arguments to `JobHandler.run`: the decoded `input` and the run's `ctx`. */
 export interface JobRunArgs<Input> {
   readonly input: Input
   readonly ctx: JobContext
 }
 
-/** A named job bound to a queue: `input` guards the Schema boundary, `run` does the work. */
-export interface JobDefinition<Name extends string = string, Input = unknown, Error = never> {
+/**
+ * The durable contract of a job: name, queue, payload codec, and retry
+ * policy. This is everything enqueueing needs, so producer processes link
+ * contracts only; the handler code (and its dependencies) lives on the
+ * separate `JobHandler` that worker processes register.
+ */
+export interface JobDefinition<Name extends string = string, Input = unknown> {
   readonly name: Name
   readonly queue: QueueDefinition
   readonly input: Schema.Codec<Input, unknown, never, never>
   readonly retry?: RetryPolicy
-  /**
-   * The runtime runs jobs with an empty context, so `run` cannot require
-   * services; close over dependencies (or wire them through layers that
-   * build the job definition) instead.
-   */
-  readonly run: (args: JobRunArgs<Input>) => Effect.Effect<void, Error>
+}
+
+/**
+ * Binds a contract to the `run` that workers execute. `Error` and
+ * `Requirements` are inferred from `run`: expected failures drive retries,
+ * and required services surface in the worker stream's `R`, where the
+ * application provides them as ordinary layers.
+ */
+export interface JobHandler<Name extends string = string, Input = unknown, Error = never, Requirements = never> {
+  readonly job: JobDefinition<Name, Input>
+  readonly run: (args: JobRunArgs<Input>) => Effect.Effect<void, Error, Requirements>
+}
+
+export declare namespace JobHandler {
+  /** The requirements union of a handler tuple, as surfaced on the worker stream. */
+  export type Requirements<H extends AnyJobHandler> = H extends {
+    readonly run: (args: never) => Effect.Effect<void, unknown, infer R>
+  }
+    ? R
+    : never
 }
 
 /** Per-enqueue options. */
@@ -186,7 +205,7 @@ export type WorkerEvent =
 
 /** Tuning for one worker stream. */
 export interface WorkerOptions {
-  /** Queues to poll; defaults to every registered queue. */
+  /** Queues to poll; defaults to the distinct queues of the provided handlers' jobs. */
   readonly queues?: readonly QueueDefinition[]
   /** Local processing parallelism; a positive integer, defaults to the sum of the polled queues' concurrency. */
   readonly concurrency?: number
@@ -195,23 +214,40 @@ export interface WorkerOptions {
 }
 
 /**
- * Type-erased job definition, as held by the runtime registry. Every concrete
- * `JobDefinition` is assignable to it: `Schema.Codec` is covariant in its type
- * parameters and `JobRunArgs<never>` is accepted by any `run`.
+ * Type-erased job contract, as held by the runtime registry. Every concrete
+ * `JobDefinition` is assignable to it: `Schema.Codec` is covariant in its
+ * type parameters.
  */
 export interface AnyJobDefinition {
   readonly name: string
   readonly queue: QueueDefinition
   readonly input: Schema.Codec<unknown, unknown, never, never>
   readonly retry?: RetryPolicy
-  readonly run: (args: JobRunArgs<never>) => Effect.Effect<void, unknown>
+}
+
+/**
+ * Type-erased handler, mirroring `AnyJobDefinition`: `Input` cannot be erased
+ * through `JobHandler`'s own parameters because it sits in covariant (codec)
+ * and contravariant (`run` argument) positions at once, so the erased shape
+ * is a separate interface. Every concrete `JobHandler` is assignable to it:
+ * `JobRunArgs<never>` is accepted by any `run`.
+ */
+export interface AnyJobHandler {
+  readonly job: AnyJobDefinition
+  readonly run: (args: JobRunArgs<never>) => Effect.Effect<void, unknown, unknown>
 }
 
 /** Declares a queue. An identity helper: it adds no behavior, only pins the `Name` literal for inference. */
 export const defineQueue = <const Name extends string>(definition: QueueDefinition<Name>): QueueDefinition<Name> =>
   definition
 
-/** Declares a job. An identity helper: it infers `Input` from the schema and `Error` from `run`. */
-export const defineJob = <const Name extends string, Input, Error = never>(
-  definition: JobDefinition<Name, Input, Error>,
-): JobDefinition<Name, Input, Error> => definition
+/** Declares a job contract. An identity helper: it infers `Input` from the schema and pins the `Name` literal. */
+export const defineJob = <const Name extends string, Input>(
+  definition: JobDefinition<Name, Input>,
+): JobDefinition<Name, Input> => definition
+
+/** Binds a contract to its handler. An identity helper: it infers `Error` and `Requirements` from `run`. */
+export const defineHandler = <const Name extends string, Input, Error = never, Requirements = never>(
+  job: JobDefinition<Name, Input>,
+  run: (args: JobRunArgs<Input>) => Effect.Effect<void, Error, Requirements>,
+): JobHandler<Name, Input, Error, Requirements> => ({ job, run })

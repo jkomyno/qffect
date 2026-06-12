@@ -1,11 +1,10 @@
 import { Effect, Schema } from 'effect'
-import type { Layer } from 'effect'
 import { HttpClient } from 'effect/unstable/http'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineJob, defineQueue } from 'qffect'
-import type { JobDefinition, JobRunArgs, QueueDefinition } from 'qffect'
+import { defineHandler, defineJob, defineQueue } from 'qffect'
+import type { JobDefinition, JobHandler, QueueDefinition } from 'qffect'
 
 export const DEFAULT_ARXIV_ID = '1812.07625'
 export const DEFAULT_ARXIV_URL: string = `https://arxiv.org/abs/${DEFAULT_ARXIV_ID}`
@@ -57,27 +56,27 @@ export const PdfQueue: QueueDefinition<'pdf'> = defineQueue({
   concurrency: 2,
 })
 
+/** The durable contract: everything enqueueing needs, with no handler code attached. */
+export const PdfDownloadJob: JobDefinition<'pdf.download', PdfDownloadInput> = defineJob({
+  name: 'pdf.download',
+  queue: PdfQueue,
+  input: PdfDownloadInput,
+})
+
 /**
- * Builds the PDF download job with an explicit HTTP transport.
- *
- * Job `run` effects cannot require services from the environment, so the
- * `HttpClient` arrives as a layer chosen by the caller: a real transport
- * (`NodeHttpClient.layerUndici`, `FetchHttpClient.layer`) in demos and live
- * smoke tests, or an in-process fixture client in hermetic tests.
+ * The worker-side handler. It takes `HttpClient` from the environment, so the
+ * transport is an ordinary layer on the effect that runs the worker: a real
+ * transport (`NodeHttpClient.layerUndici`, `FetchHttpClient.layer`) in the
+ * demo and live smoke tests, an in-process fixture client in hermetic tests —
+ * one definition shared by all of them.
  */
-export const makePdfDownloadJob = (
-  httpClient: Layer.Layer<HttpClient.HttpClient>,
-): JobDefinition<'pdf.download', PdfDownloadInput, PdfJobError> =>
-  defineJob({
-    name: 'pdf.download',
-    queue: PdfQueue,
-    input: PdfDownloadInput,
-    run: ({ input }: JobRunArgs<PdfDownloadInput>) =>
-      Effect.gen(function* () {
-        const result = yield* downloadPdf(input)
-        yield* Effect.log(`Downloaded ${result.pdfUrl} to ${result.filePath}`)
-      }).pipe(Effect.provide(httpClient)),
-  })
+export const PdfDownloadHandler: JobHandler<'pdf.download', PdfDownloadInput, PdfJobError, HttpClient.HttpClient> =
+  defineHandler(PdfDownloadJob, ({ input }) =>
+    Effect.gen(function* () {
+      const result = yield* downloadPdf(input)
+      yield* Effect.log(`Downloaded ${result.pdfUrl} to ${result.filePath}`)
+    }),
+  )
 
 export interface ArxivPdfLocation {
   readonly arxivId: string

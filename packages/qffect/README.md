@@ -12,6 +12,7 @@
 ## Features
 
 - Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload. Inputs are validated on enqueue, persisted in encoded form, and decoded again before each run.
+- Contracts and handlers are split: `defineJob` declares the durable contract that enqueueing needs, `defineHandler` binds the code that workers run. Enqueue-only processes never link handler code, and a handler's required services surface in the worker stream's type, where the application provides them as ordinary layers.
 - Failures keep their types. A job's typed error channel drives retries; a defect fails the job immediately; an interruption releases the claim without consuming an attempt; an expected error marked as a [permanent failure](#permanent-failures) opts out of its remaining retries.
 - Workers are `Stream`s of lifecycle events, so tests, CLIs, and dashboards observe the exact same events the managed worker drains.
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
@@ -44,11 +45,11 @@ qffect's `peerDependencies` are the authoritative compatibility contract: each r
 
 ## Quick start
 
-Define queues and jobs as data, then wire a layer:
+Define queues and job contracts as data, bind handlers to the contracts, then wire a layer:
 
 ```ts
 import { Effect, Layer, Schema } from 'effect'
-import { Qffect, defineJob, defineQueue } from 'qffect'
+import { Qffect, defineHandler, defineJob, defineQueue } from 'qffect'
 import { QffectStorageMemory } from 'qffect/memory'
 
 const EmailQueue = defineQueue({
@@ -57,12 +58,18 @@ const EmailQueue = defineQueue({
   retry: { attempts: 3, delay: '10 seconds' },
 })
 
+// The durable contract: everything enqueueing needs, with no handler code.
 const SendEmail = defineJob({
   name: 'email.send',
   queue: EmailQueue,
   input: Schema.Struct({ to: Schema.String }),
-  run: ({ input, ctx }) => Effect.log(`sending to ${input.to} (attempt ${ctx.attempt})`),
 })
+
+// The worker-side handler. Its typed error channel drives retries, and any
+// services it requires surface in the worker stream's type.
+const SendEmailHandler = defineHandler(SendEmail, ({ input, ctx }) =>
+  Effect.log(`sending to ${input.to} (attempt ${ctx.attempt})`),
+)
 
 const AppLayer = Qffect.layer({
   jobs: [SendEmail],
@@ -86,21 +93,48 @@ const program = Effect.gen(function* () {
   )
 
   // Long-running managed worker.
-  yield* qffect.runWorker({ queues: [EmailQueue], concurrency: 2 })
+  yield* qffect.runWorker({ handlers: [SendEmailHandler], concurrency: 2 })
 })
 
 Effect.runPromise(program.pipe(Effect.provide(AppLayer)))
 ```
 
-Swapping `QffectStorageMemory` for the PostgreSQL adapter changes nothing else: job definitions, enqueue call sites, and workers stay as they are.
+Swapping `QffectStorageMemory` for the PostgreSQL adapter changes nothing else: job contracts, handlers, enqueue call sites, and workers stay as they are.
+
+### Handlers take dependencies from the environment
+
+A handler's `run` is an ordinary Effect: it can require services, and the requirements union of all handlers flows out through `processJobs`/`runWorker` as the worker effect's environment. Provide them as layers around the worker — tests substitute fixtures the same way, with no factories threaded through job definitions:
+
+```ts
+import { Context, Effect } from 'effect'
+import { defineHandler } from 'qffect'
+
+class Mailer extends Context.Service<Mailer, { readonly send: (to: string) => Effect.Effect<void> }>()('app/Mailer') {}
+
+const SendEmailHandler = defineHandler(SendEmail, ({ input }) =>
+  Effect.gen(function* () {
+    const mailer = yield* Mailer
+    yield* mailer.send(input.to)
+  }),
+)
+
+// runWorker now requires `Mailer`; the application provides it as a layer:
+// program.pipe(Effect.provide(MailerLive))
+```
+
+Services resolve from the consuming fiber at call time, so `Context.Reference` overrides applied around a worker keep their precedence inside handlers.
+
+### Producers and workers
+
+Enqueueing is typed against the contract alone, so an enqueue-only process registers contracts in `Qffect.layer` and never links handler code or handler dependencies. Worker processes pass their handlers to `processJobs`/`runWorker`, which validate before the first poll that every handler binds a registered contract and that every job on a polled queue has exactly one handler — claiming is queue-scoped, so a worker that could claim a job it cannot run refuses to start instead. When `queues` is omitted, the worker polls the distinct queues of its handlers' jobs.
 
 ## Entrypoints
 
-| Entrypoint        | Exports                                                                                                                                                    |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `qffect`          | `Qffect`, `defineJob`, `defineQueue`, the `QffectStorage` port, `QffectIdGenerator`, `QffectRuntimePolicies`, the policy references, errors, and types     |
-| `qffect/memory`   | `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory                                                                             |
-| `qffect/postgres` | `QffectStoragePostgres`, a PostgreSQL adapter backed by `@effect/sql-pg` and Drizzle ORM, with its migration program, schema validation, and SQL artifacts |
+| Entrypoint        | Exports                                                                                                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `qffect`          | `Qffect`, `defineJob`, `defineHandler`, `defineQueue`, the `QffectStorage` port, `QffectIdGenerator`, `QffectRuntimePolicies`, the policy references, errors, and types |
+| `qffect/memory`   | `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory                                                                                          |
+| `qffect/postgres` | `QffectStoragePostgres`, a PostgreSQL adapter backed by `@effect/sql-pg` and Drizzle ORM, with its migration program, schema validation, and SQL artifacts              |
 
 ## Worker events
 
@@ -175,6 +209,8 @@ Concurrency has two levels:
 - `defineQueue({ concurrency })` is the durable queue-level cap, enforced by the storage adapter across all workers sharing that storage.
 - `runWorker({ concurrency })` / `processJobs({ concurrency })` cap how many jobs one worker stream runs at once. When omitted, the worker uses the sum of the selected queues' caps.
 
+`runWorker` and `processJobs` always take `handlers`; `queues` stays optional and defaults to the distinct queues of the handlers' jobs.
+
 ## Configuration
 
 Cross-cutting configuration lives in Effect services and references with defaults, overridable globally with layers or locally with `Effect.provideService`:
@@ -221,7 +257,7 @@ Because configuration is read from the calling fiber's context, provide override
 
 All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 
-- `InvalidDefinitionError`: `Qffect.layer` was built with an invalid definition (duplicate names, non-positive `concurrency` or `attempts`, a job on an unregistered queue). Surfaces in the layer's error channel at startup.
+- `InvalidDefinitionError`: `Qffect.layer` was built with an invalid definition (duplicate names, non-positive `concurrency` or `attempts`, a job on an unregistered queue), or a worker started with a handler list that does not line up with the registered contracts (a handler for an unregistered job, a duplicate handler, a job on a polled queue with no handler). Surfaces in the layer's error channel at startup, or on the worker stream before the first claim.
 - `InvalidRuntimePolicyError`: resolved runtime policy values break a cross-policy invariant. Surfaces in the policy layer's error channel at startup.
 - `InvalidWorkerOptionsError`: worker configuration would violate a durable queue invariant, such as a heartbeat interval at or above the lease duration. Surfaces when the worker starts.
 - `EnqueueInputError`: enqueue input failed Schema validation; `issues` lists every field-level issue.

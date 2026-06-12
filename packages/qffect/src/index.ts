@@ -12,16 +12,19 @@ export {
 } from './errors'
 export { QffectIdGenerator, type JobId, type MakeJobId } from './id-generator'
 export {
+  defineHandler,
   defineJob,
   defineQueue,
   isPermanentFailure,
   PermanentFailureTypeId,
   type AnyJobDefinition,
+  type AnyJobHandler,
   type EnqueueOptions,
   type EnqueueResult,
   type JobContext,
   type JobDefinition,
   type JobFailure,
+  type JobHandler,
   type JobRunArgs,
   type PermanentFailure,
   type QueueDefinition,

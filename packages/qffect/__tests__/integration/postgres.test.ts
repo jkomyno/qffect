@@ -1,7 +1,7 @@
 import * as Pg from '@effect/sql-pg/PgClient'
 import { assert, beforeEach, describe, it } from '@effect/vitest'
 import { DateTime, Effect, Layer, Redacted, Schema, Stream } from 'effect'
-import { Qffect, QffectStorage, QffectStorageError, defineJob, defineQueue } from 'src'
+import { Qffect, QffectStorage, QffectStorageError, defineHandler, defineJob, defineQueue } from 'src'
 import type { StoredJobRecord } from 'src'
 import { QffectStoragePostgres } from 'src/postgres'
 import { migrate } from 'src/postgres/migrations'
@@ -34,21 +34,18 @@ const SucceedJob = defineJob({
   name: 'postgres.succeed',
   queue: TestQueue,
   input: Input,
-  run: () => Effect.void,
 })
 
 const OtherJob = defineJob({
   name: 'postgres.other',
   queue: TestQueue,
   input: Input,
-  run: () => Effect.void,
 })
 
 const NullJob = defineJob({
   name: 'postgres.null',
   queue: TestQueue,
   input: Schema.Null,
-  run: () => Effect.void,
 })
 
 class PostgresJobFailed extends Schema.TaggedErrorClass<PostgresJobFailed>()('PostgresJobFailed', {
@@ -59,18 +56,26 @@ const FailingJob = defineJob({
   name: 'postgres.fail',
   queue: TestQueue,
   input: Input,
-  run: () => Effect.fail(new PostgresJobFailed({ reason: 'stored failure' })),
 })
 
 const SharedFailureJob = defineJob({
   name: 'postgres.shared-failure',
   queue: TestQueue,
   input: Input,
-  run: () => {
+})
+
+// Every job lives on `TestQueue` and claiming is queue-scoped, so a worker
+// polling it must carry a handler for each of them to pass startup coverage.
+const handlers = [
+  defineHandler(SucceedJob, () => Effect.void),
+  defineHandler(OtherJob, () => Effect.void),
+  defineHandler(NullJob, () => Effect.void),
+  defineHandler(FailingJob, () => Effect.fail(new PostgresJobFailed({ reason: 'stored failure' }))),
+  defineHandler(SharedFailureJob, () => {
     const shared = { token: 'same-reference' }
     return Effect.fail({ left: shared, right: shared })
-  },
-})
+  }),
+] as const
 
 const appLayer = Qffect.layer({
   jobs: [SucceedJob, OtherJob, NullJob, FailingJob, SharedFailureJob],
@@ -123,7 +128,7 @@ describe('QffectStoragePostgres', () => {
       assert.strictEqual(second.jobId, first.jobId)
 
       const events = yield* qffect
-        .processJobs({ concurrency: 1, workerId: 'runtime-test' })
+        .processJobs({ concurrency: 1, workerId: 'runtime-test', handlers })
         .pipe(Stream.take(3), Stream.runCollect)
 
       assert.deepStrictEqual(
@@ -397,7 +402,7 @@ describe('QffectStoragePostgres', () => {
       yield* qffect.enqueue(NullJob, null)
 
       const events = yield* qffect
-        .processJobs({ concurrency: 1, workerId: 'null-test' })
+        .processJobs({ concurrency: 1, workerId: 'null-test', handlers })
         .pipe(Stream.take(3), Stream.runCollect)
 
       assert.deepStrictEqual(
@@ -472,7 +477,7 @@ describe('QffectStoragePostgres', () => {
       yield* qffect.enqueue(FailingJob, { value: 'fail' })
 
       const events = yield* qffect
-        .processJobs({ concurrency: 1, workerId: 'failure-test' })
+        .processJobs({ concurrency: 1, workerId: 'failure-test', handlers })
         .pipe(Stream.take(3), Stream.runCollect)
       assert.strictEqual(events[2]?.type, 'job.failed')
 
@@ -496,7 +501,7 @@ describe('QffectStoragePostgres', () => {
       yield* qffect.enqueue(SharedFailureJob, { value: 'shared' })
 
       const events = yield* qffect
-        .processJobs({ concurrency: 1, workerId: 'shared-failure-test' })
+        .processJobs({ concurrency: 1, workerId: 'shared-failure-test', handlers })
         .pipe(Stream.take(3), Stream.runCollect)
       assert.strictEqual(events[2]?.type, 'job.failed')
 

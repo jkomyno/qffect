@@ -4,6 +4,7 @@ import {
   Cause,
   Config,
   ConfigProvider,
+  Context,
   DateTime,
   Deferred,
   Duration,
@@ -31,6 +32,7 @@ import {
   QffectStorage,
   PermanentFailureTypeId,
   QffectStorageTransientRetryPolicy,
+  defineHandler,
   defineJob,
   defineQueue,
   isPermanentFailure,
@@ -64,28 +66,32 @@ const SucceedJob = defineJob({
   name: 'test.succeed',
   queue: PdfQueue,
   input: Input,
-  run: () => Effect.succeed(undefined),
 })
+
+const SucceedHandler = defineHandler(SucceedJob, () => Effect.succeed(undefined))
 
 const FailingJob = defineJob({
   name: 'test.fail',
   queue: PdfQueue,
   input: Input,
-  run: () => Effect.fail(new UnitJobFailed({ reason: 'boom' })),
 })
+
+const FailingHandler = defineHandler(FailingJob, () => Effect.fail(new UnitJobFailed({ reason: 'boom' })))
 
 const MixedFailureJob = defineJob({
   name: 'test.mixed-failure',
   queue: PdfQueue,
   input: Input,
-  run: () =>
-    Effect.failCause(
-      Cause.fromReasons([
-        Cause.makeFailReason(new UnitJobFailed({ reason: 'expected' })),
-        Cause.makeDieReason(new Error('defect')),
-      ]),
-    ),
 })
+
+const MixedFailureHandler = defineHandler(MixedFailureJob, () =>
+  Effect.failCause(
+    Cause.fromReasons([
+      Cause.makeFailReason(new UnitJobFailed({ reason: 'expected' })),
+      Cause.makeDieReason(new Error('defect')),
+    ]),
+  ),
+)
 
 const layerFor = (...jobs: Parameters<typeof Qffect.layer>[0]['jobs']) =>
   Qffect.layer({
@@ -148,7 +154,6 @@ describe('Qffect memory runtime', () => {
             queue: PdfQueue,
             input: Input,
             retry: { attempts: 2, delay },
-            run: () => Effect.succeed(undefined),
           })
           const jobError = yield* Effect.gen(function* () {
             yield* Qffect
@@ -187,27 +192,30 @@ describe('Qffect memory runtime', () => {
         name: 'test.slow',
         queue: PdfQueue,
         input: Input,
-        run: () =>
-          Effect.gen(function* () {
-            runs += 1
-            if (runs === 1) {
-              yield* Deferred.succeed(started, void 0)
-              yield* Effect.never
-            }
-          }),
       })
+      const SlowHandler = defineHandler(SlowJob, () =>
+        Effect.gen(function* () {
+          runs += 1
+          if (runs === 1) {
+            yield* Deferred.succeed(started, void 0)
+            yield* Effect.never
+          }
+        }),
+      )
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         yield* qffect.enqueue(SlowJob, { value: 'slow' })
 
-        const worker = yield* Effect.forkChild(qffect.runWorker({ concurrency: 1 }))
+        const worker = yield* Effect.forkChild(qffect.runWorker({ concurrency: 1, handlers: [SlowHandler] }))
         yield* Deferred.await(started)
         yield* Fiber.interrupt(worker)
 
         // The interrupted claim went back to `queued` without consuming an
         // attempt, so a fresh worker picks it up and completes it.
-        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [SlowHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         const completed = events[2]
         assertTrue(completed?.type === 'job.completed')
         assert.strictEqual(completed.attempt, 1)
@@ -232,7 +240,7 @@ describe('Qffect memory runtime', () => {
     Effect.gen(function* () {
       const qffect = yield* Qffect
       const error = yield* qffect
-        .processJobs({ concurrency: 1 })
+        .processJobs({ concurrency: 1, handlers: [SucceedHandler] })
         .pipe(
           Stream.take(1),
           Stream.runCollect,
@@ -251,7 +259,9 @@ describe('Qffect memory runtime', () => {
       const qffect = yield* Qffect
       yield* Effect.forEach([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY], (concurrency) =>
         Effect.gen(function* () {
-          const error = yield* qffect.processJobs({ concurrency }).pipe(Stream.take(1), Stream.runCollect, Effect.flip)
+          const error = yield* qffect
+            .processJobs({ concurrency, handlers: [SucceedHandler] })
+            .pipe(Stream.take(1), Stream.runCollect, Effect.flip)
 
           assert.instanceOf(error, InvalidWorkerOptionsError)
           assert.strictEqual(error.subject, 'concurrency')
@@ -433,12 +443,13 @@ describe('Qffect memory runtime', () => {
         name: 'test.layer-config-retry',
         queue: PdfQueue,
         input: Input,
-        run: () =>
-          Effect.suspend(() => {
-            attempts += 1
-            return attempts === 1 ? Effect.fail(new UnitJobFailed({ reason: 'first attempt' })) : Effect.void
-          }),
       })
+      const ConfiguredRetryHandler = defineHandler(ConfiguredRetryJob, () =>
+        Effect.suspend(() => {
+          attempts += 1
+          return attempts === 1 ? Effect.fail(new UnitJobFailed({ reason: 'first attempt' })) : Effect.void
+        }),
+      )
       // No explicit policy layer on purpose: the env-derived attempts must
       // flow through the config layer `Qffect.layer` itself installs.
       const layer = Qffect.layer({ jobs: [ConfiguredRetryJob], queues: [PdfQueue] }).pipe(
@@ -454,7 +465,9 @@ describe('Qffect memory runtime', () => {
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         yield* qffect.enqueue(ConfiguredRetryJob, { value: 'retry' })
-        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [ConfiguredRetryHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         // With the built-in default of a single attempt this would be `job.failed`.
         assert.strictEqual(events[2]?.type, 'job.retrying')
       }).pipe(Effect.provide(layer))
@@ -487,8 +500,8 @@ describe('Qffect memory runtime', () => {
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
-        yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runDrain)
-        yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runDrain)
+        yield* qffect.processJobs({ concurrency: 1, handlers: [SucceedHandler] }).pipe(Stream.take(1), Stream.runDrain)
+        yield* qffect.processJobs({ concurrency: 1, handlers: [SucceedHandler] }).pipe(Stream.take(1), Stream.runDrain)
       }).pipe(Effect.provide(layer))
 
       assert.lengthOf(workerIds, 2)
@@ -650,6 +663,7 @@ describe('Qffect memory runtime', () => {
         .processJobs({
           queues: [PdfQueue],
           concurrency: 1,
+          handlers: [SucceedHandler],
         })
         .pipe(Stream.take(1), Stream.runCollect)
 
@@ -671,6 +685,7 @@ describe('Qffect memory runtime', () => {
         .processJobs({
           queues: [PdfQueue],
           concurrency: 1,
+          handlers: [SucceedHandler],
         })
         .pipe(Stream.take(3), Stream.runCollect)
 
@@ -730,7 +745,7 @@ describe('Qffect memory runtime', () => {
       const events = yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         return yield* qffect
-          .processJobs({ concurrency: 1, workerId: 'worker-a' })
+          .processJobs({ concurrency: 1, workerId: 'worker-a', handlers: [SucceedHandler] })
           .pipe(Stream.take(4), Stream.runCollect)
       }).pipe(Effect.provide(layer))
 
@@ -798,7 +813,7 @@ describe('Qffect memory runtime', () => {
       const events = yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         return yield* qffect
-          .processJobs({ concurrency: 1, workerId: 'worker-a' })
+          .processJobs({ concurrency: 1, workerId: 'worker-a', handlers: [SucceedHandler] })
           .pipe(Stream.take(1), Stream.runCollect, Effect.provideService(QffectPollInterval, Duration.seconds(3)))
       }).pipe(Effect.provide(layer))
 
@@ -821,6 +836,7 @@ describe('Qffect memory runtime', () => {
         .processJobs({
           queues: [PdfQueue],
           concurrency: 1,
+          handlers: [FailingHandler],
         })
         .pipe(Stream.take(3), Stream.runCollect)
       const failed = events[2]
@@ -842,28 +858,35 @@ describe('Qffect memory runtime', () => {
         queue: PdfQueue,
         input: Input,
         retry: { attempts: 2, delay: '5 minutes' },
-        run: () =>
-          Effect.suspend(() => {
-            attempts += 1
-            return attempts === 1 ? Effect.fail(new UnitJobFailed({ reason: 'first attempt' })) : Effect.void
-          }),
       })
+      const RetryHandler = defineHandler(RetryJob, () =>
+        Effect.suspend(() => {
+          attempts += 1
+          return attempts === 1 ? Effect.fail(new UnitJobFailed({ reason: 'first attempt' })) : Effect.void
+        }),
+      )
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         yield* qffect.enqueue(RetryJob, { value: 'retry' })
 
-        const firstRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const firstRun = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [RetryHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         const retrying = firstRun[2]
         assertTrue(retrying?.type === 'job.retrying')
         assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 5 * 60_000)
 
         // The retry is not due yet, so the next poll comes up idle.
-        const beforeDue = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runCollect)
+        const beforeDue = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [RetryHandler] })
+          .pipe(Stream.take(1), Stream.runCollect)
         assert.strictEqual(beforeDue[0]?.type, 'worker.idle')
 
         yield* TestClock.setTime(fixedEpochMillis + 5 * 60_000)
-        const secondRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const secondRun = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [RetryHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         const completed = secondRun[2]
         assertTrue(completed?.type === 'job.completed')
         assert.strictEqual(completed.attempt, 2)
@@ -879,12 +902,13 @@ describe('Qffect memory runtime', () => {
         name: 'test.default-retry',
         queue: PdfQueue,
         input: Input,
-        run: () =>
-          Effect.suspend(() => {
-            attempts += 1
-            return attempts === 1 ? Effect.fail(new UnitJobFailed({ reason: 'first default attempt' })) : Effect.void
-          }),
       })
+      const DefaultRetryHandler = defineHandler(DefaultRetryJob, () =>
+        Effect.suspend(() => {
+          attempts += 1
+          return attempts === 1 ? Effect.fail(new UnitJobFailed({ reason: 'first default attempt' })) : Effect.void
+        }),
+      )
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
@@ -900,13 +924,17 @@ describe('Qffect memory runtime', () => {
         yield* Effect.gen(function* () {
           yield* qffect.enqueue(DefaultRetryJob, { value: 'retry' })
 
-          const firstRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+          const firstRun = yield* qffect
+            .processJobs({ concurrency: 1, handlers: [DefaultRetryHandler] })
+            .pipe(Stream.take(3), Stream.runCollect)
           const retrying = firstRun[2]
           assertTrue(retrying?.type === 'job.retrying')
           assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 2_000)
 
           yield* TestClock.setTime(fixedEpochMillis + 2_000)
-          const secondRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+          const secondRun = yield* qffect
+            .processJobs({ concurrency: 1, handlers: [DefaultRetryHandler] })
+            .pipe(Stream.take(3), Stream.runCollect)
           const completed = secondRun[2]
           assertTrue(completed?.type === 'job.completed')
           assert.strictEqual(completed.attempt, 2)
@@ -927,8 +955,10 @@ describe('Qffect memory runtime', () => {
         name: 'test.queue-policy',
         queue: RetryQueue,
         input: Input,
-        run: () => Effect.fail(new UnitJobFailed({ reason: 'always' })),
       })
+      const QueuePolicyHandler = defineHandler(QueuePolicyJob, () =>
+        Effect.fail(new UnitJobFailed({ reason: 'always' })),
+      )
       const layer = Qffect.layer({ jobs: [QueuePolicyJob], queues: [RetryQueue] }).pipe(
         Layer.provide(QffectStorageMemory),
       )
@@ -936,7 +966,9 @@ describe('Qffect memory runtime', () => {
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         yield* qffect.enqueue(QueuePolicyJob, { value: 'queue' })
-        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [QueuePolicyHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         // The global default grants a single attempt; the queue policy grants
         // a second one and schedules it with the queue's delay.
         const retrying = events[2]
@@ -959,8 +991,8 @@ describe('Qffect memory runtime', () => {
         queue: DelayedQueue,
         input: Input,
         retry: { attempts: 2 },
-        run: () => Effect.fail(new UnitJobFailed({ reason: 'always' })),
       })
+      const JobPolicyHandler = defineHandler(JobPolicyJob, () => Effect.fail(new UnitJobFailed({ reason: 'always' })))
       const layer = Qffect.layer({ jobs: [JobPolicyJob], queues: [DelayedQueue] }).pipe(
         Layer.provide(QffectStorageMemory),
       )
@@ -968,7 +1000,9 @@ describe('Qffect memory runtime', () => {
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         yield* qffect.enqueue(JobPolicyJob, { value: 'job' })
-        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [JobPolicyHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         // A retry policy is overridden whole, never merged field by field:
         // the job's `retry` has no `delay`, so the retry is immediate — the
         // queue's 5 second delay does not leak through.
@@ -986,8 +1020,8 @@ describe('Qffect memory runtime', () => {
         queue: PdfQueue,
         input: Input,
         retry: { attempts: 3, delay: '5 minutes' },
-        run: () => Effect.die(new Error('bug')),
       })
+      const DefectHandler = defineHandler(DefectJob, () => Effect.die(new Error('bug')))
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
@@ -995,14 +1029,18 @@ describe('Qffect memory runtime', () => {
 
         // Effect doctrine: only expected errors are retried. Despite the
         // retry policy, a defect must fail the job on its first attempt.
-        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [DefectHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         const failed = events[2]
         assertTrue(failed?.type === 'job.failed')
         assert.strictEqual(failed.failure.kind, 'defect')
         assert.strictEqual(failed.attempt, 1)
 
         // The job is settled: the next poll has nothing left to claim.
-        const afterFailure = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runCollect)
+        const afterFailure = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [DefectHandler] })
+          .pipe(Stream.take(1), Stream.runCollect)
         assert.strictEqual(afterFailure[0]?.type, 'worker.idle')
       }).pipe(Effect.provide(layerFor(DefectJob)))
     }),
@@ -1015,8 +1053,10 @@ describe('Qffect memory runtime', () => {
         queue: PdfQueue,
         input: Input,
         retry: { attempts: 3, delay: '5 minutes' },
-        run: () => Effect.fail(new UnitJobRejected({ reason: 'not retryable' })),
       })
+      const PermanentHandler = defineHandler(PermanentJob, () =>
+        Effect.fail(new UnitJobRejected({ reason: 'not retryable' })),
+      )
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
@@ -1024,7 +1064,9 @@ describe('Qffect memory runtime', () => {
 
         // The error is expected — not a defect — yet the `PermanentFailure`
         // marker settles the job on its first attempt despite the retry policy.
-        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [PermanentHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         const failed = events[2]
         assertTrue(failed?.type === 'job.failed')
         assertTrue(failed.failure.kind === 'expected')
@@ -1032,7 +1074,9 @@ describe('Qffect memory runtime', () => {
         assertTrue(isPermanentFailure(failed.failure.error))
 
         // The job is settled: the next poll has nothing left to claim.
-        const afterFailure = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(1), Stream.runCollect)
+        const afterFailure = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [PermanentHandler] })
+          .pipe(Stream.take(1), Stream.runCollect)
         assert.strictEqual(afterFailure[0]?.type, 'worker.idle')
       }).pipe(Effect.provide(layerFor(PermanentJob)))
     }),
@@ -1054,25 +1098,30 @@ describe('Qffect memory runtime', () => {
         queue: PdfQueue,
         input: Input,
         retry: { attempts: 3, delay: '5 minutes' },
-        run: () =>
-          Effect.suspend(() => {
-            attempts += 1
-            return Effect.fail(new UnitUpstreamFailure({ status: attempts === 1 ? 503 : 404 }))
-          }),
       })
+      const UpstreamHandler = defineHandler(UpstreamJob, () =>
+        Effect.suspend(() => {
+          attempts += 1
+          return Effect.fail(new UnitUpstreamFailure({ status: attempts === 1 ? 503 : 404 }))
+        }),
+      )
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         yield* qffect.enqueue(UpstreamJob, { value: 'flaky' })
 
         // The 503 computes the marker as `false`, so the first attempt retries.
-        const firstRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const firstRun = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [UpstreamHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         assertTrue(firstRun[2]?.type === 'job.retrying')
 
         // The 404 computes it as `true`, so the second attempt settles the
         // job even though one attempt remains.
         yield* TestClock.setTime(fixedEpochMillis + 5 * 60_000)
-        const secondRun = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const secondRun = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [UpstreamHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         const failed = secondRun[2]
         assertTrue(failed?.type === 'job.failed')
         assert.strictEqual(failed.attempt, 2)
@@ -1089,14 +1138,15 @@ describe('Qffect memory runtime', () => {
         queue: PdfQueue,
         input: Input,
         retry: { attempts: 3 },
-        run: () =>
-          Effect.failCause(
-            Cause.fromReasons<UnitJobFailed | UnitJobRejected>([
-              Cause.makeFailReason(new UnitJobFailed({ reason: 'transient' })),
-              Cause.makeFailReason(new UnitJobRejected({ reason: 'permanent' })),
-            ]),
-          ),
       })
+      const ConcurrentHandler = defineHandler(ConcurrentJob, () =>
+        Effect.failCause(
+          Cause.fromReasons<UnitJobFailed | UnitJobRejected>([
+            Cause.makeFailReason(new UnitJobFailed({ reason: 'transient' })),
+            Cause.makeFailReason(new UnitJobRejected({ reason: 'permanent' })),
+          ]),
+        ),
+      )
 
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
@@ -1104,7 +1154,9 @@ describe('Qffect memory runtime', () => {
 
         // One concurrent branch declared the outcome unretryable, so retrying
         // cannot lead to success; the recorded error is the one that decided.
-        const events = yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runCollect)
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [ConcurrentHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
         const failed = events[2]
         assertTrue(failed?.type === 'job.failed')
         assert.strictEqual(failed.attempt, 1)
@@ -1123,6 +1175,7 @@ describe('Qffect memory runtime', () => {
         .processJobs({
           queues: [PdfQueue],
           concurrency: 1,
+          handlers: [MixedFailureHandler],
         })
         .pipe(Stream.take(3), Stream.runCollect)
       const failed = events[2]
@@ -1143,21 +1196,22 @@ describe('Qffect memory runtime', () => {
         name: 'test.concurrent',
         queue: PdfQueue,
         input: Input,
-        run: () =>
-          Effect.gen(function* () {
-            yield* Effect.sync(() => {
-              active += 1
-              maxActive = Math.max(maxActive, active)
-            })
-            if (active === 2) {
-              yield* Deferred.succeed(bothActive, void 0)
-            }
-            yield* Deferred.await(release)
-            yield* Effect.sync(() => {
-              active -= 1
-            })
-          }),
       })
+      const ConcurrentHandler = defineHandler(ConcurrentJob, () =>
+        Effect.gen(function* () {
+          yield* Effect.sync(() => {
+            active += 1
+            maxActive = Math.max(maxActive, active)
+          })
+          if (active === 2) {
+            yield* Deferred.succeed(bothActive, void 0)
+          }
+          yield* Deferred.await(release)
+          yield* Effect.sync(() => {
+            active -= 1
+          })
+        }),
+      )
 
       const layer = layerFor(ConcurrentJob)
       yield* Effect.gen(function* () {
@@ -1169,6 +1223,7 @@ describe('Qffect memory runtime', () => {
           .processJobs({
             queues: [PdfQueue],
             concurrency: 2,
+            handlers: [ConcurrentHandler],
           })
           .pipe(Stream.take(6), Stream.runDrain, Effect.forkChild)
         yield* Deferred.await(bothActive)
@@ -1177,6 +1232,140 @@ describe('Qffect memory runtime', () => {
       }).pipe(Effect.provide(layer))
 
       assert.strictEqual(maxActive, 2)
+    }),
+  )
+
+  it.effect('resolves handler requirements from the consuming fiber at call time', () =>
+    Effect.gen(function* () {
+      class UnitMailer extends Context.Service<UnitMailer, { readonly send: (to: string) => Effect.Effect<void> }>()(
+        'UnitMailer',
+      ) {}
+
+      const sent: string[] = []
+      const MailerJob = defineJob({
+        name: 'test.mailer',
+        queue: PdfQueue,
+        input: Input,
+      })
+      const MailerHandler = defineHandler(MailerJob, ({ input }) =>
+        Effect.gen(function* () {
+          const mailer = yield* UnitMailer
+          yield* mailer.send(input.value)
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(MailerJob, { value: 'user@example.com' })
+
+        // The handler's requirement surfaces on the stream's `R`; providing
+        // the service around the consuming effect satisfies it, with no
+        // factory or layer threaded through the job definition.
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [MailerHandler] })
+          .pipe(
+            Stream.take(3),
+            Stream.runCollect,
+            Effect.provideService(UnitMailer, { send: (to) => Effect.sync(() => sent.push(to)) }),
+          )
+
+        assert.strictEqual(events[2]?.type, 'job.completed')
+        assert.deepStrictEqual(sent, ['user@example.com'])
+      }).pipe(Effect.provide(layerFor(MailerJob)))
+    }),
+  )
+
+  it.effect('refuses to start a worker when a job on a polled queue has no handler', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+
+      // Claiming is queue-scoped: this worker would claim `test.fail` jobs it
+      // cannot run, so it must refuse to start before the first poll.
+      const error = yield* qffect
+        .processJobs({ concurrency: 1, queues: [PdfQueue], handlers: [SucceedHandler] })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.flip)
+
+      assert.instanceOf(error, InvalidDefinitionError)
+      assert.strictEqual(error.subject, 'worker handlers')
+      assert.strictEqual(error.reason, 'job test.fail on polled queue test has no handler')
+    }).pipe(Effect.provide(layerFor(SucceedJob, FailingJob))),
+  )
+
+  it.effect('refuses to start a worker with a handler for an unregistered job', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+
+      const error = yield* qffect
+        .processJobs({ concurrency: 1, handlers: [SucceedHandler, FailingHandler] })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.flip)
+
+      assert.instanceOf(error, InvalidDefinitionError)
+      assert.strictEqual(error.subject, 'handler for job test.fail')
+      assert.strictEqual(error.reason, 'job is not registered')
+    }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('refuses to start a worker whose handler binds a contract that is not the registered one', () =>
+    Effect.gen(function* () {
+      const OtherQueue = defineQueue({ name: 'other', concurrency: 1 })
+      const RogueQueueJob = defineJob({ name: SucceedJob.name, queue: OtherQueue, input: Input })
+      const RogueQueueHandler = defineHandler(RogueQueueJob, () => Effect.void)
+      const RogueTwinJob = defineJob({ name: SucceedJob.name, queue: PdfQueue, input: Input })
+      const RogueTwinHandler = defineHandler(RogueTwinJob, () => Effect.void)
+
+      const qffect = yield* Qffect
+
+      const queueMismatch = yield* qffect
+        .processJobs({ concurrency: 1, queues: [PdfQueue], handlers: [RogueQueueHandler] })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.flip)
+      assert.instanceOf(queueMismatch, InvalidDefinitionError)
+      assert.strictEqual(queueMismatch.subject, 'handler for job test.succeed')
+      assert.strictEqual(queueMismatch.reason, 'job names queue other but is registered on queue test')
+
+      const twinContract = yield* qffect
+        .processJobs({ concurrency: 1, handlers: [RogueTwinHandler] })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.flip)
+      assert.instanceOf(twinContract, InvalidDefinitionError)
+      assert.strictEqual(twinContract.subject, 'handler for job test.succeed')
+      assert.strictEqual(twinContract.reason, 'job is not the registered contract')
+    }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('refuses to start a worker with duplicate handlers for one job', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+
+      const error = yield* qffect
+        .processJobs({ concurrency: 1, handlers: [SucceedHandler, defineHandler(SucceedJob, () => Effect.void)] })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.flip)
+
+      assert.instanceOf(error, InvalidDefinitionError)
+      assert.strictEqual(error.subject, 'handler for job test.succeed')
+      assert.strictEqual(error.reason, 'duplicate handler for the job')
+    }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('defaults the polled queues to the queues of the provided handlers', () =>
+    Effect.gen(function* () {
+      const OtherQueue = defineQueue({ name: 'test.other-queue', concurrency: 1 })
+      const OtherJob = defineJob({ name: 'test.other-job', queue: OtherQueue, input: Input })
+      const layer = Qffect.layer({
+        jobs: [SucceedJob, OtherJob],
+        queues: [PdfQueue, OtherQueue],
+      }).pipe(Layer.provide(QffectStorageMemory))
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+
+        // `OtherJob` has no handler here, but its queue is not polled either:
+        // handler coverage is scoped to the selected queues, which default to
+        // the handlers' queues rather than every registered queue.
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [SucceedHandler] })
+          .pipe(Stream.take(1), Stream.runCollect)
+
+        assert.deepStrictEqual(events, [{ type: 'worker.idle', queueNames: [PdfQueue.name] }])
+      }).pipe(Effect.provide(layer))
     }),
   )
 })

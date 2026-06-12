@@ -7,7 +7,8 @@ import { QffectStorageMemory } from 'qffect/memory'
 import {
   DEFAULT_ARXIV_ID,
   DEFAULT_ARXIV_URL,
-  makePdfDownloadJob,
+  PdfDownloadHandler,
+  PdfDownloadJob,
   PdfQueue,
   pdfFilePathForArxivId,
 } from 'src/jobs/download-arxiv-pdf'
@@ -20,14 +21,14 @@ const removeGeneratedPdf = Effect.tryPromise({
 }).pipe(Effect.orDie)
 
 // Live smoke test: hits the real arxiv.org over the network. Runs only via
-// `pnpm test:live` (nightly in CI), never in the default test run.
-const PdfDownloadJob = makePdfDownloadJob(FetchHttpClient.layer)
-
+// `pnpm test:live` (nightly in CI), never in the default test run. The
+// handler requires `HttpClient`; here the real fetch transport satisfies it.
 const AppLayer = Layer.mergeAll(
   Qffect.layer({
     jobs: [PdfDownloadJob],
     queues: [PdfQueue],
   }).pipe(Layer.provide(QffectStorageMemory)),
+  FetchHttpClient.layer,
 )
 
 describe('pdf download queue (live)', () => {
@@ -44,6 +45,7 @@ describe('pdf download queue (live)', () => {
         .processJobs({
           queues: [PdfQueue],
           concurrency: 1,
+          handlers: [PdfDownloadHandler],
         })
         .pipe(
           Stream.takeUntil(

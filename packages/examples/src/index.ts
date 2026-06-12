@@ -4,7 +4,7 @@ import { Otlp } from 'effect/unstable/observability'
 import { Qffect } from 'qffect'
 import type { WorkerEvent } from 'qffect'
 import { QffectStorageMemory } from 'qffect/memory'
-import { DEFAULT_ARXIV_URL, makePdfDownloadJob, PdfQueue } from './jobs/download-arxiv-pdf'
+import { DEFAULT_ARXIV_URL, PdfDownloadHandler, PdfDownloadJob, PdfQueue } from './jobs/download-arxiv-pdf'
 
 class PdfDemoError extends Schema.TaggedErrorClass<PdfDemoError>()('PdfDemoError', {
   message: Schema.String,
@@ -28,19 +28,20 @@ const arxivUrl = process.argv[2] ?? DEFAULT_ARXIV_URL
  * from `effect/unstable/devtools`, or the OpenTelemetry JS SDK bridge in
  * `@effect/opentelemetry`.
  */
-const PdfDownloadJob = makePdfDownloadJob(NodeHttpClient.layerUndici)
-
 const TelemetryLayer = Otlp.layerJson({
   baseUrl: 'http://localhost:4318',
   resource: { serviceName: 'qffect-pdf-demo' },
 }).pipe(Layer.provide(NodeHttpClient.layerUndici))
 
+// The handler requires `HttpClient`, so the worker effect does too; the demo
+// satisfies it with the undici transport as an ordinary layer.
 const AppLayer = Layer.mergeAll(
   Qffect.layer({
     jobs: [PdfDownloadJob],
     queues: [PdfQueue],
   }).pipe(Layer.provide(QffectStorageMemory)),
   TelemetryLayer,
+  NodeHttpClient.layerUndici,
 )
 
 const program = Effect.gen(function* () {
@@ -52,6 +53,7 @@ const program = Effect.gen(function* () {
     .processJobs({
       queues: [PdfQueue],
       concurrency: 1,
+      handlers: [PdfDownloadHandler],
     })
     .pipe(
       Stream.tap((event) => Effect.log(formatWorkerEvent(event))),

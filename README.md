@@ -22,7 +22,8 @@ The name comes from `q` already sounding like "queue" in English; spelling out `
 
 ## Features
 
-- Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload.
+- Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload; `defineHandler` binds the worker-side code separately, so enqueue-only processes never link handler code.
+- Handlers take their dependencies from the Effect environment: required services surface in the worker stream's type, and the application provides them as ordinary layers.
 - Expected failures stay in typed Effect error channels; defects fail immediately; interruptions release claims without consuming an attempt; errors marked as permanent failures opt out of their remaining retries.
 - Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`).
 - Storage behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, and versioned migrations for durability.
@@ -44,7 +45,7 @@ pnpm add qffect effect
 
 ```ts
 import { Effect, Layer, Schema } from 'effect'
-import { Qffect, defineJob, defineQueue } from 'qffect'
+import { Qffect, defineHandler, defineJob, defineQueue } from 'qffect'
 import { QffectStorageMemory } from 'qffect/memory'
 
 const EmailQueue = defineQueue({ name: 'email', concurrency: 5, retry: { attempts: 3, delay: '10 seconds' } })
@@ -53,15 +54,18 @@ const SendEmail = defineJob({
   name: 'email.send',
   queue: EmailQueue,
   input: Schema.Struct({ to: Schema.String }),
-  run: ({ input, ctx }) => Effect.log(`sending to ${input.to} (attempt ${ctx.attempt})`),
 })
+
+const SendEmailHandler = defineHandler(SendEmail, ({ input, ctx }) =>
+  Effect.log(`sending to ${input.to} (attempt ${ctx.attempt})`),
+)
 
 const AppLayer = Qffect.layer({ jobs: [SendEmail], queues: [EmailQueue] }).pipe(Layer.provide(QffectStorageMemory))
 
 const program = Effect.gen(function* () {
   const qffect = yield* Qffect
   yield* qffect.enqueue(SendEmail, { to: 'user@example.com' }, { idempotency: { key: 'welcome:user_123' } })
-  yield* qffect.runWorker()
+  yield* qffect.runWorker({ handlers: [SendEmailHandler] })
 })
 
 Effect.runPromise(program.pipe(Effect.provide(AppLayer)))

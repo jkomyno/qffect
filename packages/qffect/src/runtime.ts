@@ -27,11 +27,13 @@ import { QffectIdGenerator } from './id-generator'
 import { isPermanentFailure } from './model'
 import type {
   AnyJobDefinition,
+  AnyJobHandler,
   EnqueueOptions,
   EnqueueResult,
   JobContext,
   JobDefinition,
   JobFailure,
+  JobHandler,
   JobId,
   QueueDefinition,
   WorkerEvent,
@@ -59,17 +61,28 @@ export interface QffectService {
   /**
    * Validates `input` against the job's codec, encodes it, and stores a
    * `queued` record. Reports whether a new record was created or an existing
-   * one was found under the same idempotency key.
+   * one was found under the same idempotency key. Typed against the contract
+   * alone: enqueue-only processes never link handler code.
    */
   readonly enqueue: <Input>(
-    job: JobDefinition<string, Input, unknown>,
+    job: JobDefinition<string, Input>,
     input: Input,
     options?: EnqueueOptions,
   ) => Effect.Effect<EnqueueResult, QffectEnqueueError, QffectIdGenerator>
-  /** The worker as a `Stream` of `WorkerEvent`s. Nothing is claimed until the stream is consumed. */
-  readonly processJobs: (options?: WorkerOptions) => Stream.Stream<WorkerEvent, QffectWorkerError>
+  /**
+   * The worker as a `Stream` of `WorkerEvent`s. Nothing is claimed until the
+   * stream is consumed. The handlers' requirements union surfaces as the
+   * stream's `R`: handler effects run in the fiber that consumes the stream,
+   * so services (and `Context.Reference` overrides) provided around that
+   * fiber reach the handlers at call time.
+   */
+  readonly processJobs: <const Handlers extends ReadonlyArray<AnyJobHandler>>(
+    options: WorkerOptions & { readonly handlers: Handlers },
+  ) => Stream.Stream<WorkerEvent, QffectWorkerError, JobHandler.Requirements<Handlers[number]>>
   /** The long-running managed worker: drains `processJobs` until interrupted. */
-  readonly runWorker: (options?: WorkerOptions) => Effect.Effect<void, QffectWorkerError>
+  readonly runWorker: <const Handlers extends ReadonlyArray<AnyJobHandler>>(
+    options: WorkerOptions & { readonly handlers: Handlers },
+  ) => Effect.Effect<void, QffectWorkerError, JobHandler.Requirements<Handlers[number]>>
 }
 
 /**
@@ -84,10 +97,11 @@ export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qff
       const registry = makeRegistry(options)
 
       return {
-        enqueue: <Input>(job: JobDefinition<string, Input, unknown>, input: Input, enqueueOptions?: EnqueueOptions) =>
+        enqueue: <Input>(job: JobDefinition<string, Input>, input: Input, enqueueOptions?: EnqueueOptions) =>
           enqueue(registry, storage, job, input, enqueueOptions),
-        processJobs: (workerOptions?: WorkerOptions) => processJobs(registry, storage, workerOptions),
-        runWorker: (workerOptions?: WorkerOptions) => Stream.runDrain(processJobs(registry, storage, workerOptions)),
+        processJobs: (workerOptions: WorkerHandlerOptions) => processJobs(registry, storage, workerOptions),
+        runWorker: (workerOptions: WorkerHandlerOptions) =>
+          Stream.runDrain(processJobs(registry, storage, workerOptions)),
       }
     }),
 }) {
@@ -118,6 +132,14 @@ interface Registry {
   readonly jobs: ReadonlyMap<string, AnyJobDefinition>
   readonly queues: ReadonlyMap<string, QueueDefinition>
 }
+
+/**
+ * The erased shape of the worker entrypoints' options, as the runtime
+ * internals consume it. The public methods are generic so the handlers'
+ * requirements union can flow out through the stream's `R`; internally the
+ * handlers are held type-erased, exactly as the registry holds definitions.
+ */
+type WorkerHandlerOptions = WorkerOptions & { readonly handlers: ReadonlyArray<AnyJobHandler> }
 
 type ClaimedJobRunOutcome =
   | { readonly _tag: 'JobSucceeded' }
@@ -349,18 +371,19 @@ const encodeJobInput = (job: AnyJobDefinition, input: unknown): Effect.Effect<un
 const processJobs = (
   registry: Registry,
   storage: QffectStorageService,
-  options?: WorkerOptions,
+  options: WorkerHandlerOptions,
 ): Stream.Stream<WorkerEvent, QffectWorkerError> =>
   Stream.unwrap(
     Effect.gen(function* () {
       const queues = yield* resolveWorkerQueues(registry, options)
+      const handlers = yield* validateWorkerHandlers(registry, options.handlers, queues)
       yield* validateWorkerTiming()
       const concurrency = yield* resolveWorkerConcurrency(queues, options)
       const idleEvent: WorkerEvent = {
         type: 'worker.idle',
         queueNames: queues.map((queue) => queue.name),
       }
-      const workerId = options?.workerId ?? (yield* makeRuntimeToken('qffect-worker'))
+      const workerId = options.workerId ?? (yield* makeRuntimeToken('qffect-worker'))
       // The idle sleep runs at the START of the poll that follows an empty one,
       // after `worker.idle` has already been emitted. Consumers pulling a finite
       // number of events (e.g. Stream.take under TestClock) never wait on it.
@@ -380,7 +403,7 @@ const processJobs = (
           return Stream.fromIterable([idleEvent])
         }
         return Stream.fromIterable(claimed).pipe(
-          Stream.mapEffect((record) => runClaimedJob(registry, storage, record), { concurrency, unordered: true }),
+          Stream.mapEffect((record) => runClaimedJob(handlers, storage, record), { concurrency, unordered: true }),
           Stream.flattenIterable,
         )
       })
@@ -388,6 +411,60 @@ const processJobs = (
       return Stream.flatten(Stream.fromEffectRepeat(poll))
     }),
   )
+
+/**
+ * Proves, before the first poll, that this worker can run everything it may
+ * claim. Claiming is queue-scoped, so a worker polling a queue will claim
+ * *any* due job on it; a claimed job without a handler could only be dropped,
+ * failed spuriously, or released in a loop — all worse than refusing to
+ * start. (Deployment skew — a record whose `jobName` this runtime's registry
+ * does not contain at all — is not knowable at startup and stays handled per
+ * claimed record by the `unknown-job` release in `runClaimedJob`.)
+ */
+const validateWorkerHandlers = (
+  registry: Registry,
+  handlers: ReadonlyArray<AnyJobHandler>,
+  queues: readonly QueueClaimPolicy[],
+): Effect.Effect<ReadonlyMap<string, AnyJobHandler>, InvalidDefinitionError> => {
+  const handlerMap = new Map<string, AnyJobHandler>()
+  for (const handler of handlers) {
+    const subject = `handler for job ${handler.job.name}`
+    if (handlerMap.has(handler.job.name)) {
+      return Effect.fail(new InvalidDefinitionError({ subject, reason: 'duplicate handler for the job' }))
+    }
+    const registered = registry.jobs.get(handler.job.name)
+    if (registered === undefined) {
+      return Effect.fail(new InvalidDefinitionError({ subject, reason: 'job is not registered' }))
+    }
+    if (registered !== handler.job) {
+      // Two contracts under one name (e.g. redefined with a different queue)
+      // would make the worker run a job the producer registry never vetted.
+      return Effect.fail(
+        new InvalidDefinitionError({
+          subject,
+          reason:
+            handler.job.queue.name === registered.queue.name
+              ? 'job is not the registered contract'
+              : `job names queue ${handler.job.queue.name} but is registered on queue ${registered.queue.name}`,
+        }),
+      )
+    }
+    handlerMap.set(handler.job.name, handler)
+  }
+
+  const polledQueueNames = new Set(queues.map((queue) => queue.name))
+  for (const job of registry.jobs.values()) {
+    if (polledQueueNames.has(job.queue.name) && !handlerMap.has(job.name)) {
+      return Effect.fail(
+        new InvalidDefinitionError({
+          subject: `worker handlers`,
+          reason: `job ${job.name} on polled queue ${job.queue.name} has no handler`,
+        }),
+      )
+    }
+  }
+  return Effect.succeed(handlerMap)
+}
 
 const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
   storage: QffectStorageService,
@@ -423,11 +500,11 @@ const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
  * consume queue capacity forever.
  */
 const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
-  (registry: Registry, storage: QffectStorageService, record: ClaimedJobRecord) =>
+  (handlers: ReadonlyMap<string, AnyJobHandler>, storage: QffectStorageService, record: ClaimedJobRecord) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const job = registry.jobs.get(record.jobName)
-        if (job === undefined) {
+        const handler = handlers.get(record.jobName)
+        if (handler === undefined) {
           // Shared storage can hold records enqueued by runtimes with a wider
           // registry. Release the claim instead of permanently failing data
           // this worker is not authoritative enough to interpret.
@@ -454,7 +531,7 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
 
         const outcome = yield* restore(
           Effect.raceFirst(
-            restore(decodeAndRunJob(job, record, ctx)).pipe(
+            restore(decodeAndRunJob(handler, record, ctx)).pipe(
               Effect.withSpan(`qffect run ${record.jobName}`, { attributes: jobSpanAttributes(record) }),
               Effect.matchCauseEffect({
                 onFailure: (cause) => Effect.succeed({ _tag: 'JobFailed' as const, cause }),
@@ -465,7 +542,7 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
           ),
         ).pipe(Effect.onInterrupt(() => releaseClaimForInterrupt(storage, record)))
 
-        const terminal = yield* handleRunOutcome(storage, job, record, outcome)
+        const terminal = yield* handleRunOutcome(storage, handler.job, record, outcome)
 
         return [
           {
@@ -533,16 +610,25 @@ const keepClaimAlive = Effect.fn('Qffect.keepClaimAlive')(function* (
 
 /**
  * Decodes the persisted (encoded) input through the job's own codec, then
- * runs the job. A decode failure — e.g. a schema that evolved since the
+ * runs the handler. A decode failure — e.g. a schema that evolved since the
  * record was enqueued — fails the attempt like any other job error.
  */
-const decodeAndRunJob = (job: AnyJobDefinition, record: StoredJobRecord, ctx: JobContext) =>
+const decodeAndRunJob = (
+  handler: AnyJobHandler,
+  record: StoredJobRecord,
+  ctx: JobContext,
+): Effect.Effect<void, unknown> =>
   Effect.gen(function* () {
-    const input = yield* Schema.decodeUnknownEffect(job.input)(record.input)
-    // The registry erases the job's input type; the decode above re-validated
-    // the value against the job's own codec, so this cast only re-crosses the
-    // type boundary the registry erased.
-    yield* job.run({ input: input as never, ctx })
+    const input = yield* Schema.decodeUnknownEffect(handler.job.input)(record.input)
+    // The handler map erases the job's input type and the handler's
+    // requirements; the decode above re-validated the value against the
+    // job's own codec, so the `input` cast only re-crosses the type boundary
+    // the map erased. The return-type narrowing from `unknown` requirements
+    // re-crosses the other erased boundary: the public `processJobs`
+    // signature re-states the real requirements union on the stream, and the
+    // handler effect runs here, in the consuming fiber, so those services
+    // resolve from that fiber's context at call time.
+    yield* handler.run({ input: input as never, ctx }) as Effect.Effect<void, unknown>
   })
 
 /** Returns an interrupted claim to `queued` without consuming an attempt, then resumes interruption. */
@@ -648,16 +734,21 @@ const ensureRegisteredJob = (registry: Registry, jobName: string): Effect.Effect
   return job === undefined ? Effect.fail(new UnknownJobError({ jobName })) : Effect.succeed(job)
 }
 
+/** Omitted `queues` defaults to the distinct queues of the provided handlers' jobs. */
 const resolveWorkerQueues = (
   registry: Registry,
-  options?: WorkerOptions,
-): Effect.Effect<readonly QueueClaimPolicy[], UnknownQueueError> =>
-  Effect.forEach(options?.queues ?? [...registry.queues.values()], (queue) => {
+  options: WorkerHandlerOptions,
+): Effect.Effect<readonly QueueClaimPolicy[], UnknownQueueError> => {
+  const selected = options.queues ?? [
+    ...new Map(options.handlers.map((handler) => [handler.job.queue.name, handler.job.queue] as const)).values(),
+  ]
+  return Effect.forEach(selected, (queue) => {
     const registered = registry.queues.get(queue.name)
     return registered === undefined
       ? Effect.fail(new UnknownQueueError({ queueName: queue.name }))
       : Effect.succeed({ name: registered.name, concurrency: registered.concurrency })
   })
+}
 
 const jobSpanAttributes = (record: {
   readonly jobId: JobId

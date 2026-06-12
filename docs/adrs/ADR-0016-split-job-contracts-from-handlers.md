@@ -1,7 +1,7 @@
 # ADR-0016: Split job contracts from handlers so handlers can require services
 
 - Date: 2026-06-12
-- Status: Proposed
+- Status: Accepted
 - Amends: [ADR-0007](./ADR-0007-define-high-level-effect-api.md)
 
 ## Context

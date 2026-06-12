@@ -41,7 +41,13 @@ export class QffectStorageError extends Schema.TaggedErrorClass<QffectStorageErr
   operation: Schema.String,
 }) {}
 
-/** Raised when `Qffect.layer` is built with an invalid queue or job definition. */
+/**
+ * Raised when `Qffect.layer` is built with an invalid queue or job
+ * definition, or when a worker starts with a handler list that does not
+ * line up with the registered contracts (a handler for an unregistered job,
+ * a duplicate handler, or a registered job on a selected queue with no
+ * handler).
+ */
 export class InvalidDefinitionError extends Schema.TaggedErrorClass<InvalidDefinitionError>()(
   'InvalidDefinitionError',
   {
@@ -97,4 +103,8 @@ export class InvalidRuntimePolicyError extends Schema.TaggedErrorClass<InvalidRu
 export type QffectEnqueueError = EnqueueInputError | InvalidEnqueueOptionsError | QffectStorageError | UnknownJobError
 
 /** Union of all typed errors that can surface from the job worker. */
-export type QffectWorkerError = InvalidWorkerOptionsError | QffectStorageError | UnknownQueueError
+export type QffectWorkerError =
+  | InvalidDefinitionError
+  | InvalidWorkerOptionsError
+  | QffectStorageError
+  | UnknownQueueError

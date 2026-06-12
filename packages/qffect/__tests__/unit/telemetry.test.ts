@@ -1,6 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect, Layer, Schema, Stream, Tracer } from 'effect'
-import { Qffect, defineJob, defineQueue } from 'src'
+import { Qffect, defineHandler, defineJob, defineQueue } from 'src'
 import { QffectStorageMemory } from 'src/memory'
 
 const TelemetryQueue = defineQueue({
@@ -20,16 +20,18 @@ const SucceedJob = defineJob({
   name: 'telemetry.succeed',
   queue: TelemetryQueue,
   input: Input,
-  run: () => Effect.void,
 })
+
+const SucceedHandler = defineHandler(SucceedJob, () => Effect.void)
 
 const FailJob = defineJob({
   name: 'telemetry.fail',
   queue: TelemetryQueue,
   input: Input,
   retry: { attempts: 2 },
-  run: () => Effect.fail(new TracedJobFailed({ reason: 'boom' })),
 })
+
+const FailHandler = defineHandler(FailJob, () => Effect.fail(new TracedJobFailed({ reason: 'boom' })))
 
 const layerFor = (...jobs: Parameters<typeof Qffect.layer>[0]['jobs']) =>
   Qffect.layer({
@@ -58,7 +60,7 @@ describe('Qffect telemetry', () => {
       const enqueued = yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         const result = yield* qffect.enqueue(SucceedJob, { value: 'traced' })
-        yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(3), Stream.runDrain)
+        yield* qffect.processJobs({ concurrency: 1, handlers: [SucceedHandler] }).pipe(Stream.take(3), Stream.runDrain)
         return result
       }).pipe(Effect.provide(layerFor(SucceedJob)), Effect.withTracer(tracer))
 
@@ -104,7 +106,7 @@ describe('Qffect telemetry', () => {
         const qffect = yield* Qffect
         yield* qffect.enqueue(FailJob, { value: 'traced' })
         // attempt 1 fails and retries immediately (no delay); attempt 2 fails for good
-        yield* qffect.processJobs({ concurrency: 1 }).pipe(Stream.take(6), Stream.runDrain)
+        yield* qffect.processJobs({ concurrency: 1, handlers: [FailHandler] }).pipe(Stream.take(6), Stream.runDrain)
       }).pipe(Effect.provide(layerFor(FailJob)), Effect.withTracer(tracer))
 
       const names = spans.map((span) => span.name)
