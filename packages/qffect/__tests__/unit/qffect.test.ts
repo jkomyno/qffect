@@ -11,6 +11,7 @@ import {
   Effect,
   Fiber,
   Layer,
+  Random,
   Schema,
   Stream,
 } from 'effect'
@@ -37,7 +38,7 @@ import {
   defineQueue,
   isPermanentFailure,
 } from 'src'
-import type { ClaimedJobRecord, StoredJobRecord } from 'src'
+import type { ClaimedJobRecord, RetryBackoff, StoredJobRecord } from 'src'
 import type { ReleaseStorageRequest } from 'src'
 import { QffectStorageMemory } from 'src/memory'
 
@@ -107,6 +108,7 @@ const makeStoredRecord = (jobId: string, now: DateTime.Utc, maxAttempts = 1): St
   state: 'queued',
   attempt: 1,
   maxAttempts,
+  retryPolicy: { attempts: maxAttempts },
   enqueuedAt: now,
   runAt: now,
 })
@@ -128,17 +130,55 @@ describe('Qffect memory runtime', () => {
     }),
   )
 
-  it.effect('rejects retry delays that are not valid non-negative durations when the layer is built', () =>
+  it.effect('rejects retry backoff values that violate their strategy invariants when the layer is built', () =>
     Effect.gen(function* () {
-      const cases: ReadonlyArray<{ delay: Duration.Input; reason: RegExp }> = [
-        { delay: '1 fortnight' as never, reason: /^retry\.delay must be a valid duration/ },
-        { delay: 'Infinity', reason: /^retry\.delay must be finite$/ },
-        { delay: Number.NEGATIVE_INFINITY, reason: /^retry\.delay must be finite$/ },
-        { delay: -1, reason: /^retry\.delay must not be negative$/ },
+      const cases: ReadonlyArray<{ backoff: RetryBackoff; reason: RegExp }> = [
+        {
+          backoff: { strategy: 'fixed', delay: '1 fortnight' as never },
+          reason: /^retry\.backoff\.delay must be a valid duration/,
+        },
+        { backoff: { strategy: 'fixed', delay: 'Infinity' }, reason: /^retry\.backoff\.delay must be finite$/ },
+        {
+          backoff: { strategy: 'fixed', delay: Number.NEGATIVE_INFINITY },
+          reason: /^retry\.backoff\.delay must be finite$/,
+        },
+        { backoff: { strategy: 'fixed', delay: -1 }, reason: /^retry\.backoff\.delay must not be negative$/ },
+        {
+          backoff: { strategy: 'exponential', baseDelay: '1 eon' as never },
+          reason: /^retry\.backoff\.baseDelay must be a valid duration/,
+        },
+        {
+          backoff: { strategy: 'exponential', baseDelay: 0 },
+          reason: /^retry\.backoff\.baseDelay must be greater than zero$/,
+        },
+        {
+          backoff: { strategy: 'exponential', baseDelay: 'Infinity' },
+          reason: /^retry\.backoff\.baseDelay must be finite$/,
+        },
+        {
+          backoff: { strategy: 'exponential', baseDelay: '1 second', factor: 0 },
+          reason: /^retry\.backoff\.factor must be a finite number greater than zero, got 0$/,
+        },
+        {
+          backoff: { strategy: 'exponential', baseDelay: '1 second', factor: Number.POSITIVE_INFINITY },
+          reason: /^retry\.backoff\.factor must be a finite number greater than zero, got Infinity$/,
+        },
+        {
+          backoff: { strategy: 'exponential', baseDelay: '1 second', maxDelay: 0 },
+          reason: /^retry\.backoff\.maxDelay must be greater than zero$/,
+        },
+        {
+          backoff: { strategy: 'exponential', baseDelay: '1 second', maxDelay: '500 millis' },
+          reason: /^retry\.backoff\.maxDelay must not be less than baseDelay$/,
+        },
+        {
+          backoff: { strategy: 'linear' } as never,
+          reason: /^retry\.backoff\.strategy must be "fixed" or "exponential", got linear$/,
+        },
       ]
-      yield* Effect.forEach(cases, ({ delay, reason }) =>
+      yield* Effect.forEach(cases, ({ backoff, reason }) =>
         Effect.gen(function* () {
-          const queue = defineQueue({ name: 'delayed', concurrency: 1, retry: { attempts: 2, delay } })
+          const queue = defineQueue({ name: 'delayed', concurrency: 1, retry: { attempts: 2, backoff } })
           const queueError = yield* Effect.gen(function* () {
             yield* Qffect
           }).pipe(
@@ -153,7 +193,7 @@ describe('Qffect memory runtime', () => {
             name: 'test.delayed',
             queue: PdfQueue,
             input: Input,
-            retry: { attempts: 2, delay },
+            retry: { attempts: 2, backoff },
           })
           const jobError = yield* Effect.gen(function* () {
             yield* Qffect
@@ -279,8 +319,10 @@ describe('Qffect memory runtime', () => {
       const leaseDuration = yield* QffectLeaseDuration
       const heartbeatInterval = yield* QffectHeartbeatInterval
 
-      assert.strictEqual(defaultRetry.attempts, 4)
-      assert.strictEqual(Duration.toMillis(defaultRetry.delay), 250)
+      assert.deepStrictEqual(defaultRetry, {
+        attempts: 4,
+        backoff: { strategy: 'fixed', delayMillis: 250, jitter: false },
+      })
       assert.strictEqual(storageRetry.times, 2)
       assert.strictEqual(Duration.toMillis(storageRetry.baseDelay), 500)
       assert.isFalse(storageRetry.jitter)
@@ -293,7 +335,7 @@ describe('Qffect memory runtime', () => {
           ConfigProvider.fromEnv({
             env: {
               QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS: '4',
-              QFFECT_DEFAULT_JOB_RETRY_DELAY: '250 millis',
+              QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"strategy":"fixed","delay":"250 millis"}',
               QFFECT_STORAGE_TRANSIENT_RETRY_TIMES: '2',
               QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY: '500 millis',
               QFFECT_STORAGE_TRANSIENT_RETRY_JITTER: 'false',
@@ -413,27 +455,71 @@ describe('Qffect memory runtime', () => {
     }),
   )
 
-  it.effect('accepts a zero default retry delay and sub-millisecond retry base delays', () =>
+  it.effect('accepts a zero fixed retry delay and sub-millisecond retry base delays', () =>
     Effect.gen(function* () {
       const defaultRetry = yield* QffectDefaultJobRetryPolicy
       const storageRetry = yield* QffectStorageTransientRetryPolicy
 
-      // Zero is meaningful for the retry delay (retry immediately), and a
+      // Zero is meaningful for a fixed retry delay (retry immediately), and a
       // nanos-backed base delay must pass the budget check, not crash it.
-      assert.strictEqual(Duration.toMillis(defaultRetry.delay), 0)
+      assertTrue(defaultRetry.backoff?.strategy === 'fixed')
+      assert.strictEqual(defaultRetry.backoff.delayMillis, 0)
       assert.strictEqual(Duration.toMillis(storageRetry.baseDelay), 0.5)
     }).pipe(
       Effect.provide(
         QffectRuntimePolicies.layerProvider(
           ConfigProvider.fromEnv({
             env: {
-              QFFECT_DEFAULT_JOB_RETRY_DELAY: '0 millis',
+              QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"strategy":"fixed","delay":0}',
               QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY: '500 micros',
             },
           }),
         ),
       ),
     ),
+  )
+
+  it.effect('rejects default retry backoff config that is malformed or outside the closed variants', () =>
+    Effect.gen(function* () {
+      const invalidEnvs: ReadonlyArray<Record<string, string>> = [
+        // Not JSON at all: the old plain-duration spelling must not decode.
+        { QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '250 millis' },
+        // A strategy outside the closed set is rejected, never interpreted.
+        { QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"strategy":"linear","delay":"1 second"}' },
+        // Schedule-shaped escape hatches do not exist.
+        { QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"schedule":"exponential"}' },
+        // Variant decodes, but the strategy invariants fail.
+        {
+          QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"strategy":"exponential","baseDelay":"1 second","maxDelay":"500 millis"}',
+        },
+        { QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"strategy":"exponential","baseDelay":"1 second","factor":0}' },
+        { QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"strategy":"fixed","delay":"-1 seconds"}' },
+      ]
+      for (const env of invalidEnvs) {
+        const error = yield* Effect.gen(function* () {
+          yield* QffectDefaultJobRetryPolicy
+        }).pipe(Effect.provide(QffectRuntimePolicies.layerProvider(ConfigProvider.fromEnv({ env }))), Effect.flip)
+
+        assert.instanceOf(error, Config.ConfigError)
+      }
+    }),
+  )
+
+  it.effect('rejects the removed QFFECT_DEFAULT_JOB_RETRY_DELAY variable instead of silently ignoring it', () =>
+    Effect.gen(function* () {
+      const provider = ConfigProvider.fromEnv({
+        env: {
+          QFFECT_DEFAULT_JOB_RETRY_DELAY: '250 millis',
+        },
+      })
+      const error = yield* Effect.gen(function* () {
+        yield* QffectDefaultJobRetryPolicy
+      }).pipe(Effect.provide(QffectRuntimePolicies.layerProvider(provider)), Effect.flip)
+
+      assert.instanceOf(error, InvalidRuntimePolicyError)
+      assert.strictEqual(error.subject, 'defaultJobRetryDelay')
+      assert.include(error.reason, 'QFFECT_DEFAULT_JOB_RETRY_BACKOFF')
+    }),
   )
 
   it.effect('resolves QFFECT config through the policy layer that Qffect.layer installs', () =>
@@ -712,6 +798,7 @@ describe('Qffect memory runtime', () => {
         state: 'running',
         attempt: 1,
         maxAttempts: 1,
+        retryPolicy: { attempts: 1 },
         enqueuedAt: now,
         runAt: now,
         workerId: 'worker-a',
@@ -778,6 +865,7 @@ describe('Qffect memory runtime', () => {
         state: 'running',
         attempt: 1,
         maxAttempts: 1,
+        retryPolicy: { attempts: 1 },
         enqueuedAt: now,
         runAt: now,
         workerId: 'worker-a',
@@ -866,7 +954,7 @@ describe('Qffect memory runtime', () => {
         name: 'test.retry',
         queue: PdfQueue,
         input: Input,
-        retry: { attempts: 2, delay: '5 minutes' },
+        retry: { attempts: 2, backoff: { strategy: 'fixed', delay: '5 minutes' } },
       })
       const RetryHandler = defineHandler(RetryJob, () =>
         Effect.suspend(() => {
@@ -903,6 +991,169 @@ describe('Qffect memory runtime', () => {
     }),
   )
 
+  it.effect('schedules exponential backoff from the attempt that just failed, capped by maxDelay', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      const ExponentialJob = defineJob({
+        name: 'test.exponential',
+        queue: PdfQueue,
+        input: Input,
+        retry: {
+          attempts: 4,
+          backoff: { strategy: 'exponential', baseDelay: '1 minute', factor: 3, maxDelay: '5 minutes' },
+        },
+      })
+      const ExponentialHandler = defineHandler(ExponentialJob, () =>
+        Effect.fail(new UnitJobFailed({ reason: 'always' })),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(ExponentialJob, { value: 'exp' })
+
+        const failAttempt = Effect.gen(function* () {
+          const events = yield* qffect
+            .processJobs({ concurrency: 1, handlers: [ExponentialHandler] })
+            .pipe(Stream.take(3), Stream.runCollect)
+          return events[2]
+        })
+
+        // Attempt 1 fails: 1 minute * 3^0.
+        let now = fixedEpochMillis
+        const first = yield* failAttempt
+        assertTrue(first?.type === 'job.retrying')
+        assert.strictEqual(DateTime.toEpochMillis(first.nextRunAt), now + 60_000)
+
+        // Attempt 2 fails: 1 minute * 3^1.
+        now += 60_000
+        yield* TestClock.setTime(now)
+        const second = yield* failAttempt
+        assertTrue(second?.type === 'job.retrying')
+        assert.strictEqual(DateTime.toEpochMillis(second.nextRunAt), now + 3 * 60_000)
+
+        // Attempt 3 fails: 1 minute * 3^2 = 9 minutes, capped at 5 minutes.
+        now += 3 * 60_000
+        yield* TestClock.setTime(now)
+        const third = yield* failAttempt
+        assertTrue(third?.type === 'job.retrying')
+        assert.strictEqual(DateTime.toEpochMillis(third.nextRunAt), now + 5 * 60_000)
+
+        // Attempt 4 spends the budget: the job settles terminally.
+        now += 5 * 60_000
+        yield* TestClock.setTime(now)
+        const fourth = yield* failAttempt
+        assertTrue(fourth?.type === 'job.failed')
+        assert.strictEqual(fourth.attempt, 4)
+      }).pipe(Effect.provide(layerFor(ExponentialJob)))
+    }),
+  )
+
+  it.effect('applies bounded proportional jitter and persists the jittered due time it emits', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      let attempts = 0
+      const JitterJob = defineJob({
+        name: 'test.jitter',
+        queue: PdfQueue,
+        input: Input,
+        retry: { attempts: 2, backoff: { strategy: 'fixed', delay: '10 minutes', jitter: true } },
+      })
+      const JitterHandler = defineHandler(JitterJob, () =>
+        Effect.suspend(() => {
+          attempts += 1
+          return attempts === 1 ? Effect.fail(new UnitJobFailed({ reason: 'first attempt' })) : Effect.void
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(JitterJob, { value: 'jitter' })
+
+        const firstRun = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [JitterHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
+        const retrying = firstRun[2]
+        assertTrue(retrying?.type === 'job.retrying')
+
+        // The jitter factor is bounded and proportional: in [0.8, 1.2) of the
+        // configured 10 minutes.
+        const delayMillis = DateTime.toEpochMillis(retrying.nextRunAt) - fixedEpochMillis
+        assert.isAtLeast(delayMillis, 0.8 * 600_000)
+        assert.isBelow(delayMillis, 1.2 * 600_000)
+
+        // The persisted due time is the same jittered instant the event
+        // carried: one millisecond earlier the job is not claimable, at the
+        // emitted instant it is.
+        yield* TestClock.setTime(DateTime.toEpochMillis(retrying.nextRunAt) - 1)
+        const beforeDue = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [JitterHandler] })
+          .pipe(Stream.take(1), Stream.runCollect)
+        assert.strictEqual(beforeDue[0]?.type, 'worker.idle')
+
+        yield* TestClock.setTime(DateTime.toEpochMillis(retrying.nextRunAt))
+        const secondRun = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [JitterHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
+        const completed = secondRun[2]
+        assertTrue(completed?.type === 'job.completed')
+        assert.strictEqual(completed.attempt, 2)
+      }).pipe(Effect.provide(layerFor(JitterJob)), Random.withSeed('qffect-jitter-test'))
+    }),
+  )
+
+  it.effect('pins the resolved retry policy at enqueue time, ignoring policy changes at failure time', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      const SnapshotJob = defineJob({
+        name: 'test.snapshot',
+        queue: PdfQueue,
+        input: Input,
+      })
+      const SnapshotHandler = defineHandler(SnapshotJob, () => Effect.fail(new UnitJobFailed({ reason: 'always' })))
+      const producerPolicy = QffectRuntimePolicies.layerProvider(
+        ConfigProvider.fromEnv({
+          env: {
+            QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS: '2',
+            QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"strategy":"fixed","delay":"7 minutes"}',
+          },
+        }),
+      )
+      const workerPolicy = QffectRuntimePolicies.layerProvider(
+        ConfigProvider.fromEnv({
+          env: {
+            QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS: '5',
+            QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"strategy":"fixed","delay":"1 second"}',
+          },
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        // The producer's environment decides the whole policy at enqueue time…
+        yield* qffect.enqueue(SnapshotJob, { value: 'pinned' }).pipe(Effect.provide(producerPolicy))
+
+        // …so a worker running under a different global default schedules the
+        // retry from the persisted snapshot, not from its own policy layer.
+        const firstRun = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [SnapshotHandler] })
+          .pipe(Stream.take(3), Stream.runCollect, Effect.provide(workerPolicy))
+        const retrying = firstRun[2]
+        assertTrue(retrying?.type === 'job.retrying')
+        assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis + 7 * 60_000)
+
+        // The attempt budget was pinned by the same snapshot: the second
+        // failure settles the job even though the worker's default grants 5.
+        yield* TestClock.setTime(fixedEpochMillis + 7 * 60_000)
+        const secondRun = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [SnapshotHandler] })
+          .pipe(Stream.take(3), Stream.runCollect, Effect.provide(workerPolicy))
+        const failed = secondRun[2]
+        assertTrue(failed?.type === 'job.failed')
+        assert.strictEqual(failed.attempt, 2)
+      }).pipe(Effect.provide(layerFor(SnapshotJob)))
+    }),
+  )
+
   it.effect('uses the global runtime retry policy when job and queue omit retry', () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(fixedEpochMillis)
@@ -925,7 +1176,7 @@ describe('Qffect memory runtime', () => {
           ConfigProvider.fromEnv({
             env: {
               QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS: '2',
-              QFFECT_DEFAULT_JOB_RETRY_DELAY: '2 seconds',
+              QFFECT_DEFAULT_JOB_RETRY_BACKOFF: '{"strategy":"fixed","delay":"2 seconds"}',
             },
           }),
         )
@@ -958,7 +1209,7 @@ describe('Qffect memory runtime', () => {
       const RetryQueue = defineQueue({
         name: 'test.queue-retry',
         concurrency: 1,
-        retry: { attempts: 2, delay: '4 seconds' },
+        retry: { attempts: 2, backoff: { strategy: 'fixed', delay: '4 seconds' } },
       })
       const QueuePolicyJob = defineJob({
         name: 'test.queue-policy',
@@ -993,7 +1244,7 @@ describe('Qffect memory runtime', () => {
       const DelayedQueue = defineQueue({
         name: 'test.delayed-queue',
         concurrency: 1,
-        retry: { attempts: 3, delay: '5 seconds' },
+        retry: { attempts: 3, backoff: { strategy: 'fixed', delay: '5 seconds' } },
       })
       const JobPolicyJob = defineJob({
         name: 'test.job-policy',
@@ -1013,8 +1264,8 @@ describe('Qffect memory runtime', () => {
           .processJobs({ concurrency: 1, handlers: [JobPolicyHandler] })
           .pipe(Stream.take(3), Stream.runCollect)
         // A retry policy is overridden whole, never merged field by field:
-        // the job's `retry` has no `delay`, so the retry is immediate — the
-        // queue's 5 second delay does not leak through.
+        // the job's `retry` has no `backoff`, so the retry is immediate — the
+        // queue's 5 second fixed delay does not leak through.
         const retrying = events[2]
         assertTrue(retrying?.type === 'job.retrying')
         assert.strictEqual(DateTime.toEpochMillis(retrying.nextRunAt), fixedEpochMillis)
@@ -1028,7 +1279,7 @@ describe('Qffect memory runtime', () => {
         name: 'test.defect',
         queue: PdfQueue,
         input: Input,
-        retry: { attempts: 3, delay: '5 minutes' },
+        retry: { attempts: 3, backoff: { strategy: 'fixed', delay: '5 minutes' } },
       })
       const DefectHandler = defineHandler(DefectJob, () => Effect.die(new Error('bug')))
 
@@ -1061,7 +1312,7 @@ describe('Qffect memory runtime', () => {
         name: 'test.permanent',
         queue: PdfQueue,
         input: Input,
-        retry: { attempts: 3, delay: '5 minutes' },
+        retry: { attempts: 3, backoff: { strategy: 'fixed', delay: '5 minutes' } },
       })
       const PermanentHandler = defineHandler(PermanentJob, () =>
         Effect.fail(new UnitJobRejected({ reason: 'not retryable' })),
@@ -1106,7 +1357,7 @@ describe('Qffect memory runtime', () => {
         name: 'test.upstream',
         queue: PdfQueue,
         input: Input,
-        retry: { attempts: 3, delay: '5 minutes' },
+        retry: { attempts: 3, backoff: { strategy: 'fixed', delay: '5 minutes' } },
       })
       const UpstreamHandler = defineHandler(UpstreamJob, () =>
         Effect.suspend(() => {

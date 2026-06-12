@@ -1,6 +1,7 @@
 import { Context, DateTime, Effect } from 'effect'
 import type { QffectStorageError } from './errors'
 import type { EnqueueResult, JobFailure, JobId } from './model'
+import type { ResolvedRetryPolicy } from './retry'
 
 /**
  * Lifecycle states of a stored job. `completed` and `failed` are the
@@ -27,7 +28,15 @@ export interface StoredJobRecord {
   readonly input: unknown
   readonly state: StoredJobState
   readonly attempt: number
+  /** Denormalized from `retryPolicy.attempts` for query and transition convenience. */
   readonly maxAttempts: number
+  /**
+   * The retry policy snapshot resolved at enqueue time (ADR-0019):
+   * qffect-owned, Schema-validated, JSON-serializable data. Workers compute
+   * every retry due time from this snapshot, never from the definitions
+   * linked when a later attempt fails.
+   */
+  readonly retryPolicy: ResolvedRetryPolicy
   readonly enqueuedAt: DateTime.Utc
   readonly runAt: DateTime.Utc
   readonly idempotencyKey?: string

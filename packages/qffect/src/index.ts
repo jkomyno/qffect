@@ -28,6 +28,7 @@ export {
   type JobRunArgs,
   type PermanentFailure,
   type QueueDefinition,
+  type RetryBackoff,
   type RetryPolicy,
   type WorkerEvent,
   type WorkerOptions,
@@ -44,11 +45,11 @@ export {
   QffectStorageTransientRetryPolicy,
   QffectTerminalRetentionPolicy,
   type QffectRuntimePolicy,
-  type ResolvedRetryPolicy,
   type StorageTransientRetryPolicy,
   type TerminalRetentionBounds,
   type TerminalRetentionPolicy,
 } from './policy'
+export { ResolvedRetryBackoff, ResolvedRetryPolicy } from './retry'
 export {
   QffectStorage,
   type ClaimedJobRecord,

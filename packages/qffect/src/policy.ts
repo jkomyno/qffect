@@ -1,5 +1,7 @@
-import { Config, ConfigProvider, Context, Duration, Effect, Layer, Schedule, Schema } from 'effect'
+import { Config, ConfigProvider, Context, Duration, Effect, Layer, Option, Schedule, Schema, SchemaIssue } from 'effect'
 import { InvalidRuntimePolicyError } from './errors'
+import type { RetryBackoff } from './model'
+import { findRetryBackoffIssue, resolveRetryPolicy, type ResolvedRetryPolicy } from './retry'
 
 /**
  * Every shared runtime policy, fully resolved. One flat struct so the
@@ -8,7 +10,7 @@ import { InvalidRuntimePolicyError } from './errors'
  */
 export interface QffectRuntimePolicy {
   readonly defaultJobRetryAttempts: number
-  readonly defaultJobRetryDelay: Duration.Duration
+  readonly defaultJobRetryBackoff: RetryBackoff | undefined
   readonly storageTransientRetryTimes: number
   readonly storageTransientRetryBaseDelay: Duration.Duration
   readonly storageTransientRetryJitter: boolean
@@ -60,7 +62,7 @@ export interface StorageTransientRetryPolicy {
 
 const defaults: QffectRuntimePolicy = {
   defaultJobRetryAttempts: 1,
-  defaultJobRetryDelay: Duration.zero,
+  defaultJobRetryBackoff: undefined,
   storageTransientRetryTimes: 3,
   storageTransientRetryBaseDelay: Duration.seconds(1),
   storageTransientRetryJitter: true,
@@ -86,26 +88,16 @@ const defaults: QffectRuntimePolicy = {
 // channel — workers and enqueue stay callable with no policy wiring at all.
 
 /**
- * A retry policy with its delay already parsed. Definitions accept the looser
- * `Duration.Input` for ergonomics and are validated at layer build; everything
- * past that boundary — including this fallback reference — carries a real
- * `Duration` so workers never decode (and never throw on) a delay mid-run.
- */
-export interface ResolvedRetryPolicy {
-  /** Total number of attempts, including the first run. */
-  readonly attempts: number
-  /** Delay between a failed attempt and the retry becoming due. */
-  readonly delay: Duration.Duration
-}
-
-/**
  * Fallback retry policy for jobs whose definition and queue both omit
- * `retry`. Override with `Layer.succeed(QffectDefaultJobRetryPolicy, ...)` or
- * `Effect.provideService`.
+ * `retry`, already resolved into the snapshot shape enqueue persists
+ * (durations in millis, defaults applied). Override with
+ * `Layer.succeed(QffectDefaultJobRetryPolicy, ...)` or
+ * `Effect.provideService`. The built-in default is one attempt with
+ * immediate retry timing.
  */
 export const QffectDefaultJobRetryPolicy: Context.Reference<ResolvedRetryPolicy> =
   Context.Reference<ResolvedRetryPolicy>('qffect/DefaultJobRetryPolicy', {
-    defaultValue: () => ({ attempts: defaults.defaultJobRetryAttempts, delay: defaults.defaultJobRetryDelay }),
+    defaultValue: () => ({ attempts: defaults.defaultJobRetryAttempts }),
   })
 
 /**
@@ -187,18 +179,69 @@ const positive = Schema.makeFilter<Duration.Duration>(
   (duration) => Duration.isPositive(duration) || 'must be greater than zero',
 )
 
-const nonNegative = Schema.makeFilter<Duration.Duration>(
-  (duration) => !Duration.isNegative(duration) || 'must not be negative',
-)
-
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0))
 const PositiveDuration = Schema.DurationFromString.check(finite, positive)
-const NonNegativeDuration = Schema.DurationFromString.check(finite, nonNegative)
 
 // Retention bounds accept the literal `unbounded` to disable one dimension —
 // an explicit operator opt-out, never a fallback for a malformed value.
 const PositiveDurationOrUnbounded = Schema.Union([PositiveDuration, Schema.Literal('unbounded')])
 const PositiveIntOrUnbounded = Schema.Union([PositiveInt, Schema.Literal('unbounded')])
+
+// Durations inside the backoff JSON value: a duration string ("10 seconds")
+// or plain millis. Decoding into a real `Duration` keeps the decoded value a
+// `RetryBackoff` with no further conversion.
+const JsonDuration = Schema.Union([Schema.DurationFromString, Schema.DurationFromMillis])
+
+/**
+ * The single Schema-decoded `QFFECT_DEFAULT_JOB_RETRY_BACKOFF` value
+ * (ADR-0019): a JSON encoding of the same closed `RetryBackoff` variants job
+ * and queue definitions accept — never a Schedule-shaped escape hatch. The
+ * structure (tagged variant, duration parsing) is schema-checked; the
+ * numeric invariants run through `findRetryBackoffIssue`, the exact checks
+ * definition validation applies, so the two boundaries cannot drift.
+ */
+const RetryBackoffJson = Schema.fromJsonString(
+  Schema.Union([
+    Schema.Struct({
+      strategy: Schema.Literal('fixed'),
+      delay: JsonDuration,
+      jitter: Schema.optionalKey(Schema.Boolean),
+    }),
+    Schema.Struct({
+      strategy: Schema.Literal('exponential'),
+      baseDelay: JsonDuration,
+      factor: Schema.optionalKey(Schema.Number),
+      maxDelay: Schema.optionalKey(JsonDuration),
+      jitter: Schema.optionalKey(Schema.Boolean),
+    }),
+  ]).check(Schema.makeFilter((backoff: RetryBackoff) => findRetryBackoffIssue(backoff))),
+)
+
+const decodeRetryBackoffJson = Schema.decodeUnknownEffect(RetryBackoffJson)
+
+// Not `Config.schema(...).pipe(Config.withDefault(...))`: after
+// `fromJsonString`, a JSON document missing its `strategy` key fails with
+// `MissingKey` issues that `Config.withDefault` cannot tell apart from a
+// missing environment variable, so a present-but-malformed value would
+// silently fall back to the default. Probing presence first keeps the
+// contract exact: an absent variable means no default backoff, a present one
+// must decode to a known qffect variant.
+const RetryBackoffConfig: Config.Config<RetryBackoff | undefined> = Config.option(
+  Config.string('DEFAULT_JOB_RETRY_BACKOFF'),
+).pipe(
+  Config.mapOrFail((raw) =>
+    Option.isNone(raw)
+      ? Effect.succeed(defaults.defaultJobRetryBackoff)
+      : decodeRetryBackoffJson(raw.value).pipe(
+          Effect.mapError(
+            (error) =>
+              new Config.ConfigError(
+                new Schema.SchemaError(new SchemaIssue.Pointer(['DEFAULT_JOB_RETRY_BACKOFF'], error.issue)),
+              ),
+          ),
+        ),
+  ),
+)
 
 // `Config.withDefault` fills *missing* keys only: a present-but-malformed
 // value fails layer construction instead of silently falling back to the
@@ -207,9 +250,7 @@ const RuntimePolicyConfig: Config.Config<QffectRuntimePolicy> = Config.all({
   defaultJobRetryAttempts: Config.schema(PositiveInt, 'DEFAULT_JOB_RETRY_ATTEMPTS').pipe(
     Config.withDefault(defaults.defaultJobRetryAttempts),
   ),
-  defaultJobRetryDelay: Config.schema(NonNegativeDuration, 'DEFAULT_JOB_RETRY_DELAY').pipe(
-    Config.withDefault(defaults.defaultJobRetryDelay),
-  ),
+  defaultJobRetryBackoff: RetryBackoffConfig,
   storageTransientRetryTimes: Config.schema(PositiveInt, 'STORAGE_TRANSIENT_RETRY_TIMES').pipe(
     Config.withDefault(defaults.storageTransientRetryTimes),
   ),
@@ -269,17 +310,38 @@ const findPolicyIssue = (policy: QffectRuntimePolicy): InvalidRuntimePolicyError
   return undefined
 }
 
+// `QFFECT_DEFAULT_JOB_RETRY_DELAY` configured the pre-backoff fixed delay
+// (ADR-0012); ADR-0019 replaced it with `QFFECT_DEFAULT_JOB_RETRY_BACKOFF`.
+// A removed variable cannot fail Schema decoding because nothing reads it
+// anymore — so it is probed explicitly: silently ignoring a configured retry
+// delay would change retry behavior without a trace.
+const RemovedRetryDelayConfig = Config.option(Config.string('DEFAULT_JOB_RETRY_DELAY')).pipe(Config.nested('QFFECT'))
+
 const resolvePolicyLayer = Effect.gen(function* () {
+  const removedRetryDelay = yield* RemovedRetryDelayConfig
+  if (Option.isSome(removedRetryDelay)) {
+    return yield* new InvalidRuntimePolicyError({
+      subject: 'defaultJobRetryDelay',
+      reason:
+        'QFFECT_DEFAULT_JOB_RETRY_DELAY is no longer read: retry timing is a backoff strategy now. ' +
+        'Set QFFECT_DEFAULT_JOB_RETRY_BACKOFF instead, e.g. {"strategy":"fixed","delay":"10 seconds"}',
+    })
+  }
   const policy = yield* RuntimePolicyConfig
   const issue = findPolicyIssue(policy)
   if (issue !== undefined) {
     return yield* issue
   }
   return Layer.mergeAll(
-    Layer.succeed(QffectDefaultJobRetryPolicy, {
-      attempts: policy.defaultJobRetryAttempts,
-      delay: policy.defaultJobRetryDelay,
-    }),
+    Layer.succeed(
+      QffectDefaultJobRetryPolicy,
+      // The schema check above proved the backoff invariants, so resolution
+      // cannot throw here.
+      resolveRetryPolicy({
+        attempts: policy.defaultJobRetryAttempts,
+        backoff: policy.defaultJobRetryBackoff,
+      }),
+    ),
     Layer.succeed(QffectStorageTransientRetryPolicy, {
       times: policy.storageTransientRetryTimes,
       baseDelay: policy.storageTransientRetryBaseDelay,

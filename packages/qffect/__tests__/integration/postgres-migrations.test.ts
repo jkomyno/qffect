@@ -1,7 +1,8 @@
 import * as Pg from '@effect/sql-pg/PgClient'
 import { assert, beforeEach, describe, it } from '@effect/vitest'
-import { assertDefined } from '@effect/vitest/utils'
+import { assertDefined, assertInstanceOf, assertTrue } from '@effect/vitest/utils'
 import { DateTime, Effect, Layer, Redacted } from 'effect'
+import * as SqlError from 'effect/unstable/sql/SqlError'
 import { QffectStorage, QffectStorageError } from 'src'
 import type { StoredJobRecord } from 'src'
 import { QffectStoragePostgres } from 'src/postgres'
@@ -24,11 +25,22 @@ const version1Checksum = '6bd3db6659c173c45ccd36c617108be356bc7332cc429c5668a4f6
 const version1Description = 'create the qffect_jobs table and its claim and idempotency indexes'
 const version2Checksum = 'ca0520454482fda5ee1ad376428eabc39b21bdbdb4d74b214fa7e088c72e3c86'
 const version2Description = 'add partial retention indexes over terminal record timestamps'
+const version3Checksum = '64cd1253dff6b01cf383d03aa6b0791f47426c0e0fc753eb0f2f66198cfda97a'
+const version3Description = 'add the resolved retry policy snapshot column for non-terminal records'
 
 const expectedLedger = [
   { version: 1, checksum: version1Checksum, description: version1Description },
   { version: 2, checksum: version2Checksum, description: version2Description },
+  { version: 3, checksum: version3Checksum, description: version3Description },
 ]
+
+/** Replays the schema a pre-ADR-0019 deployment would have: versions 1 and 2 only. */
+const applyLegacyArtifacts = Effect.gen(function* () {
+  const pg = yield* Pg.PgClient
+  for (const migration of QffectStoragePostgres.migrations.filter((step) => step.version <= 2)) {
+    yield* pg.unsafe(migration.sql)
+  }
+})
 
 const dropSchema = Effect.gen(function* () {
   const pg = yield* Pg.PgClient
@@ -62,6 +74,7 @@ const record: StoredJobRecord = {
   state: 'queued',
   attempt: 1,
   maxAttempts: 1,
+  retryPolicy: { attempts: 1 },
   enqueuedAt: fixed,
   runAt: fixed,
 }
@@ -237,6 +250,72 @@ describe('QffectStoragePostgres schema migrations', () => {
 
       const ledger = yield* readLedger
       assert.deepStrictEqual(ledger, expectedLedger)
+    }).pipe(Effect.provide(PgLayer)),
+  )
+
+  it.effect('migration version 3 refuses to invent retry policy snapshots for live legacy records', () =>
+    Effect.gen(function* () {
+      const pg = yield* Pg.PgClient
+      yield* applyLegacyArtifacts
+      // A record enqueued by a pre-ADR-0019 release: only max_attempts and
+      // the current due time exist; nothing says how its retries were timed.
+      yield* pg`
+        insert into qffect_jobs (job_id, job_name, queue_name, input, state, attempt, max_attempts, enqueued_at, run_at)
+        values ('legacy-live', 'legacy.job', 'legacy-queue', '{}'::jsonb, 'queued', 1, 3, now(), now())
+      `
+
+      const error = yield* QffectStoragePostgres.migrate().pipe(Effect.flip)
+      assert.strictEqual(error.operation, 'migrate')
+      assert.include(error.message, 'retry policy snapshot')
+
+      // The failed transaction left the legacy schema untouched: no version 3
+      // ledger row, and the record is still there.
+      const ledger = yield* readLedger
+      assert.deepStrictEqual(
+        ledger.map((row) => row.version),
+        [1, 2],
+      )
+
+      // Settling the live record (draining) unblocks the same migration.
+      yield* pg`update qffect_jobs set state = 'completed', completed_at = now() where job_id = 'legacy-live'`
+      yield* QffectStoragePostgres.migrate()
+      yield* QffectStoragePostgres.validateSchema()
+
+      // The terminal legacy record keeps its null snapshot: terminal states
+      // never transition again, so no policy data was invented for it.
+      const rows = yield* pg<{ retry_policy: unknown }>`
+        select retry_policy from qffect_jobs where job_id = 'legacy-live'
+      `
+      assert.deepStrictEqual(rows, [{ retry_policy: null }])
+    }).pipe(Effect.provide(PgLayer)),
+  )
+
+  it.effect('migration version 3 backfilled legacy records and new enqueues satisfy the snapshot constraint', () =>
+    Effect.gen(function* () {
+      const pg = yield* Pg.PgClient
+      yield* applyLegacyArtifacts
+      yield* pg`
+        insert into qffect_jobs (job_id, job_name, queue_name, input, state, attempt, max_attempts, enqueued_at, run_at)
+        values ('legacy-backfilled', 'legacy.job', 'legacy-queue', '{}'::jsonb, 'queued', 1, 3, now(), now())
+      `
+
+      // An operator may keep live legacy records by backfilling an explicit
+      // snapshot — preserving the old immediate-retry timing is their call,
+      // recorded in data, not something the migration invents.
+      yield* pg`alter table qffect_jobs add column if not exists retry_policy jsonb`
+      yield* pg`update qffect_jobs set retry_policy = '{"attempts": 3}'::jsonb where job_id = 'legacy-backfilled'`
+      yield* QffectStoragePostgres.migrate()
+
+      // After the migration, the constraint rejects non-terminal rows written
+      // without a snapshot — the single-write-path invariant now holds in the
+      // database, not just in the adapter.
+      const error = yield* pg`
+        insert into qffect_jobs (job_id, job_name, queue_name, input, state, attempt, max_attempts, enqueued_at, run_at)
+        values ('constraint-breaker', 'legacy.job', 'legacy-queue', '{}'::jsonb, 'queued', 1, 1, now(), now())
+      `.pipe(Effect.flip)
+      assertTrue(SqlError.isSqlError(error))
+      assertInstanceOf(error.reason.cause, Error)
+      assert.include(error.reason.cause.message, 'qffect_jobs_retry_policy_required')
     }).pipe(Effect.provide(PgLayer)),
   )
 

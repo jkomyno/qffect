@@ -21,6 +21,7 @@ describe('QffectStoragePostgres.migrations', () => {
       [
         { version: 1, checksum: '6bd3db6659c173c45ccd36c617108be356bc7332cc429c5668a4f6c2ea69d5fc' },
         { version: 2, checksum: 'ca0520454482fda5ee1ad376428eabc39b21bdbdb4d74b214fa7e088c72e3c86' },
+        { version: 3, checksum: '64cd1253dff6b01cf383d03aa6b0791f47426c0e0fc753eb0f2f66198cfda97a' },
       ],
     )
   })
@@ -58,5 +59,23 @@ describe('QffectStoragePostgres.migrations', () => {
     assert.include(retention.sql, 'create index if not exists qffect_jobs_failed_retention_idx')
     assert.include(retention.sql, "where state = 'completed'")
     assert.include(retention.sql, "where state = 'failed'")
+  })
+
+  it('describes the retry policy snapshot migration', () => {
+    const [, , retryPolicy] = QffectStoragePostgres.migrations
+    assertDefined(retryPolicy)
+    assert.strictEqual(
+      retryPolicy.description,
+      'add the resolved retry policy snapshot column for non-terminal records',
+    )
+    assert.include(retryPolicy.sql, 'alter table qffect_jobs add column if not exists retry_policy jsonb')
+    // ADR-0019: legacy non-terminal rows must never get invented policy data —
+    // the migration refuses to proceed instead.
+    assert.include(retryPolicy.sql, "state in ('queued', 'running') and retry_policy is null")
+    assert.include(retryPolicy.sql, 'raise exception')
+    // The constraint pins the invariant for rows written after the migration;
+    // terminal records may keep a null snapshot because they never transition.
+    assert.include(retryPolicy.sql, 'add constraint qffect_jobs_retry_policy_required')
+    assert.include(retryPolicy.sql, "check (state in ('completed', 'failed') or retry_policy is not null)")
   })
 })

@@ -7,7 +7,6 @@ import {
   Effect,
   Inspectable,
   Layer,
-  Option,
   Random,
   Ref,
   Schema,
@@ -49,6 +48,12 @@ import {
   QffectTerminalRetentionPolicy,
 } from './policy'
 import type { TerminalRetentionBounds } from './policy'
+import {
+  computeRetryDelay,
+  findDurationIssue,
+  findRetryPolicyIssue,
+  resolveRetryPolicy as resolveRetryPolicySnapshot,
+} from './retry'
 import type { PruneStorageResult, QueueClaimPolicy, StoredJobRecord, TerminalStatePruneRequest } from './storage'
 import { QffectStorage, type QffectStorageService } from './storage'
 import type { ClaimedJobRecord } from './storage'
@@ -197,27 +202,6 @@ const validateDefinitions = (options: QffectOptions): Effect.Effect<void, Invali
   return issue === undefined ? Effect.void : Effect.fail(issue)
 }
 
-/**
- * Why a user-supplied delay is unusable, or `undefined` when it is fine.
- * `DateTime.addDuration` decodes `Duration.Input` lazily and throws on a
- * malformed value, so every delay must pass this check at its boundary
- * (definition validation, enqueue options) before the runtime stores or
- * schedules with it.
- */
-const findDelayIssue = (input: Duration.Input): string | undefined => {
-  const decoded = Duration.fromInput(input)
-  if (Option.isNone(decoded)) {
-    return `must be a valid duration, got ${Inspectable.toStringUnknown(input, 0)}`
-  }
-  if (!Duration.isFinite(decoded.value)) {
-    return 'must be finite'
-  }
-  if (Duration.isNegative(decoded.value)) {
-    return 'must not be negative'
-  }
-  return undefined
-}
-
 const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | undefined => {
   const queueNames = new Set<string>()
   for (const queue of options.queues) {
@@ -232,16 +216,10 @@ const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | u
         reason: `concurrency must be a positive integer, got ${queue.concurrency}`,
       })
     }
-    if (queue.retry !== undefined && (!Number.isInteger(queue.retry.attempts) || queue.retry.attempts < 1)) {
-      return new InvalidDefinitionError({
-        subject,
-        reason: `retry.attempts must be a positive integer, got ${queue.retry.attempts}`,
-      })
-    }
-    if (queue.retry?.delay !== undefined) {
-      const delayIssue = findDelayIssue(queue.retry.delay)
-      if (delayIssue !== undefined) {
-        return new InvalidDefinitionError({ subject, reason: `retry.delay ${delayIssue}` })
+    if (queue.retry !== undefined) {
+      const retryIssue = findRetryPolicyIssue(queue.retry)
+      if (retryIssue !== undefined) {
+        return new InvalidDefinitionError({ subject, reason: `retry.${retryIssue}` })
       }
     }
   }
@@ -256,16 +234,10 @@ const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | u
     if (!queueNames.has(job.queue.name)) {
       return new InvalidDefinitionError({ subject, reason: `queue ${job.queue.name} is not registered` })
     }
-    if (job.retry !== undefined && (!Number.isInteger(job.retry.attempts) || job.retry.attempts < 1)) {
-      return new InvalidDefinitionError({
-        subject,
-        reason: `retry.attempts must be a positive integer, got ${job.retry.attempts}`,
-      })
-    }
-    if (job.retry?.delay !== undefined) {
-      const delayIssue = findDelayIssue(job.retry.delay)
-      if (delayIssue !== undefined) {
-        return new InvalidDefinitionError({ subject, reason: `retry.delay ${delayIssue}` })
+    if (job.retry !== undefined) {
+      const retryIssue = findRetryPolicyIssue(job.retry)
+      if (retryIssue !== undefined) {
+        return new InvalidDefinitionError({ subject, reason: `retry.${retryIssue}` })
       }
     }
   }
@@ -309,7 +281,7 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
 
   const delay = options?.delay
   if (delay !== undefined) {
-    const delayIssue = findDelayIssue(delay)
+    const delayIssue = findDurationIssue(delay)
     if (delayIssue !== undefined) {
       return yield* new InvalidEnqueueOptionsError({ subject: 'delay', reason: delayIssue })
     }
@@ -319,6 +291,7 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
   const makeJobId = yield* QffectIdGenerator
   const jobId = yield* makeJobId()
   const idempotencyKey = options?.idempotency?.key
+  const retryPolicy = yield* resolveRetryPolicy(definition)
 
   const result = yield* storage.enqueue({
     record: {
@@ -328,7 +301,8 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
       input: encoded,
       state: 'queued',
       attempt: 1,
-      maxAttempts: (yield* resolveRetryPolicy(definition)).attempts,
+      maxAttempts: retryPolicy.attempts,
+      retryPolicy,
       enqueuedAt: now,
       runAt: delay !== undefined ? DateTime.addDuration(now, delay) : now,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : undefined),
@@ -348,18 +322,21 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
   return result
 })
 
-/** A job's `retry` overrides its queue's `retry`; the runtime-wide default is the final fallback. */
+/**
+ * A job's `retry` overrides its queue's `retry`; the runtime-wide default is
+ * the final fallback. The whole precedence chain is consumed here, at enqueue
+ * time, in the producing process's environment (ADR-0019): the result is the
+ * snapshot stored with the record, so a later deploy or worker-side policy
+ * layer never changes the retry behavior of records already stored.
+ */
 const resolveRetryPolicy = Effect.fn('Qffect.resolveRetryPolicy')(function* (job: AnyJobDefinition) {
   const policy = job.retry ?? job.queue.retry
   if (policy === undefined) {
     return yield* QffectDefaultJobRetryPolicy
   }
-  return {
-    attempts: policy.attempts,
-    // Definition validation already proved this delay decodes, so the unsafe
-    // decode cannot throw here.
-    delay: policy.delay !== undefined ? Duration.fromInputUnsafe(policy.delay) : Duration.zero,
-  }
+  // Definition validation already proved this policy is well-formed, so the
+  // unsafe duration decodes inside resolution cannot throw here.
+  return resolveRetryPolicySnapshot(policy)
 })
 
 const formatSchemaIssues = SchemaIssue.makeFormatterStandardSchemaV1()
@@ -631,7 +608,7 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
           ),
         ).pipe(Effect.onInterrupt(() => releaseClaimForInterrupt(storage, record)))
 
-        const terminal = yield* handleRunOutcome(storage, handler.job, record, outcome)
+        const terminal = yield* handleRunOutcome(storage, record, outcome)
 
         return [
           {
@@ -655,7 +632,6 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
 
 const handleRunOutcome = Effect.fn('Qffect.handleRunOutcome')(function* (
   storage: QffectStorageService,
-  job: AnyJobDefinition,
   record: ClaimedJobRecord,
   outcome: ClaimedJobRunOutcome,
 ): Effect.fn.Return<WorkerEvent, QffectWorkerError> {
@@ -665,7 +641,7 @@ const handleRunOutcome = Effect.fn('Qffect.handleRunOutcome')(function* (
     case 'JobFailed':
       return yield* Cause.hasInterruptsOnly(outcome.cause)
         ? releaseClaim(storage, record)
-        : recordFailure(storage, job, record, outcome.cause)
+        : recordFailure(storage, record, outcome.cause)
     case 'ClaimLost':
       return lostEvent(record)
   }
@@ -757,7 +733,6 @@ const recordCompletion = Effect.fn('Qffect.recordCompletion')(function* (
 
 const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
   storage: QffectStorageService,
-  job: AnyJobDefinition,
   record: ClaimedJobRecord,
   cause: Cause.Cause<unknown>,
 ): Effect.fn.Return<WorkerEvent, QffectWorkerError> {
@@ -778,8 +753,13 @@ const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
     return failedEvent(record, failure)
   }
 
+  // The due time comes from the policy snapshot persisted at enqueue time,
+  // Effect's clock, and Effect's random service (for jittered policies) —
+  // never from the definitions this worker happens to link (ADR-0019). The
+  // computed timestamp is persisted and emitted, so the actual jittered
+  // retry time stays durable and inspectable.
   const now = yield* DateTime.now
-  const delay = (yield* resolveRetryPolicy(job)).delay
+  const delay = yield* computeRetryDelay(record.retryPolicy, record.attempt)
   const nextRunAt = DateTime.addDuration(now, delay)
   const outcome = yield* storage.retry({
     ...claimFor(record),

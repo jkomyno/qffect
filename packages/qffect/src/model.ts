@@ -4,15 +4,54 @@ import type { JobId } from './id-generator'
 export type { JobId } from './id-generator'
 
 /**
+ * How long a failed attempt waits before its retry becomes due (ADR-0019).
+ * The strategy is a closed, serializable set of tagged data values — never an
+ * arbitrary function or Effect `Schedule` — so storage adapters can persist,
+ * inspect, render, and migrate it.
+ *
+ * `jitter: true` scales each computed delay by a bounded proportional random
+ * factor in `[0.8, 1.2)`, so many workers retrying the same flaky upstream
+ * fan out instead of retrying in lock step. It defaults to `false`, but the
+ * fan-out is exactly what you want for shared upstreams — prefer enabling it
+ * on exponential policies.
+ */
+export type RetryBackoff =
+  | {
+      /** Wait the same `delay` before each retry. */
+      readonly strategy: 'fixed'
+      /** Delay between a failed attempt and the retry becoming due. Must be finite and non-negative. */
+      readonly delay: Duration.Input
+      /** Apply bounded proportional jitter to each computed delay. Defaults to `false`. */
+      readonly jitter?: boolean
+    }
+  | {
+      /** Wait `baseDelay * factor ** (attempt - 1)` after the failed `attempt`, capped by `maxDelay`. */
+      readonly strategy: 'exponential'
+      /** Delay after the first failed attempt. Must be finite and positive. */
+      readonly baseDelay: Duration.Input
+      /** Multiplier applied per failed attempt. Defaults to `2`; must be finite and positive. */
+      readonly factor?: number
+      /** Upper bound for the computed delay. Must be finite, positive, and not below `baseDelay`. */
+      readonly maxDelay?: Duration.Input
+      /** Apply bounded proportional jitter to each computed delay. Defaults to `false`. */
+      readonly jitter?: boolean
+    }
+
+/**
  * Retries apply to *expected* (typed) failures only, following Effect's retry
  * doctrine: a defect fails the job immediately regardless of remaining
  * attempts, and an interruption releases the claim without consuming one.
+ *
+ * The policy is resolved into a serializable snapshot when a job is enqueued
+ * and persisted with the record, so workers schedule every later retry from
+ * the snapshot — redeploying with different definitions never changes the
+ * retry behavior of records already stored.
  */
 export interface RetryPolicy {
   /** Total number of attempts, including the first run. */
   readonly attempts: number
-  /** Delay between a failed attempt and the retry becoming due. Defaults to retrying immediately. */
-  readonly delay?: Duration.Input
+  /** Backoff between a failed attempt and the retry becoming due. Defaults to retrying immediately. */
+  readonly backoff?: RetryBackoff
 }
 
 /** A named queue. Jobs bind to it at definition time; storage adapters enforce its `concurrency` across workers. */

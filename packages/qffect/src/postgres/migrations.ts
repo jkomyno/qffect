@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { sql, type SQL } from 'drizzle-orm'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
-import { Effect } from 'effect'
+import * as SqlError from 'effect/unstable/sql/SqlError'
+import { Cause, Effect, Predicate } from 'effect'
 import { QffectStorageError } from '../errors'
 import { catchStorageError } from './errors'
 import {
@@ -10,6 +11,7 @@ import {
   migrationSteps,
   qffectSchemaMigrations,
   requiredRelations,
+  retryPolicyDrainSqlState,
   type PostgresMigrationStep,
 } from './schema'
 
@@ -135,6 +137,47 @@ const failOnMissingRelations = (operation: string, missing: readonly string[]) =
         ),
       )
 
+/**
+ * The `SqlError`s carried by a failed database effect: the error itself, or —
+ * for transaction wrappers that surface an Effect `Cause` (mirroring
+ * `isRetryableStorageCause`) — the failures inside it.
+ */
+const sqlErrorsOf = (error: unknown): readonly SqlError.SqlError[] => {
+  if (SqlError.isSqlError(error)) {
+    return [error]
+  }
+  if (Predicate.hasProperty(error, 'cause') && Cause.isCause(error.cause)) {
+    return error.cause.reasons
+      .filter(Cause.isFailReason)
+      .map((reason) => reason.error)
+      .filter(SqlError.isSqlError)
+  }
+  return []
+}
+
+/**
+ * The remediation text of a version-3 drain guard failure, or `undefined`
+ * for every other error. Recognized by the custom SQLSTATE the checksummed
+ * guard raises with — never by parsing message text — so `migrate` can
+ * surface the guard's own message as a first-class validation error.
+ */
+const retryPolicyDrainIssue = (error: unknown): string | undefined => {
+  for (const sqlError of sqlErrorsOf(error)) {
+    const cause = sqlError.reason.cause
+    if (
+      typeof cause === 'object' &&
+      cause !== null &&
+      'code' in cause &&
+      cause.code === retryPolicyDrainSqlState &&
+      'message' in cause &&
+      typeof cause.message === 'string'
+    ) {
+      return cause.message
+    }
+  }
+  return undefined
+}
+
 const recordApplied = (step: PostgresMigrationStep) => sql`
   insert into qffect_schema_migrations (version, checksum, description)
   values (${step.version}, ${stepChecksum(step)}, ${step.description})
@@ -200,7 +243,13 @@ export const migrate = Effect.fn('QffectStoragePostgres.migrate')(function* () {
         yield* failOnMissingRelations('migrate', missing)
       }),
     )
-    .pipe(catchStorageError('migrate'))
+    .pipe(
+      Effect.catch((error) => {
+        const drainIssue = retryPolicyDrainIssue(error)
+        return drainIssue !== undefined ? Effect.fail(validationError('migrate', drainIssue)) : Effect.fail(error)
+      }),
+      catchStorageError('migrate'),
+    )
 })
 
 /**

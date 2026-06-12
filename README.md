@@ -25,6 +25,7 @@ The name comes from `q` already sounding like "queue" in English; spelling out `
 - Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload; `defineHandler` binds the worker-side code separately, so enqueue-only processes never link handler code.
 - Handlers take their dependencies from the Effect environment: required services surface in the worker stream's type, and the application provides them as ordinary layers.
 - Expected failures stay in typed Effect error channels; defects fail immediately; interruptions release claims without consuming an attempt; errors marked as permanent failures opt out of their remaining retries.
+- Retry timing is data, not code: fixed or jittered exponential backoff declared on jobs and queues, resolved into a serializable snapshot at enqueue time, and persisted with each record — so a redeploy never changes the retries of jobs already stored.
 - Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`).
 - Storage behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, and versioned migrations for durability.
 - Idempotent enqueue with keys scoped per job name (deduplicating while the original record is retained), plus delayed jobs.
@@ -49,7 +50,16 @@ import { Effect, Layer, Schema } from 'effect'
 import { Qffect, defineHandler, defineJob, defineQueue } from 'qffect'
 import { QffectStorageMemory } from 'qffect/memory'
 
-const EmailQueue = defineQueue({ name: 'email', concurrency: 5, retry: { attempts: 3, delay: '10 seconds' } })
+const EmailQueue = defineQueue({
+  name: 'email',
+  concurrency: 5,
+  retry: {
+    attempts: 5,
+    // Jittered exponential backoff: parallel workers hitting the same flaky
+    // upstream fan out instead of retrying in lock step.
+    backoff: { strategy: 'exponential', baseDelay: '10 seconds', maxDelay: '5 minutes', jitter: true },
+  },
+})
 
 const SendEmail = defineJob({
   name: 'email.send',

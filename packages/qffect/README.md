@@ -56,7 +56,12 @@ import { QffectStorageMemory } from 'qffect/memory'
 const EmailQueue = defineQueue({
   name: 'email',
   concurrency: 5,
-  retry: { attempts: 3, delay: '10 seconds' },
+  retry: {
+    attempts: 5,
+    // Jittered exponential backoff: parallel workers hitting the same flaky
+    // upstream fan out instead of retrying in lock step.
+    backoff: { strategy: 'exponential', baseDelay: '10 seconds', maxDelay: '5 minutes', jitter: true },
+  },
 })
 
 // The durable contract: everything enqueueing needs, with no handler code.
@@ -156,7 +161,16 @@ Interrupting a worker never strands claims: the running job is interruptible, bu
 
 ## Retries
 
-`RetryPolicy` is `{ attempts, delay? }`. `attempts` counts every run including the first; `delay` (a `Duration.Input`) is applied between a failed attempt and the retry becoming due. A job's `retry` overrides its queue's `retry`, which overrides the global default.
+`RetryPolicy` is `{ attempts, backoff? }`. `attempts` counts every run including the first; `backoff` decides how long a failed attempt waits before its retry becomes due, and omitting it retries immediately. A job's `retry` overrides its queue's `retry` (whole, never merged field by field), which overrides the global default.
+
+Backoff is a closed set of data-shaped strategies — tagged values a storage adapter can persist, inspect, and migrate, never a function or an Effect `Schedule`:
+
+- `{ strategy: 'fixed', delay, jitter? }` waits the same `delay` before each retry.
+- `{ strategy: 'exponential', baseDelay, factor?, maxDelay?, jitter? }` waits `baseDelay * factor ** (attempt - 1)` after the failed `attempt`, capped by `maxDelay` when present. `factor` defaults to `2`.
+
+`jitter: true` scales each computed delay by a random factor in `[0.8, 1.2)`, drawn from Effect's `Random` service. It defaults to `false`, but it exists for exactly the scenario that motivates backoff in the first place — many workers retrying the same flaky upstream — so prefer enabling it on exponential policies, as the examples here do. The jittered due time is persisted and emitted on `job.retrying`, so the actual retry instant stays durable and inspectable.
+
+When a job is enqueued, the whole precedence chain resolves into a serializable policy snapshot stored with the record. Workers schedule every later retry from that snapshot, so redeploying with different definitions (or different `QFFECT_DEFAULT_JOB_RETRY_*` values) never changes the retry behavior of jobs already stored. In a split producer/worker deployment this also means the global default retry configuration belongs on the producers.
 
 Retries follow Effect's doctrine: **only expected (typed) failures are retried**. A defect (a thrown bug, `Effect.die`, a rejected `Effect.promise`) fails the job immediately regardless of remaining attempts. Job failures never fail the worker stream; they are recorded in storage and surfaced as `job.retrying` or `job.failed` events.
 
@@ -241,7 +255,7 @@ Concurrency has two levels:
 Cross-cutting configuration lives in Effect services and references with defaults, overridable globally with layers or locally with `Effect.provideService`:
 
 - `QffectIdGenerator`: `() => Effect.Effect<JobId>`, defaults to a ULID derived from `DateTime.now` (via `uniku/ulid`). The generator reads the Effect clock when invoked.
-- `QffectDefaultJobRetryPolicy`: a `ResolvedRetryPolicy` (`attempts` plus a parsed `Duration` delay), used when neither a job nor its queue declares `retry`. Defaults to one attempt with no retry delay.
+- `QffectDefaultJobRetryPolicy`: a `ResolvedRetryPolicy` — the same serializable snapshot shape enqueue persists (`attempts` plus an optional resolved backoff with delays in millis) — used when neither a job nor its queue declares `retry`. Defaults to one attempt with immediate retry timing.
 - `QffectStorageTransientRetryPolicy`: the retry budget durable storage adapters apply to transient infrastructure failures. Defaults to three jittered exponential retries with a one-second base delay. Which failures count as transient stays adapter-owned.
 - `QffectPollInterval`: how long a worker sleeps after a poll that found no due jobs. Defaults to one second. The sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
 - `QffectLeaseDuration`: how long a durable claim stays valid without a heartbeat. Defaults to 30 seconds.
@@ -254,7 +268,7 @@ Cross-cutting configuration lives in Effect services and references with default
 | Variable                                    | Default      |
 | ------------------------------------------- | ------------ |
 | `QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS`         | `1`          |
-| `QFFECT_DEFAULT_JOB_RETRY_DELAY`            | `0 millis`   |
+| `QFFECT_DEFAULT_JOB_RETRY_BACKOFF`          | unset        |
 | `QFFECT_STORAGE_TRANSIENT_RETRY_TIMES`      | `3`          |
 | `QFFECT_STORAGE_TRANSIENT_RETRY_BASE_DELAY` | `1 second`   |
 | `QFFECT_STORAGE_TRANSIENT_RETRY_JITTER`     | `true`       |
@@ -267,6 +281,8 @@ Cross-cutting configuration lives in Effect services and references with default
 | `QFFECT_RETENTION_FAILED_MAX_COUNT`         | `1000000`    |
 | `QFFECT_RETENTION_PRUNE_BATCH_LIMIT`        | `1000`       |
 | `QFFECT_RETENTION_MAINTENANCE_INTERVAL`     | `1 minute`   |
+
+`QFFECT_DEFAULT_JOB_RETRY_BACKOFF` is a JSON value carrying the same closed backoff variants job and queue definitions accept, with durations as duration strings or plain millis — for example `{"strategy":"exponential","baseDelay":"10 seconds","maxDelay":"5 minutes","jitter":true}`. Unset means the default policy retries immediately. (Earlier releases read a plain fixed delay from `QFFECT_DEFAULT_JOB_RETRY_DELAY`; that variable is no longer interpreted, and a deployment that still sets it fails policy layer construction with the replacement spelled out rather than silently changing retry timing.)
 
 The four `QFFECT_RETENTION_*_MAX_*` bounds also accept the literal `unbounded` to disable that dimension explicitly. Missing variables use built-in defaults. Present but malformed values fail policy layer construction, as do values that break a cross-policy invariant: `heartbeatInterval` must stay shorter than `leaseDuration`, and the worst-case storage retry budget must fit inside their difference. Tests and embedding applications can resolve the same schema against an explicit Effect `ConfigProvider` with `QffectRuntimePolicies.layerProvider(provider)`.
 
@@ -290,7 +306,7 @@ Because configuration is read from the calling fiber's context, provide override
 
 All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 
-- `InvalidDefinitionError`: `Qffect.layer` was built with an invalid definition (duplicate names, non-positive `concurrency` or `attempts`, a job on an unregistered queue), or a worker started with a handler list that does not line up with the registered contracts (a handler for an unregistered job, a duplicate handler, a job on a polled queue with no handler). Surfaces in the layer's error channel at startup, or on the worker stream before the first claim.
+- `InvalidDefinitionError`: `Qffect.layer` was built with an invalid definition (duplicate names, non-positive `concurrency` or `attempts`, a retry backoff that violates its strategy's invariants, a job on an unregistered queue), or a worker started with a handler list that does not line up with the registered contracts (a handler for an unregistered job, a duplicate handler, a job on a polled queue with no handler). Surfaces in the layer's error channel at startup, or on the worker stream before the first claim.
 - `InvalidRuntimePolicyError`: resolved runtime policy values break a cross-policy invariant. Surfaces in the policy layer's error channel at startup.
 - `InvalidWorkerOptionsError`: worker configuration would violate a durable queue invariant, such as a heartbeat interval at or above the lease duration. Surfaces when the worker starts.
 - `EnqueueInputError`: enqueue input failed Schema validation; `issues` lists every field-level issue.
@@ -372,13 +388,15 @@ With `runMigrations: false` the layer validates the schema at startup instead of
 
 When a qffect upgrade ships a new schema version, deployments with `runMigrations: false` fail fast at startup until the pending version is applied through either path above.
 
+A migration may also require data preparation it refuses to guess at. Schema version 3 adds the per-record retry policy snapshot, and records enqueued by earlier releases carry nothing that says how their retries were timed — so the migration fails, naming the remediation, while `queued` or `running` rows without a snapshot exist. Drain them before upgrading, or backfill `qffect_jobs.retry_policy` explicitly if preserving the old immediate-retry timing for them is your call to make; terminal records are left untouched.
+
 Claims select due jobs with `FOR UPDATE SKIP LOCKED`, ordered by due time and enqueue order, and respect each queue's concurrency cap across every worker sharing the database. Lease and due-time comparisons use timestamps supplied by the qffect runtime's Effect clock, so workers sharing a database should run on reasonably synchronized clocks; skew larger than the lease and heartbeat budget can cause premature or delayed claim recovery.
 
 ### Writing your own
 
 Adapters implement the `QffectStorage` port: `enqueue`, a lease-aware `claim`, `heartbeat`, `complete`, `retry`, `fail`, `release`, and the `pruneTerminalRecords` maintenance operation over `StoredJobRecord`. The required state transition for each method is documented on `QffectStorageService`.
 
-The split of responsibilities is deliberate. The runtime owns settlement: it decides whether a failure retries or fails terminally and computes the next attempt number for `retry`. The adapter owns claim-time recovery: when `claim` meets a `running` record whose lease expired, it increments the attempt on reclaim, or fails the record with an `interrupted` failure once attempts are exhausted. Every settlement write is conditional on the claim's lease token, so a stale worker cannot complete, retry, fail, or release a record that another worker has reclaimed. Adapters must not leak infrastructure types into domain modules.
+The split of responsibilities is deliberate. The runtime owns settlement: it decides whether a failure retries or fails terminally, computes the next attempt number for `retry`, and computes the retry due time from the record's persisted policy snapshot — adapters persist `StoredJobRecord.retryPolicy` as the qffect-owned, JSON-serializable data it is and never run retry math themselves. The adapter owns claim-time recovery: when `claim` meets a `running` record whose lease expired, it increments the attempt on reclaim, or fails the record with an `interrupted` failure once attempts are exhausted. Every settlement write is conditional on the claim's lease token, so a stale worker cannot complete, retry, fail, or release a record that another worker has reclaimed. Adapters must not leak infrastructure types into domain modules.
 
 Retention follows the same split: the runtime resolves the policy and computes cutoff timestamps from Effect's clock, and the adapter only executes the resolved request — it never reads configuration or calls database-local time functions to decide eligibility. `pruneTerminalRecords` must never delete `queued` or `running` records, must evict count overflow oldest-first across job names, and must release the idempotency key of every record it deletes.
 

@@ -13,6 +13,10 @@ export const qffectJobs = pgTable(
     state: text('state', { enum: jobStates }).notNull(),
     attempt: integer('attempt').notNull(),
     maxAttempts: integer('max_attempts').notNull(),
+    // Nullable at the database level only for terminal records that predate
+    // migration version 3; the version-3 check constraint requires it on
+    // every non-terminal record, and the runtime always writes it.
+    retryPolicy: jsonb('retry_policy'),
     enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).notNull(),
     runAt: timestamp('run_at', { withTimezone: true }).notNull(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
@@ -70,6 +74,14 @@ export interface PostgresMigrationStep {
 }
 
 /**
+ * Custom SQLSTATE raised by the version-3 drain guard. The guard lives in the
+ * checksummed SQL itself so external migration tooling hits it too; the code
+ * lets `migrate` recognize the failure and surface the remediation text as a
+ * first-class validation error instead of a generic storage failure.
+ */
+export const retryPolicyDrainSqlState = 'QFF03'
+
+/**
  * Versioned schema steps. Applied steps are immutable: once a version ships,
  * its statements must never change, because their checksum is recorded in the
  * ledger and re-verified on every startup. Schema changes get a new version.
@@ -121,6 +133,51 @@ export const migrationSteps: readonly PostgresMigrationStep[] = [
       `create index if not exists qffect_jobs_failed_retention_idx
   on qffect_jobs (failed_at, job_id)
   where state = 'failed'`,
+    ],
+  },
+  {
+    version: 3,
+    description: 'add the resolved retry policy snapshot column for non-terminal records',
+    statements: [
+      `alter table qffect_jobs add column if not exists retry_policy jsonb`,
+      // ADR-0019: the migration must not silently invent missing historical
+      // policy data for non-terminal rows. Records enqueued before this
+      // version carry only max_attempts and the current due time, so the
+      // upgrade requires those rows to be settled first; an operator who
+      // prefers to keep them may backfill an explicit snapshot instead.
+      // Re-runs stay safe: rows written after the migration always carry
+      // the snapshot, so the guard only fires on genuine legacy data.
+      `do $qffect$
+begin
+  if exists (
+    select 1
+    from qffect_jobs
+    where state in ('queued', 'running') and retry_policy is null
+  ) then
+    raise exception 'qffect migration version 3 found queued or running jobs without a retry policy snapshot. '
+      'Drain them before upgrading, or backfill qffect_jobs.retry_policy explicitly '
+      '(e.g. jsonb ''{"attempts": <max_attempts>}'' to preserve the old immediate-retry timing).'
+      using errcode = '${retryPolicyDrainSqlState}';
+  end if;
+end
+$qffect$`,
+      // Terminal records never transition again, so they may keep a null
+      // snapshot; everything else must carry one. The constraint makes the
+      // single-write-path invariant hold against out-of-band SQL as well.
+      `do $qffect$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'qffect_jobs_retry_policy_required'
+      and conrelid = 'qffect_jobs'::regclass
+  ) then
+    alter table qffect_jobs
+      add constraint qffect_jobs_retry_policy_required
+      check (state in ('completed', 'failed') or retry_policy is not null);
+  end if;
+end
+$qffect$`,
     ],
   },
 ]

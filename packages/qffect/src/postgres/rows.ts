@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import { DateTime, Effect, Schema } from 'effect'
 import { QffectStorageError } from '../errors'
 import type { JobFailure } from '../model'
+import { ResolvedRetryPolicy } from '../retry'
 import type { ClaimedJobRecord, StoredJobRecord } from '../storage'
 import { toStorageError } from './errors'
 import { jobStates } from './schema'
@@ -31,6 +32,10 @@ const JobRow = Schema.Struct({
   state: Schema.Literals(jobStates),
   attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   maxAttempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  // Only claimable (non-terminal) rows are decoded, and migration version 3
+  // requires the snapshot on every one of them — a null here is data loss,
+  // not a legacy row, so it fails the decode loudly.
+  retryPolicy: ResolvedRetryPolicy,
   enqueuedAt: Schema.DateTimeUtcFromDate,
   runAt: Schema.DateTimeUtcFromDate,
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromDate),
@@ -46,6 +51,7 @@ const JobRow = Schema.Struct({
 const decodeRow = Schema.decodeUnknownEffect(JobRow)
 const decodeJson = Schema.decodeUnknownEffect(Schema.Json)
 const decodePersistedFailure = Schema.decodeUnknownEffect(PersistedFailure)
+const decodeRetryPolicy = Schema.decodeUnknownEffect(ResolvedRetryPolicy)
 
 export const toDbDate = DateTime.toDateUtc
 
@@ -84,6 +90,7 @@ const normalizeRow = (row: typeof JobRow.Type): StoredJobRecord => ({
   state: row.state,
   attempt: row.attempt,
   maxAttempts: row.maxAttempts,
+  retryPolicy: row.retryPolicy,
   enqueuedAt: row.enqueuedAt,
   runAt: row.runAt,
   ...(row.idempotencyKey !== null ? { idempotencyKey: row.idempotencyKey } : undefined),
@@ -98,6 +105,12 @@ const normalizeRow = (row: typeof JobRow.Type): StoredJobRecord => ({
 
 export const toInsert = Effect.fn('QffectStoragePostgres.toInsert')(function* (record: StoredJobRecord) {
   const input = yield* decodeJson(record.input).pipe(Effect.mapError((cause) => toStorageError('encode input', cause)))
+  // Re-validating the snapshot at the persistence boundary keeps the stored
+  // value Schema-true even when the record was assembled outside the runtime
+  // (e.g. a hand-built reference override or a custom enqueue path).
+  const retryPolicy = yield* decodeRetryPolicy(record.retryPolicy).pipe(
+    Effect.mapError((cause) => toStorageError('encode retry policy', cause)),
+  )
   return {
     jobId: record.jobId,
     jobName: record.jobName,
@@ -106,6 +119,7 @@ export const toInsert = Effect.fn('QffectStoragePostgres.toInsert')(function* (r
     state: record.state,
     attempt: record.attempt,
     maxAttempts: record.maxAttempts,
+    retryPolicy,
     enqueuedAt: toDbDate(record.enqueuedAt),
     runAt: toDbDate(record.runAt),
     idempotencyKey: record.idempotencyKey ?? null,

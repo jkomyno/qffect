@@ -93,6 +93,7 @@ const makeRecord = (jobId: string, maxAttempts = 1): StoredJobRecord => ({
   state: 'queued',
   attempt: 1,
   maxAttempts,
+  retryPolicy: { attempts: maxAttempts },
   enqueuedAt: fixed,
   runAt: fixed,
 })
@@ -113,7 +114,7 @@ describe('QffectStoragePostgres', () => {
         order by version
       `
 
-      assert.deepStrictEqual(versions, [{ version: 1 }, { version: 2 }])
+      assert.deepStrictEqual(versions, [{ version: 1 }, { version: 2 }, { version: 3 }])
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -612,6 +613,56 @@ describe('QffectStoragePostgres', () => {
       })
       assert.deepStrictEqual(afterPrune, { jobId: 'prune-idem-fresh', outcome: 'enqueued' })
     }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('round-trips the retry policy snapshot and schedules retries from it', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const pg = yield* Pg.PgClient
+      const retryPolicy = {
+        attempts: 3,
+        backoff: { strategy: 'exponential' as const, baseDelayMillis: 60_000, factor: 2, jitter: false },
+      }
+      yield* storage.enqueue({ record: { ...makeRecord('job-snapshot', 3), retryPolicy } })
+
+      const rows = yield* pg<{ retry_policy: unknown }>`
+        select retry_policy from qffect_jobs where job_id = 'job-snapshot'
+      `
+      assert.deepStrictEqual(rows, [{ retry_policy: retryPolicy }])
+
+      // The claimed record carries the decoded snapshot back to the worker.
+      const claimed = yield* storage.claim({
+        queues: [{ name: TestQueue.name, concurrency: 1 }],
+        now: fixed,
+        workerId: 'snapshot-worker',
+        leaseToken: 'lease-snapshot',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+      })
+      assert.deepStrictEqual(claimed?.retryPolicy, retryPolicy)
+
+      // A retry transition persists the runtime-computed due time, and the
+      // snapshot survives for the attempts that follow.
+      const nextRunAt = DateTime.addDuration(fixed, '1 minute')
+      const retried = yield* storage.retry({
+        jobId: 'job-snapshot',
+        workerId: 'snapshot-worker',
+        leaseToken: 'lease-snapshot',
+        retriedAt: fixed,
+        attempt: 2,
+        runAt: nextRunAt,
+      })
+      assert.strictEqual(retried, 'applied')
+
+      const reclaimed = yield* storage.claim({
+        queues: [{ name: TestQueue.name, concurrency: 1 }],
+        now: nextRunAt,
+        workerId: 'snapshot-worker',
+        leaseToken: 'lease-snapshot-2',
+        leaseExpiresAt: DateTime.addDuration(nextRunAt, '1 minute'),
+      })
+      assert.strictEqual(reclaimed?.attempt, 2)
+      assert.deepStrictEqual(reclaimed?.retryPolicy, retryPolicy)
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
   )
 
   it.effect('persists failure records as JSONB', () =>
