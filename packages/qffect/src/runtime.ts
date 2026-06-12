@@ -199,6 +199,28 @@ const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | u
   return undefined
 }
 
+/**
+ * An explicit worker concurrency is validated like a queue definition's —
+ * rejected, never reinterpreted. The default is the sum of the polled queues'
+ * concurrency, which queue validation already guarantees is well-formed.
+ */
+const resolveWorkerConcurrency = Effect.fn('Qffect.resolveWorkerConcurrency')(function* (
+  queues: readonly QueueClaimPolicy[],
+  options?: WorkerOptions,
+): Effect.fn.Return<number, InvalidWorkerOptionsError> {
+  const concurrency = options?.concurrency
+  if (concurrency === undefined) {
+    return queues.reduce((total, queue) => total + queue.concurrency, 0)
+  }
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    return yield* new InvalidWorkerOptionsError({
+      subject: 'concurrency',
+      reason: `must be a positive integer, got ${concurrency}`,
+    })
+  }
+  return concurrency
+})
+
 const enqueue = Effect.fn('Qffect.enqueue')(function* (
   registry: Registry,
   storage: QffectStorageService,
@@ -280,10 +302,7 @@ const processJobs = (
     Effect.gen(function* () {
       const queues = yield* resolveWorkerQueues(registry, options)
       yield* validateWorkerTiming()
-      const concurrency = Math.max(
-        1,
-        options?.concurrency ?? queues.reduce((total, queue) => total + queue.concurrency, 0),
-      )
+      const concurrency = yield* resolveWorkerConcurrency(queues, options)
       const idleEvent: WorkerEvent = {
         type: 'worker.idle',
         queueNames: queues.map((queue) => queue.name),

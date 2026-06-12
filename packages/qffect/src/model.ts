@@ -162,7 +162,7 @@ export type WorkerEvent =
 export interface WorkerOptions {
   /** Queues to poll; defaults to every registered queue. */
   readonly queues?: readonly QueueDefinition[]
-  /** Local processing parallelism; defaults to the sum of the polled queues' concurrency. */
+  /** Local processing parallelism; a positive integer, defaults to the sum of the polled queues' concurrency. */
   readonly concurrency?: number
   /** Durable worker identity stored with claims; defaults to a generated per-stream token. */
   readonly workerId?: string

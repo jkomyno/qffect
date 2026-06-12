@@ -180,6 +180,21 @@ describe('Qffect memory runtime', () => {
     }).pipe(Effect.provide(layerFor(SucceedJob))),
   )
 
+  it.effect('rejects worker concurrency that is not a positive integer', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+      yield* Effect.forEach([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY], (concurrency) =>
+        Effect.gen(function* () {
+          const error = yield* qffect.processJobs({ concurrency }).pipe(Stream.take(1), Stream.runCollect, Effect.flip)
+
+          assert.instanceOf(error, InvalidWorkerOptionsError)
+          assert.strictEqual(error.subject, 'concurrency')
+          assert.strictEqual(error.reason, `must be a positive integer, got ${concurrency}`)
+        }),
+      )
+    }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
   it.effect('loads runtime policy references from QFFECT environment config', () =>
     Effect.gen(function* () {
       const defaultRetry = yield* QffectDefaultJobRetryPolicy
