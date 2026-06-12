@@ -1,7 +1,7 @@
 # ADR-0008: Design the minimal in-memory queue
 
 - Date: 2026-06-10
-- Status: Accepted, amended by [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) (ID generation, retry policy, worker polling), [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md) (PostgreSQL durable storage), and [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md) (job contracts split from handlers; layer-time validation now proves contract consistency, not runnability, and the worker entrypoints take handlers)
+- Status: Accepted, amended by [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md) (ID generation, retry policy, worker polling), [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md) (PostgreSQL durable storage), [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md) (job contracts split from handlers; layer-time validation now proves contract consistency, not runnability, and the worker entrypoints take handlers), and [ADR-0019](./ADR-0019-use-data-shaped-retry-backoff-strategies.md) (data-shaped retry backoff strategies instead of full Schedule interpretation)
 
 ## Context
 

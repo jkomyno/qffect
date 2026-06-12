@@ -1,7 +1,7 @@
 # ADR-0012: Configure runtime policies through Effect Config
 
 - Date: 2026-06-11
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0019](./ADR-0019-use-data-shaped-retry-backoff-strategies.md) (default job retry policy uses data-shaped backoff; `defaultJobAttempts` / `QFFECT_DEFAULT_JOB_ATTEMPTS` renamed to `defaultJobRetryAttempts` / `QFFECT_DEFAULT_JOB_RETRY_ATTEMPTS`)
 - Amends: [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md), [ADR-0011](./ADR-0011-storage-adapter-error-classification-and-retry.md)
 
 ## Context
