@@ -1,4 +1,6 @@
 import { Effect, Schema } from 'effect'
+import type { Layer } from 'effect'
+import { HttpClient } from 'effect/unstable/http'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -55,16 +57,27 @@ export const PdfQueue: QueueDefinition<'pdf'> = defineQueue({
   concurrency: 2,
 })
 
-export const PdfDownloadJob: JobDefinition<'pdf.download', PdfDownloadInput, PdfJobError> = defineJob({
-  name: 'pdf.download',
-  queue: PdfQueue,
-  input: PdfDownloadInput,
-  run: ({ input }: JobRunArgs<PdfDownloadInput>) =>
-    Effect.gen(function* () {
-      const result = yield* downloadPdf(input)
-      yield* Effect.log(`Downloaded ${result.pdfUrl} to ${result.filePath}`)
-    }),
-})
+/**
+ * Builds the PDF download job with an explicit HTTP transport.
+ *
+ * Job `run` effects cannot require services from the environment, so the
+ * `HttpClient` arrives as a layer chosen by the caller: a real transport
+ * (`NodeHttpClient.layerUndici`, `FetchHttpClient.layer`) in demos and live
+ * smoke tests, or an in-process fixture client in hermetic tests.
+ */
+export const makePdfDownloadJob = (
+  httpClient: Layer.Layer<HttpClient.HttpClient>,
+): JobDefinition<'pdf.download', PdfDownloadInput, PdfJobError> =>
+  defineJob({
+    name: 'pdf.download',
+    queue: PdfQueue,
+    input: PdfDownloadInput,
+    run: ({ input }: JobRunArgs<PdfDownloadInput>) =>
+      Effect.gen(function* () {
+        const result = yield* downloadPdf(input)
+        yield* Effect.log(`Downloaded ${result.pdfUrl} to ${result.filePath}`)
+      }).pipe(Effect.provide(httpClient)),
+  })
 
 export interface ArxivPdfLocation {
   readonly arxivId: string
@@ -123,21 +136,23 @@ export const pdfFilePathForArxivId = (arxivId: string, outputDirectory: string =
 export const downloadPdf: (
   input: PdfDownloadInput,
   outputDirectory?: string,
-) => Effect.Effect<PdfDownloadResult, PdfJobError> = Effect.fn('downloadPdf')(function* (
+) => Effect.Effect<PdfDownloadResult, PdfJobError, HttpClient.HttpClient> = Effect.fn('downloadPdf')(function* (
   input: PdfDownloadInput,
   outputDirectory: string = defaultPdfDirectory,
-): Effect.fn.Return<PdfDownloadResult, PdfJobError> {
+): Effect.fn.Return<PdfDownloadResult, PdfJobError, HttpClient.HttpClient> {
   const { arxivId, pdfUrl } = yield* arxivPdfUrlFromAbsUrl(input.arxivUrl)
-  const response = yield* Effect.tryPromise({
-    try: () => fetch(pdfUrl),
-    catch: (cause) =>
-      new PdfDownloadError({
-        url: pdfUrl,
-        message: formatUnknown(cause),
-      }),
-  })
+  const client = yield* HttpClient.HttpClient
+  const response = yield* client.get(pdfUrl).pipe(
+    Effect.mapError(
+      (cause) =>
+        new PdfDownloadError({
+          url: pdfUrl,
+          message: formatUnknown(cause),
+        }),
+    ),
+  )
 
-  if (!response.ok) {
+  if (response.status < 200 || response.status >= 300) {
     return yield* Effect.fail(
       new PdfDownloadError({
         url: pdfUrl,
@@ -147,14 +162,15 @@ export const downloadPdf: (
     )
   }
 
-  const arrayBuffer = yield* Effect.tryPromise({
-    try: () => response.arrayBuffer(),
-    catch: (cause) =>
-      new PdfDownloadError({
-        url: pdfUrl,
-        message: formatUnknown(cause),
-      }),
-  })
+  const arrayBuffer = yield* response.arrayBuffer.pipe(
+    Effect.mapError(
+      (cause) =>
+        new PdfDownloadError({
+          url: pdfUrl,
+          message: formatUnknown(cause),
+        }),
+    ),
+  )
   const bytes = new Uint8Array(arrayBuffer)
   const filePath = pdfFilePathForArxivId(arxivId, outputDirectory)
 

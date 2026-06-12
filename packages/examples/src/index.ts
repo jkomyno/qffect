@@ -4,7 +4,7 @@ import { Otlp } from 'effect/unstable/observability'
 import { Qffect } from 'qffect'
 import type { WorkerEvent } from 'qffect'
 import { QffectStorageMemory } from 'qffect/memory'
-import { DEFAULT_ARXIV_URL, PdfDownloadJob, PdfQueue } from './jobs/download-arxiv-pdf'
+import { DEFAULT_ARXIV_URL, makePdfDownloadJob, PdfQueue } from './jobs/download-arxiv-pdf'
 
 class PdfDemoError extends Schema.TaggedErrorClass<PdfDemoError>()('PdfDemoError', {
   message: Schema.String,
@@ -28,6 +28,8 @@ const arxivUrl = process.argv[2] ?? DEFAULT_ARXIV_URL
  * from `effect/unstable/devtools`, or the OpenTelemetry JS SDK bridge in
  * `@effect/opentelemetry`.
  */
+const PdfDownloadJob = makePdfDownloadJob(NodeHttpClient.layerUndici)
+
 const TelemetryLayer = Otlp.layerJson({
   baseUrl: 'http://localhost:4318',
   resource: { serviceName: 'qffect-pdf-demo' },

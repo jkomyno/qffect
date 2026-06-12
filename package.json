@@ -23,6 +23,7 @@
     "test": "pnpm -r --if-present test",
     "test:unit": "pnpm -r --if-present test:unit",
     "test:integration": "pnpm -r --if-present test:integration",
+    "test:live": "pnpm -r --if-present test:live",
     "demo:queue": "pnpm --filter @qffect/examples demo:queue",
     "bench": "turbo run bench",
     "bench:watch": "turbo run bench:watch",

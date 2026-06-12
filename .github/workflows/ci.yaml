@@ -69,8 +69,11 @@ jobs:
       - name: '🧳 Run unit tests'
         run: pnpm test:unit
 
-      - name: 'Run qffect PostgreSQL integration tests'
-        run: pnpm --filter qffect test:integration
+      # Runs the qffect PostgreSQL suite plus the hermetic examples suite,
+      # which exercises the queue pipeline against an in-process HTTP fixture.
+      # Live network smoke tests run nightly instead (live.yaml).
+      - name: '🧩 Run integration tests'
+        run: pnpm test:integration
 
       - name: '📦 pkg.pr.new (preview release)'
         if: github.event_name == 'pull_request'

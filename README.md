@@ -1,6 +1,7 @@
 # qffect
 
 [![CI](https://github.com/jkomyno/qffect/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/jkomyno/qffect/actions/workflows/ci.yaml)
+[![Live Smoke Tests](https://github.com/jkomyno/qffect/actions/workflows/live.yaml/badge.svg?branch=main)](https://github.com/jkomyno/qffect/actions/workflows/live.yaml)
 [![npm version](https://img.shields.io/npm/v/qffect)](https://www.npmjs.com/package/qffect)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
@@ -97,6 +98,8 @@ Integration tests run against PostgreSQL 17, both locally and in CI:
 docker compose up -d --wait postgres
 pnpm --filter qffect test:integration
 ```
+
+The default test run is hermetic: example jobs exercise the queue pipeline against an in-process HTTP fixture, so `pnpm test` works offline. Smoke tests that hit real external services (arxiv.org) run separately via `pnpm test:live`, executed nightly by the [Live Smoke Tests workflow](https://github.com/jkomyno/qffect/actions/workflows/live.yaml) — its badge above tracks upstream drift without blocking PRs.
 
 Try the demo, which downloads an arXiv PDF through an in-memory queue:
 

@@ -16,8 +16,10 @@
     "build": "tsdown",
     "build:watch": "tsdown --watch",
     "demo:queue": "pnpm --filter qffect build && pnpm --filter @qffect/examples build && node build/index.mjs",
-    "test": "vitest run",
-    "test:integration": "vitest run",
+    "test": "pnpm test:unit && pnpm test:integration",
+    "test:unit": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:live": "vitest run --config vitest.live.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json"
   },
   "dependencies": {

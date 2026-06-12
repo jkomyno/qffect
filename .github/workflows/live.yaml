@@ -1,0 +1,35 @@
+name: '  🌙 Live Smoke Tests'
+
+# Nightly smoke tests that reach real external services (arxiv.org), kept out
+# of the PR/main CI run so a network or upstream outage never blocks merges.
+# A failure here only turns this workflow (and its README badge) red, signaling
+# upstream drift worth a look.
+on:
+  schedule:
+    # Every day at 04:30 UTC.
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+
+env:
+  CI: 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+
+    name: 'Live: ubuntu-latest'
+
+    steps:
+      - name: Prepare git
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+      - name: '💽️ Setup (Node.js)'
+        uses: ./.github/actions/setup-node
+
+      - name: '🌐 Run live smoke tests'
+        run: pnpm test:live
