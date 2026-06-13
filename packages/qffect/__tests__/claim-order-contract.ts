@@ -55,7 +55,7 @@ const seeded: readonly ContractRecord[] = [
  */
 export const claimsInPriorityOrder = Effect.gen(function* () {
   const storage = yield* QffectStorage
-  yield* Effect.forEach(seeded, (record) => storage.enqueue({ record: toStoredRecord(record) }))
+  yield* Effect.forEach(seeded, (record) => storage.enqueueBatch({ records: [toStoredRecord(record)] }))
 
   const claimAt = (now: DateTime.Utc, leaseToken: string) =>
     storage.claimBatch({
@@ -110,12 +110,14 @@ export const expiredLeasesCompeteInClaimOrder = Effect.gen(function* () {
 
   // Claimed at minute 0 under a lease that expires at minute 1; from minute 2
   // on it is an expired-lease candidate with its original runAt and priority.
-  yield* storage.enqueue({
-    record: {
-      ...toStoredRecord({ jobId: 'expired-mid', priority: 0, runAt: minute(0), enqueuedAt: minute(0) }),
-      maxAttempts: 2,
-      retryPolicy: { attempts: 2 },
-    },
+  yield* storage.enqueueBatch({
+    records: [
+      {
+        ...toStoredRecord({ jobId: 'expired-mid', priority: 0, runAt: minute(0), enqueuedAt: minute(0) }),
+        maxAttempts: 2,
+        retryPolicy: { attempts: 2 },
+      },
+    ],
   })
   const [claimedFirst] = yield* claimAt(minute(0), 'lease-expiring', minute(1), 1)
   assert.strictEqual(claimedFirst?.jobId, 'expired-mid')
@@ -127,7 +129,7 @@ export const expiredLeasesCompeteInClaimOrder = Effect.gen(function* () {
       { jobId: 'queued-later', priority: 0, runAt: minute(1), enqueuedAt: minute(1) },
       { jobId: 'queued-low', priority: 1, runAt: minute(0), enqueuedAt: minute(0) },
     ],
-    (record) => storage.enqueue({ record: toStoredRecord(record) }),
+    (record) => storage.enqueueBatch({ records: [toStoredRecord(record)] }),
   )
 
   const claimed = yield* claimAt(minute(2), 'lease-after-expiry', minute(10), 10)

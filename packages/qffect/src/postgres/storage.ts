@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
-import { DateTime, Effect } from 'effect'
+import { Array as Arr, DateTime, Effect } from 'effect'
 import { QffectStorageError } from '../errors'
 import type { EnqueueResult, JobFailure, JobId } from '../model'
 import { makeStorageTransientRetrySchedule, QffectStorageTransientRetryPolicy } from '../policy'
@@ -10,7 +10,7 @@ import {
   type ClaimedJobRecord,
   type ClaimTransitionResult,
   type CompleteStorageRequest,
-  type EnqueueStorageRequest,
+  type EnqueueBatchStorageRequest,
   type FailStorageRequest,
   type HeartbeatStorageRequest,
   type PruneStorageRequest,
@@ -20,7 +20,7 @@ import {
   type RetryStorageRequest,
   type TerminalStatePruneRequest,
 } from '../storage'
-import { catchStorageError, isRetryableStorageCause, toStorageError, transitionResult } from './errors'
+import { catchStorageError, isRetryableStorageCause, transitionResult } from './errors'
 import { decodeClaimedJob, toDbDate, toInsert, toStoredFailure } from './rows'
 import { qffectJobs } from './schema'
 
@@ -47,6 +47,10 @@ const expiredLeaseFailure: JobFailure = {
   kind: 'interrupted',
   message: 'Lease expired before the job settled',
 }
+
+// Composes the per-job-name idempotency scope into one collision-free map key.
+// Length-prefixing the job name keeps the boundary unambiguous for any value.
+const idempotencyMapKey = (jobName: string, key: string): string => `${jobName.length}:${jobName}:${key}`
 
 const byQueueName = (left: QueueClaimPolicy, right: QueueClaimPolicy) => left.name.localeCompare(right.name)
 
@@ -85,47 +89,95 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
   const db = yield* PgDrizzle.makeWithDefaults()
 
   return QffectStorage.of({
-    enqueue: Effect.fn('QffectStoragePostgres.enqueue')(function* ({
-      record,
-    }: EnqueueStorageRequest): Effect.fn.Return<EnqueueResult, QffectStorageError> {
-      const values = yield* toInsert(record)
-      if (record.idempotencyKey === undefined) {
-        yield* db
-          .insert(qffectJobs)
-          .values(values)
-          .pipe(Effect.mapError((cause) => toStorageError('enqueue', cause)))
-        return { jobId: record.jobId, outcome: 'enqueued' }
-      }
+    enqueueBatch: Effect.fn('QffectStoragePostgres.enqueueBatch')(function* ({
+      records,
+    }: EnqueueBatchStorageRequest): Effect.fn.Return<Arr.NonEmptyReadonlyArray<EnqueueResult>, QffectStorageError> {
+      return yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            const values = yield* Effect.forEach(records, (record) => toInsert(record))
 
-      const inserted = yield* db
-        .insert(qffectJobs)
-        .values(values)
-        .onConflictDoNothing({
-          target: [qffectJobs.jobName, qffectJobs.idempotencyKey],
-          where: isNotNull(qffectJobs.idempotencyKey),
-        })
-        .returning({ jobId: qffectJobs.jobId })
-        .pipe(Effect.mapError((cause) => toStorageError('enqueue', cause)))
+            // One multi-row insert, conflict-guarded on (jobName,
+            // idempotencyKey): `on conflict do nothing` skips a row whose key
+            // already exists — a retained record, or an earlier row of this
+            // same statement (first-wins within the batch) — while the partial
+            // index leaves keyless rows to insert unconditionally. A duplicate
+            // job id is not on this index, so it raises a constraint violation
+            // and rolls the whole batch back.
+            const inserted = yield* tx
+              .insert(qffectJobs)
+              .values(values)
+              .onConflictDoNothing({
+                target: [qffectJobs.jobName, qffectJobs.idempotencyKey],
+                where: isNotNull(qffectJobs.idempotencyKey),
+              })
+              .returning({ jobId: qffectJobs.jobId })
 
-      if (inserted.length === 1) {
-        return { jobId: record.jobId, outcome: 'enqueued' }
-      }
+            const insertedIds = new Set(inserted.map((row) => row.jobId))
+            const conflicted = records.filter((record) => !insertedIds.has(record.jobId))
 
-      const [existing] = yield* db
-        .select({ jobId: qffectJobs.jobId })
-        .from(qffectJobs)
-        .where(and(eq(qffectJobs.jobName, record.jobName), eq(qffectJobs.idempotencyKey, record.idempotencyKey)))
-        .limit(1)
-        .pipe(Effect.mapError((cause) => toStorageError('enqueue idempotent lookup', cause)))
+            // Resolve the keys the insert skipped to their surviving job ids in
+            // one select. The within-batch winners are visible here because the
+            // select runs in the same transaction as the insert.
+            const survivingByKey = new Map<string, JobId>()
+            if (conflicted.length > 0) {
+              const existing = yield* tx
+                .select({
+                  jobId: qffectJobs.jobId,
+                  jobName: qffectJobs.jobName,
+                  idempotencyKey: qffectJobs.idempotencyKey,
+                })
+                .from(qffectJobs)
+                .where(
+                  or(
+                    ...conflicted.map((record) =>
+                      and(
+                        eq(qffectJobs.jobName, record.jobName),
+                        eq(qffectJobs.idempotencyKey, record.idempotencyKey ?? ''),
+                      ),
+                    ),
+                  ),
+                )
+              for (const row of existing) {
+                if (row.idempotencyKey !== null) {
+                  survivingByKey.set(idempotencyMapKey(row.jobName, row.idempotencyKey), row.jobId)
+                }
+              }
+            }
 
-      if (existing === undefined) {
-        return yield* new QffectStorageError({
-          operation: 'enqueue',
-          message: `Idempotency conflict did not resolve for job ${record.jobId}`,
-        })
-      }
-
-      return { jobId: existing.jobId, outcome: 'idempotent' }
+            // The result is positional: one outcome per request record, in
+            // request order (as `claimBatch` restores claim order after
+            // `returning`).
+            const results: EnqueueResult[] = []
+            for (const record of records) {
+              if (insertedIds.has(record.jobId)) {
+                results.push({ jobId: record.jobId, outcome: 'enqueued' })
+                continue
+              }
+              const surviving =
+                record.idempotencyKey === undefined
+                  ? undefined
+                  : survivingByKey.get(idempotencyMapKey(record.jobName, record.idempotencyKey))
+              if (surviving === undefined) {
+                return yield* new QffectStorageError({
+                  operation: 'enqueueBatch',
+                  message: `Idempotency conflict did not resolve for job ${record.jobId}`,
+                })
+              }
+              results.push({ jobId: surviving, outcome: 'idempotent' })
+            }
+            if (!Arr.isReadonlyArrayNonEmpty(results)) {
+              // Unreachable: one result per record, and the request is non-empty.
+              return yield* new QffectStorageError({
+                operation: 'enqueueBatch',
+                message: 'Enqueue batch produced no results',
+              })
+            }
+            return results
+          }),
+        )
+        .pipe(retryTransient)
+        .pipe(catchStorageError('enqueueBatch'))
     }),
 
     claimBatch: Effect.fn('QffectStoragePostgres.claimBatch')(function* (

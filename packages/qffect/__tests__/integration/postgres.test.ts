@@ -14,6 +14,7 @@ import type { StoredJobRecord } from 'src'
 import { QffectStoragePostgres } from 'src/postgres'
 import { migrate } from 'src/postgres/migrations'
 import { claimsInPriorityOrder, expiredLeasesCompeteInClaimOrder } from '../claim-order-contract'
+import { enqueueBatchIsAtomic, enqueueBatchIsPositionalAndDeduplicates } from '../enqueue-batch-contract'
 
 const databaseUrl =
   process.env.QFFECT_POSTGRES_TEST_DATABASE_URL ?? 'postgres://qffect:qffect@localhost:55432/qffect_test'
@@ -174,10 +175,42 @@ describe('QffectStoragePostgres', () => {
     expiredLeasesCompeteInClaimOrder.pipe(Effect.provide(StorageLayer)),
   )
 
+  it.effect('enqueueBatch returns positional results and deduplicates per name', () =>
+    enqueueBatchIsPositionalAndDeduplicates.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('enqueueBatch is all-or-nothing: a duplicate job id rolls the whole batch back', () =>
+    enqueueBatchIsAtomic.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('inserts within-batch duplicate keys exactly once via on-conflict-do-nothing', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const pg = yield* Pg.PgClient
+      const results = yield* storage.enqueueBatch({
+        records: [
+          { ...makeRecord('batch-dup-a'), idempotencyKey: 'shared' },
+          { ...makeRecord('batch-dup-b'), idempotencyKey: 'shared' },
+        ],
+      })
+
+      // The first row wins within the statement; the second resolves to it
+      // from the same transaction, and only one row reaches the table.
+      assert.deepStrictEqual(results, [
+        { jobId: 'batch-dup-a', outcome: 'enqueued' },
+        { jobId: 'batch-dup-a', outcome: 'idempotent' },
+      ])
+      const rows = yield* pg<{ job_id: string }>`
+        select job_id from qffect_jobs where idempotency_key = 'shared'
+      `
+      assert.deepStrictEqual(rows, [{ job_id: 'batch-dup-a' }])
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
+  )
+
   it.effect('allows only one concurrent claim for one job', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeRecord('job-contention') })
+      yield* storage.enqueueBatch({ records: [makeRecord('job-contention')] })
 
       const claims = yield* Effect.all(
         [
@@ -208,8 +241,8 @@ describe('QffectStoragePostgres', () => {
   it.effect('enforces durable queue capacity across jobs', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeRecord('job-capacity-a') })
-      yield* storage.enqueue({ record: makeRecord('job-capacity-b') })
+      yield* storage.enqueueBatch({ records: [makeRecord('job-capacity-a')] })
+      yield* storage.enqueueBatch({ records: [makeRecord('job-capacity-b')] })
 
       const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -236,7 +269,7 @@ describe('QffectStoragePostgres', () => {
   it.effect('rejects stale settlement after another worker reclaims an expired lease', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeRecord('job-stale', 2) })
+      yield* storage.enqueueBatch({ records: [makeRecord('job-stale', 2)] })
 
       const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -279,7 +312,7 @@ describe('QffectStoragePostgres', () => {
   it.effect('treats stale fail retry release and heartbeat as non-fatal outcomes', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeRecord('job-stale-settlements', 3) })
+      yield* storage.enqueueBatch({ records: [makeRecord('job-stale-settlements', 3)] })
 
       const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -344,7 +377,7 @@ describe('QffectStoragePostgres', () => {
   it.effect('uses runtime-provided release due time', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeRecord('job-release-deferred') })
+      yield* storage.enqueueBatch({ records: [makeRecord('job-release-deferred')] })
 
       const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -390,7 +423,7 @@ describe('QffectStoragePostgres', () => {
   it.effect('extends active leases with heartbeat', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeRecord('job-heartbeat', 2) })
+      yield* storage.enqueueBatch({ records: [makeRecord('job-heartbeat', 2)] })
 
       const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -458,11 +491,11 @@ describe('QffectStoragePostgres', () => {
         input: { value: 'secret' },
       }
 
-      yield* storage.enqueue({ record })
-      const error = yield* storage.enqueue({ record }).pipe(Effect.flip)
+      yield* storage.enqueueBatch({ records: [record] })
+      const error = yield* storage.enqueueBatch({ records: [record] }).pipe(Effect.flip)
 
       assert.instanceOf(error, QffectStorageError)
-      assert.strictEqual(error.operation, 'enqueue')
+      assert.strictEqual(error.operation, 'enqueueBatch')
 
       // cause is preserved at runtime, but the public encoded shape omits adapter internals.
       assert.isDefined(error.cause)
@@ -475,7 +508,7 @@ describe('QffectStoragePostgres', () => {
   it.effect('consumes attempts when reclaiming expired leases and stops at max attempts', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeRecord('job-reclaim', 2) })
+      yield* storage.enqueueBatch({ records: [makeRecord('job-reclaim', 2)] })
 
       const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -527,7 +560,7 @@ describe('QffectStoragePostgres', () => {
           .pipe(Effect.map(([first]) => first))
       const addTerminal = (jobId: string, state: 'completed' | 'failed', terminalAt: DateTime.Utc) =>
         Effect.gen(function* () {
-          yield* storage.enqueue({ record: makeRecord(jobId) })
+          yield* storage.enqueueBatch({ records: [makeRecord(jobId)] })
           const claimed = yield* claim(jobId, `lease-${jobId}`)
           assert.strictEqual(claimed?.jobId, jobId)
           const settlement = { jobId, workerId: 'prune-worker', leaseToken: `lease-${jobId}` }
@@ -547,7 +580,7 @@ describe('QffectStoragePostgres', () => {
       yield* addTerminal('prune-failed-a', 'failed', minute(1))
       yield* addTerminal('prune-failed-b', 'failed', minute(2))
       yield* addTerminal('prune-failed-c', 'failed', minute(3))
-      yield* storage.enqueue({ record: makeRecord('prune-queued') })
+      yield* storage.enqueueBatch({ records: [makeRecord('prune-queued')] })
       const running = yield* claim('prune-queued', 'lease-running')
       assert.strictEqual(running?.jobId, 'prune-queued')
 
@@ -585,7 +618,7 @@ describe('QffectStoragePostgres', () => {
     Effect.gen(function* () {
       const storage = yield* QffectStorage
       for (const jobId of ['batch-a', 'batch-b', 'batch-c']) {
-        yield* storage.enqueue({ record: makeRecord(jobId) })
+        yield* storage.enqueueBatch({ records: [makeRecord(jobId)] })
         const [claimed] = yield* storage.claimBatch({
           queues: [{ name: TestQueue.name, concurrency: 1 }],
           now: fixed,
@@ -619,8 +652,8 @@ describe('QffectStoragePostgres', () => {
   it.effect('releases idempotency keys when pruning deletes the terminal record', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
-      yield* storage.enqueue({
-        record: { ...makeRecord('prune-idem'), idempotencyKey: 'prune-key' },
+      yield* storage.enqueueBatch({
+        records: [{ ...makeRecord('prune-idem'), idempotencyKey: 'prune-key' }],
       })
       const [claimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -639,8 +672,8 @@ describe('QffectStoragePostgres', () => {
       })
 
       // While the terminal record is retained, the key still deduplicates.
-      const whileRetained = yield* storage.enqueue({
-        record: { ...makeRecord('prune-idem-duplicate'), idempotencyKey: 'prune-key' },
+      const [whileRetained] = yield* storage.enqueueBatch({
+        records: [{ ...makeRecord('prune-idem-duplicate'), idempotencyKey: 'prune-key' }],
       })
       assert.deepStrictEqual(whileRetained, { jobId: 'prune-idem', outcome: 'idempotent' })
 
@@ -653,8 +686,8 @@ describe('QffectStoragePostgres', () => {
       assert.strictEqual(result.deletedCompleted, 1)
 
       // After pruning, the key may be used again (ADR-0018's bounded contract).
-      const afterPrune = yield* storage.enqueue({
-        record: { ...makeRecord('prune-idem-fresh'), idempotencyKey: 'prune-key' },
+      const [afterPrune] = yield* storage.enqueueBatch({
+        records: [{ ...makeRecord('prune-idem-fresh'), idempotencyKey: 'prune-key' }],
       })
       assert.deepStrictEqual(afterPrune, { jobId: 'prune-idem-fresh', outcome: 'enqueued' })
     }).pipe(Effect.provide(StorageLayer)),
@@ -668,7 +701,7 @@ describe('QffectStoragePostgres', () => {
         attempts: 3,
         backoff: { strategy: 'exponential' as const, baseDelayMillis: 60_000, factor: 2, jitter: false },
       }
-      yield* storage.enqueue({ record: { ...makeRecord('job-snapshot', 3), retryPolicy } })
+      yield* storage.enqueueBatch({ records: [{ ...makeRecord('job-snapshot', 3), retryPolicy }] })
 
       const rows = yield* pg<{ retry_policy: unknown }>`
         select retry_policy from qffect_jobs where job_id = 'job-snapshot'
@@ -768,7 +801,7 @@ describe('QffectStoragePostgres', () => {
     Effect.gen(function* () {
       const storage = yield* QffectStorage
       for (const jobId of ['multi-a', 'multi-b', 'multi-c']) {
-        yield* storage.enqueue({ record: makeRecord(jobId) })
+        yield* storage.enqueueBatch({ records: [makeRecord(jobId)] })
       }
 
       const claimed = yield* storage.claimBatch({
@@ -809,7 +842,7 @@ describe('QffectStoragePostgres', () => {
     Effect.gen(function* () {
       const storage = yield* QffectStorage
       for (const jobId of ['race-a', 'race-b', 'race-c', 'race-d']) {
-        yield* storage.enqueue({ record: makeRecord(jobId) })
+        yield* storage.enqueueBatch({ records: [makeRecord(jobId)] })
       }
 
       const batchClaim = (workerId: string) =>
@@ -835,8 +868,8 @@ describe('QffectStoragePostgres', () => {
       const storage = yield* QffectStorage
       // `exhausted-…` sorts before `fresh-…`, so the spent record is part of
       // the same candidate selection as the claimable one.
-      yield* storage.enqueue({ record: makeRecord('exhausted-job') })
-      yield* storage.enqueue({ record: makeRecord('fresh-job') })
+      yield* storage.enqueueBatch({ records: [makeRecord('exhausted-job')] })
+      yield* storage.enqueueBatch({ records: [makeRecord('fresh-job')] })
 
       const [first] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 2 }],

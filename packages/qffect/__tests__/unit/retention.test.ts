@@ -52,7 +52,7 @@ const addTerminalRecord = (
 ) =>
   Effect.gen(function* () {
     const storage = yield* QffectStorage
-    yield* storage.enqueue({ record: makeRecord(jobId, overrides) })
+    yield* storage.enqueueBatch({ records: [makeRecord(jobId, overrides)] })
     const [claimed] = yield* storage.claimBatch({
       queues: [{ name: queueName, concurrency: 1 }],
       now: base,
@@ -77,7 +77,7 @@ const addTerminalRecord = (
 const assertRetained = (jobId: string, retained: boolean) =>
   Effect.gen(function* () {
     const storage = yield* QffectStorage
-    const outcome = yield* storage.enqueue({ record: makeRecord(jobId) }).pipe(
+    const outcome = yield* storage.enqueueBatch({ records: [makeRecord(jobId)] }).pipe(
       Effect.map(() => 'inserted' as const),
       Effect.catchTag('QffectStorageError', () => Effect.succeed('duplicate' as const)),
     )
@@ -92,7 +92,7 @@ describe('terminal record retention (memory adapter)', () => {
       yield* addTerminalRecord('completed-at-cutoff', 'completed', at(2))
       yield* addTerminalRecord('failed-old', 'failed', at(1))
       // A queued and a running record must never be deleted.
-      yield* storage.enqueue({ record: makeRecord('still-queued') })
+      yield* storage.enqueueBatch({ records: [makeRecord('still-queued')] })
       const [running] = yield* storage.claimBatch({
         queues: [{ name: queueName, concurrency: 1 }],
         now: base,
@@ -193,8 +193,8 @@ describe('terminal record retention (memory adapter)', () => {
       yield* addTerminalRecord('idem-original', 'completed', at(1), { idempotencyKey: 'retention-key' })
 
       // While retained, the terminal record still deduplicates.
-      const whileRetained = yield* storage.enqueue({
-        record: makeRecord('idem-duplicate', { idempotencyKey: 'retention-key' }),
+      const [whileRetained] = yield* storage.enqueueBatch({
+        records: [makeRecord('idem-duplicate', { idempotencyKey: 'retention-key' })],
       })
       assert.deepStrictEqual(whileRetained, { jobId: 'idem-original', outcome: 'idempotent' })
 
@@ -207,8 +207,8 @@ describe('terminal record retention (memory adapter)', () => {
       assert.strictEqual(result.deletedCompleted, 1)
 
       // After pruning, the key may be used again (ADR-0018's bounded contract).
-      const afterPrune = yield* storage.enqueue({
-        record: makeRecord('idem-fresh', { idempotencyKey: 'retention-key' }),
+      const [afterPrune] = yield* storage.enqueueBatch({
+        records: [makeRecord('idem-fresh', { idempotencyKey: 'retention-key' })],
       })
       assert.deepStrictEqual(afterPrune, { jobId: 'idem-fresh', outcome: 'enqueued' })
     }).pipe(Effect.provide(QffectStorageMemory)),

@@ -93,7 +93,8 @@ const record: StoredJobRecord = {
 
 const enqueueThroughStorage = Effect.gen(function* () {
   const storage = yield* QffectStorage
-  return yield* storage.enqueue({ record })
+  const [result] = yield* storage.enqueueBatch({ records: [record] })
+  return result
 })
 
 describe('QffectStoragePostgres schema migrations', () => {
@@ -369,8 +370,8 @@ describe('QffectStoragePostgres schema migrations', () => {
         // Despite becoming due two minutes after the legacy record, the
         // negative priority claims first; the positive one yields to the
         // legacy default.
-        yield* storage.enqueue({ record: prioritized('priority-ahead', -1, later) })
-        yield* storage.enqueue({ record: prioritized('priority-behind', 1, fixed) })
+        yield* storage.enqueueBatch({ records: [prioritized('priority-ahead', -1, later)] })
+        yield* storage.enqueueBatch({ records: [prioritized('priority-behind', 1, fixed)] })
 
         const claimed = yield* storage.claimBatch({
           queues: [{ name: record.queueName, concurrency: 5 }],

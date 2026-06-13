@@ -18,6 +18,7 @@
 - Workers are `Stream`s of lifecycle events, so tests, CLIs, and dashboards observe the exact same events the managed worker drains.
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
 - Idempotent enqueue: a key scoped per job name dedupes work while the original record is retained, and re-enqueueing reports the existing job instead of creating a twin.
+- [Batch enqueue](#batch-enqueue): `enqueueAll` writes a whole batch for one contract in one atomic transaction, behaving exactly as enqueueing the entries one at a time — same validation, same per-name dedup — with one positional result per entry.
 - [Job priorities](#priorities): a signed integer per record where smaller claims earlier (default `0`), declared on the contract or overridden per enqueue, resolved and persisted at enqueue time.
 - Bounded terminal retention: completed and failed records are pruned by age and by a count backstop on a worker maintenance cadence, so the queue table does not grow forever. Defaults are production-safe; disabling retention is an explicit operator choice.
 - Runtime policies (poll interval, lease duration, heartbeat cadence, retry budgets, retention bounds) resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
@@ -266,6 +267,29 @@ const enqueueOnce = Effect.gen(function* () {
 ```
 
 A key deduplicates **while the original job record is retained**: terminal records are subject to the [retention policy](#terminal-record-retention) below, and once the record is pruned the key may be used again. A duplicate enqueued before pruning reports `idempotent`; one enqueued after starts a fresh job.
+
+## Batch enqueue
+
+`enqueueAll` enqueues many entries for one job contract in a single round trip and a single transaction. Its semantics are one sentence: **it behaves exactly as enqueueing the entries one at a time in order, except that the writes are atomic.** Each entry carries an `input` and the same optional `options` a single `enqueue` accepts.
+
+```ts
+const enqueueWelcomeEmails = Effect.gen(function* () {
+  const qffect = yield* Qffect
+  const results = yield* qffect.enqueueAll(SendEmail, [
+    { input: { to: 'a@example.com' } },
+    { input: { to: 'b@example.com' }, options: { idempotency: { key: 'welcome:user_2' } } },
+    { input: { to: 'c@example.com' }, options: { delay: '5 minutes' } },
+  ])
+  // results is positional: one EnqueueResult per entry, in entry order.
+  return results
+})
+```
+
+The result is positional — one `EnqueueResult` per entry, in entry order — because entries have no unique key to join by: inputs may be identical and idempotency keys may repeat. Each result is `'enqueued'` with a new job id or `'idempotent'` with a surviving one, exactly as the matching `enqueue` would report.
+
+Because it is sequential-equivalent, the contested cases are settled: duplicate idempotency keys **within one batch** are not an error — the first occurrence inserts and later ones report `'idempotent'` with its job id; dedup against an already-retained record works per entry; and a dedup stays a success variant, never a failure that would tear the batch.
+
+Validation precedes every write, so the call is all-or-nothing: one invalid entry fails the whole call with the existing typed errors (`EnqueueInputError`, `InvalidEnqueueOptionsError`), the failing entry's position carried in the error (e.g. `entries[2].delay`), and nothing is stored. The records a batch inserts are indistinguishable from sequentially enqueued ones, so no worker, event, or retry behavior changes.
 
 ## Priorities
 

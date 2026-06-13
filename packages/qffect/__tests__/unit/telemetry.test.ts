@@ -68,7 +68,7 @@ describe('Qffect telemetry', () => {
       for (const expected of [
         // enqueue path
         'Qffect.enqueue',
-        'QffectStorageMemory.enqueue',
+        'QffectStorageMemory.enqueueBatch',
         // worker path
         'Qffect.claimDueJobs',
         'QffectStorageMemory.claimBatch',

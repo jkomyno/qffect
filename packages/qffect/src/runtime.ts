@@ -36,6 +36,7 @@ import type {
   AnyWorkerHandler,
   BatchJobItem,
   BatchJobResult,
+  EnqueueAllEntry,
   EnqueueOptions,
   EnqueueResult,
   JobContext,
@@ -87,6 +88,22 @@ export interface QffectService {
     options?: EnqueueOptions,
   ) => Effect.Effect<EnqueueResult, QffectEnqueueError, QffectIdGenerator>
   /**
+   * Enqueues a whole batch for one job contract in a single atomic write.
+   * Behaves exactly as calling `enqueue` for each entry in order — same
+   * validation, same per-name idempotency, same persisted record — except the
+   * writes are atomic: after a failure of any kind, storage holds none of the
+   * batch. The result is positional, one `EnqueueResult` per entry in entry
+   * order; within-batch duplicate keys resolve like sequential calls (the first
+   * inserts, later ones report `'idempotent'` with its job id), and a dedup
+   * stays a success variant. An invalid entry fails the whole call before any
+   * write, naming the entry's position. Typed against the contract alone, like
+   * `enqueue`.
+   */
+  readonly enqueueAll: <Input>(
+    job: JobDefinition<string, Input>,
+    entries: Arr.NonEmptyReadonlyArray<EnqueueAllEntry<Input>>,
+  ) => Effect.Effect<Arr.NonEmptyReadonlyArray<EnqueueResult>, QffectEnqueueError, QffectIdGenerator>
+  /**
    * The worker as a `Stream` of `WorkerEvent`s. Nothing is claimed until the
    * stream is consumed. The handlers — individual or batch, one per job — are
    * the worker's registry; their requirements union surfaces as the stream's
@@ -127,6 +144,10 @@ export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qff
       return {
         enqueue: <Input>(job: JobDefinition<string, Input>, input: Input, enqueueOptions?: EnqueueOptions) =>
           enqueue(registry, storage, job, input, enqueueOptions),
+        enqueueAll: <Input>(
+          job: JobDefinition<string, Input>,
+          entries: Arr.NonEmptyReadonlyArray<EnqueueAllEntry<Input>>,
+        ) => enqueueAll(registry, storage, job, entries),
         processJobs: (workerOptions: WorkerHandlerOptions) => processJobs(registry, storage, workerOptions),
         runWorker: (workerOptions: WorkerHandlerOptions) =>
           Stream.runDrain(processJobs(registry, storage, workerOptions)),
@@ -330,13 +351,78 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
   // The registry is the source of truth: the passed-in definition only
   // contributes its name (and compile-time input typing at the call site).
   const definition = yield* ensureRegisteredJob(registry, job.name)
-  const encoded = yield* encodeJobInput(definition, input)
+  const record = yield* prepareEnqueueRecord(definition, input, options)
+  // The single-record path is the batch port with one record (ADR-0024):
+  // there is one insert operation, so the two paths cannot drift.
+  const [result] = yield* storage.enqueueBatch({ records: [record] })
+
+  yield* Effect.annotateCurrentSpan({
+    ...jobSpanAttributes({
+      jobId: result.jobId,
+      jobName: definition.name,
+      queueName: definition.queue.name,
+      ...(record.idempotencyKey !== undefined ? { idempotencyKey: record.idempotencyKey } : undefined),
+    }),
+    'qffect.enqueue.outcome': result.outcome,
+  })
+
+  return result
+})
+
+/**
+ * Enqueues a whole batch for one contract through the one batch insert
+ * (ADR-0024). Behaves as `enqueue` per entry, in order, with atomic writes:
+ * every entry is validated and assembled into a record *before* storage is
+ * touched, so one invalid entry fails the call — carrying its position — with
+ * nothing written, and the positional result pairs each entry with its
+ * outcome.
+ */
+const enqueueAll = Effect.fn('Qffect.enqueueAll')(function* (
+  registry: Registry,
+  storage: QffectStorageService,
+  job: AnyJobDefinition,
+  entries: Arr.NonEmptyReadonlyArray<EnqueueAllEntry<unknown>>,
+) {
+  // Resolved once: every entry shares the one registered contract.
+  const definition = yield* ensureRegisteredJob(registry, job.name)
+  const records = yield* Effect.forEach(entries, (entry, index) =>
+    prepareEnqueueRecord(definition, entry.input, entry.options, `entries[${index}]`),
+  )
+  const results = yield* storage.enqueueBatch({ records })
+
+  const enqueuedCount = results.reduce((count, result) => count + (result.outcome === 'enqueued' ? 1 : 0), 0)
+  yield* Effect.annotateCurrentSpan({
+    'qffect.job.name': definition.name,
+    'qffect.queue.name': definition.queue.name,
+    'qffect.enqueue.batch_size': results.length,
+    'qffect.enqueue.enqueued_count': enqueuedCount,
+    'qffect.enqueue.idempotent_count': results.length - enqueuedCount,
+  })
+
+  return results
+})
+
+/**
+ * Validates one entry against the job contract and assembles its `queued`
+ * record — encode the input, check the options, resolve the retry snapshot and
+ * effective priority (ADR-0019, ADR-0023), generate the job id — without
+ * touching storage. `enqueue` and `enqueueAll` share it so the two paths cannot
+ * drift. `entryLabel` names the entry's position in batch errors; it is absent
+ * on the single-record path, which keeps its exact, unprefixed error shape.
+ */
+const prepareEnqueueRecord = Effect.fn('Qffect.prepareEnqueueRecord')(function* (
+  definition: AnyJobDefinition,
+  input: unknown,
+  options?: EnqueueOptions,
+  entryLabel?: string,
+): Effect.fn.Return<StoredJobRecord, EnqueueInputError | InvalidEnqueueOptionsError, QffectIdGenerator> {
+  const encoded = yield* encodeJobInput(definition, input, entryLabel)
 
   const delay = options?.delay
   if (delay !== undefined) {
     const delayIssue = findDurationIssue(delay)
     if (delayIssue !== undefined) {
-      return yield* new InvalidEnqueueOptionsError({ subject: 'delay', reason: delayIssue })
+      return yield* new InvalidEnqueueOptionsError({ subject: optionSubject('delay', entryLabel), reason: delayIssue })
     }
   }
 
@@ -344,7 +430,10 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
   if (priorityOverride !== undefined) {
     const priorityIssue = findPriorityIssue(priorityOverride)
     if (priorityIssue !== undefined) {
-      return yield* new InvalidEnqueueOptionsError({ subject: 'priority', reason: priorityIssue })
+      return yield* new InvalidEnqueueOptionsError({
+        subject: optionSubject('priority', entryLabel),
+        reason: priorityIssue,
+      })
     }
   }
 
@@ -359,35 +448,25 @@ const enqueue = Effect.fn('Qffect.enqueue')(function* (
   // definitions never reorders records already stored.
   const priority = priorityOverride ?? definition.priority ?? 0
 
-  const result = yield* storage.enqueue({
-    record: {
-      jobId,
-      jobName: definition.name,
-      queueName: definition.queue.name,
-      input: encoded,
-      state: 'queued',
-      attempt: 1,
-      maxAttempts: retryPolicy.attempts,
-      retryPolicy,
-      priority,
-      enqueuedAt: now,
-      runAt: delay !== undefined ? DateTime.addDuration(now, delay) : now,
-      ...(idempotencyKey !== undefined ? { idempotencyKey } : undefined),
-    },
-  })
-
-  yield* Effect.annotateCurrentSpan({
-    ...jobSpanAttributes({
-      jobId: result.jobId,
-      jobName: definition.name,
-      queueName: definition.queue.name,
-      ...(idempotencyKey !== undefined ? { idempotencyKey } : undefined),
-    }),
-    'qffect.enqueue.outcome': result.outcome,
-  })
-
-  return result
+  return {
+    jobId,
+    jobName: definition.name,
+    queueName: definition.queue.name,
+    input: encoded,
+    state: 'queued',
+    attempt: 1,
+    maxAttempts: retryPolicy.attempts,
+    retryPolicy,
+    priority,
+    enqueuedAt: now,
+    runAt: delay !== undefined ? DateTime.addDuration(now, delay) : now,
+    ...(idempotencyKey !== undefined ? { idempotencyKey } : undefined),
+  }
 })
+
+/** Names an enqueue option's failing subject, prefixed with the entry position in batch errors. */
+const optionSubject = (subject: string, entryLabel?: string): string =>
+  entryLabel === undefined ? subject : `${entryLabel}.${subject}`
 
 /**
  * A job's `retry` overrides its queue's `retry`; the runtime-wide default is
@@ -412,18 +491,25 @@ const formatSchemaIssues = SchemaIssue.makeFormatterStandardSchemaV1()
  * Validates the enqueue input against the job's codec and returns its
  * *encoded* form — the serializable representation that storage persists.
  * Workers decode it back through the same codec before running the job.
+ * `entryLabel` prefixes each issue path with the batch entry's position; it is
+ * absent on the single-record path, which keeps its exact issue paths.
  */
-const encodeJobInput = (job: AnyJobDefinition, input: unknown): Effect.Effect<unknown, EnqueueInputError> =>
+const encodeJobInput = (
+  job: AnyJobDefinition,
+  input: unknown,
+  entryLabel?: string,
+): Effect.Effect<unknown, EnqueueInputError> =>
   Schema.encodeUnknownEffect(job.input, { errors: 'all' })(input).pipe(
     Effect.mapError(
       (error) =>
         new EnqueueInputError({
           jobName: job.name,
-          issues: formatSchemaIssues(error.issue).issues.map((issue) =>
-            issue.path !== undefined && issue.path.length > 0
-              ? `${issue.path.map(String).join('.')}: ${issue.message}`
-              : issue.message,
-          ),
+          issues: formatSchemaIssues(error.issue).issues.map((issue) => {
+            const path =
+              issue.path !== undefined && issue.path.length > 0 ? issue.path.map(String).join('.') : undefined
+            const location = [entryLabel, path].filter((part) => part !== undefined).join('.')
+            return location.length > 0 ? `${location}: ${issue.message}` : issue.message
+          }),
         }),
     ),
   )

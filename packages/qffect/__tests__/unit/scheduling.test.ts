@@ -551,8 +551,8 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
       const ClaimJob = defineJob({ name: 'scheduling.claim-failure', queue: SchedulingQueue, input: Input })
       const ClaimHandler = defineHandler(ClaimJob, () => Effect.void)
       const failingStorage = QffectStorage.of({
-        enqueue: Effect.fn('FailingClaimStorage.enqueue')(() =>
-          Effect.succeed({ jobId: 'unused', outcome: 'enqueued' as const }),
+        enqueueBatch: Effect.fn('FailingClaimStorage.enqueueBatch')(() =>
+          Effect.succeed([{ jobId: 'unused', outcome: 'enqueued' }] as const),
         ),
         claimBatch: Effect.fn('FailingClaimStorage.claimBatch')(() =>
           Effect.fail(new QffectStorageError({ operation: 'claimBatch', message: 'claim storage failed' })),

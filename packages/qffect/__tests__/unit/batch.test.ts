@@ -357,7 +357,7 @@ describe('Qffect batch handlers', () => {
           enqueuedAt: now,
           runAt: now,
         }
-        yield* storage.enqueue({ record: undecodable })
+        yield* storage.enqueueBatch({ records: [undecodable] })
         const good = yield* qffect.enqueue(DecodeJob, { value: 'good' })
 
         const events = yield* qffect
@@ -489,8 +489,8 @@ describe('Qffect batch handlers', () => {
       let claimed = false
       const releases: ReleaseStorageRequest[] = []
       const staleStorage = QffectStorage.of({
-        enqueue: Effect.fn('StaleBatchStorage.enqueue')(() =>
-          Effect.succeed({ jobId: 'stale-1', outcome: 'enqueued' as const }),
+        enqueueBatch: Effect.fn('StaleBatchStorage.enqueueBatch')(() =>
+          Effect.succeed([{ jobId: 'stale-1', outcome: 'enqueued' }] as const),
         ),
         claimBatch: Effect.fn('StaleBatchStorage.claimBatch')(() =>
           Effect.sync(() => {
@@ -693,7 +693,7 @@ describe('QffectStorageMemory.claimBatch', () => {
     Effect.gen(function* () {
       const storage = yield* QffectStorage
       for (const jobId of ['a', 'b', 'c', 'd']) {
-        yield* storage.enqueue({ record: makeRecord(jobId, 'batch') })
+        yield* storage.enqueueBatch({ records: [makeRecord(jobId, 'batch')] })
       }
 
       const claimed = yield* storage.claimBatch({
@@ -736,7 +736,7 @@ describe('QffectStorageMemory.claimBatch', () => {
     Effect.gen(function* () {
       const storage = yield* QffectStorage
       for (const jobId of ['a', 'b', 'c']) {
-        yield* storage.enqueue({ record: makeRecord(jobId, 'capped') })
+        yield* storage.enqueueBatch({ records: [makeRecord(jobId, 'capped')] })
       }
 
       const [first] = yield* storage.claimBatch({
@@ -779,9 +779,9 @@ describe('QffectStorageMemory.claimBatch', () => {
   it.effect('fills one batch across queues, each bounded by its own capacity', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeRecord('a1', 'queue-a') })
-      yield* storage.enqueue({ record: makeRecord('a2', 'queue-a') })
-      yield* storage.enqueue({ record: makeRecord('b1', 'queue-b') })
+      yield* storage.enqueueBatch({ records: [makeRecord('a1', 'queue-a')] })
+      yield* storage.enqueueBatch({ records: [makeRecord('a2', 'queue-a')] })
+      yield* storage.enqueueBatch({ records: [makeRecord('b1', 'queue-b')] })
 
       const claimed = yield* storage.claimBatch({
         queues: [

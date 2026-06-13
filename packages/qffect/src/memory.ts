@@ -1,4 +1,4 @@
-import { DateTime, Effect, Layer, Order } from 'effect'
+import { Array as Arr, DateTime, Effect, Layer, Order } from 'effect'
 import { QffectStorageError } from './errors'
 import type { EnqueueResult, JobFailure, JobId } from './model'
 import {
@@ -7,7 +7,7 @@ import {
   type ClaimedJobRecord,
   type ClaimTransitionResult,
   type CompleteStorageRequest,
-  type EnqueueStorageRequest,
+  type EnqueueBatchStorageRequest,
   type FailStorageRequest,
   type HeartbeatStorageRequest,
   type JobClaim,
@@ -152,32 +152,42 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
       })
 
     return QffectStorage.of({
-      enqueue: Effect.fn('QffectStorageMemory.enqueue')(({ record }: EnqueueStorageRequest) =>
-        Effect.suspend((): Effect.Effect<EnqueueResult, QffectStorageError> => {
-          const key = record.idempotencyKey
-          if (key !== undefined) {
-            const existing = idempotency.get(record.jobName)?.get(key)
-            if (existing !== undefined) {
-              return Effect.succeed({ jobId: existing, outcome: 'idempotent' })
+      enqueueBatch: Effect.fn('QffectStorageMemory.enqueueBatch')(({ records: batch }: EnqueueBatchStorageRequest) =>
+        Effect.suspend((): Effect.Effect<Arr.NonEmptyReadonlyArray<EnqueueResult>, QffectStorageError> => {
+          // Validation precedes every write, so the synchronous step stays
+          // all-or-nothing (ADR-0024): a duplicate job id — against the store
+          // or within the batch — fails the whole call before any insert.
+          const seenIds = new Set<JobId>()
+          for (const record of batch) {
+            if (records.has(record.jobId) || seenIds.has(record.jobId)) {
+              return Effect.fail(
+                new QffectStorageError({
+                  operation: 'enqueueBatch',
+                  message: `Duplicate job id ${record.jobId}`,
+                }),
+              )
             }
+            seenIds.add(record.jobId)
           }
 
-          if (records.has(record.jobId)) {
-            return Effect.fail(
-              new QffectStorageError({
-                operation: 'enqueue',
-                message: `Duplicate job id ${record.jobId}`,
-              }),
-            )
-          }
-
-          if (key !== undefined) {
-            const keys = idempotency.get(record.jobName) ?? new Map<string, JobId>()
-            keys.set(key, record.jobId)
-            idempotency.set(record.jobName, keys)
-          }
-          setRecord(record)
-          return Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' })
+          // Walk entries in order applying the same per-item idempotency as the
+          // single path — including against a key an earlier entry of this same
+          // batch just claimed — through the single record write path.
+          const results = Arr.map(batch, (record): EnqueueResult => {
+            const key = record.idempotencyKey
+            if (key !== undefined) {
+              const existing = idempotency.get(record.jobName)?.get(key)
+              if (existing !== undefined) {
+                return { jobId: existing, outcome: 'idempotent' }
+              }
+              const keys = idempotency.get(record.jobName) ?? new Map<string, JobId>()
+              keys.set(key, record.jobId)
+              idempotency.set(record.jobName, keys)
+            }
+            setRecord(record)
+            return { jobId: record.jobId, outcome: 'enqueued' }
+          })
+          return Effect.succeed(results)
         }),
       ),
       claimBatch: Effect.fn('QffectStorageMemory.claimBatch')((request: ClaimBatchStorageRequest) =>

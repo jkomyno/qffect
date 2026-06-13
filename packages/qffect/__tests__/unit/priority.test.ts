@@ -179,7 +179,7 @@ describe('Qffect job priorities (ADR-0023)', () => {
       const now = DateTime.makeUnsafe('2026-06-13T00:00:00.000Z')
       const storage = yield* QffectStorage
 
-      yield* storage.enqueue({ record: makeStoredRecord('retried', now, { priority: 5, maxAttempts: 2 }) })
+      yield* storage.enqueueBatch({ records: [makeStoredRecord('retried', now, { priority: 5, maxAttempts: 2 })] })
       const [retriedClaim] = yield* storage.claimBatch(claimRequest(now, 'lease-first', 1))
       assert.strictEqual(retriedClaim?.jobId, 'retried')
       yield* storage.retry({
@@ -191,7 +191,7 @@ describe('Qffect job priorities (ADR-0023)', () => {
         runAt: now,
       })
 
-      yield* storage.enqueue({ record: makeStoredRecord('released', now, { priority: -7 }) })
+      yield* storage.enqueueBatch({ records: [makeStoredRecord('released', now, { priority: -7 })] })
       // The fresh negative priority claims ahead of the retried record even
       // though the retried record re-entered `queued` first.
       const [releasedClaim] = yield* storage.claimBatch(claimRequest(now, 'lease-second', 1))
@@ -204,7 +204,7 @@ describe('Qffect job priorities (ADR-0023)', () => {
         runAt: now,
       })
 
-      yield* storage.enqueue({ record: makeStoredRecord('unmarked', now) })
+      yield* storage.enqueueBatch({ records: [makeStoredRecord('unmarked', now)] })
 
       const claimed = yield* storage.claimBatch(claimRequest(now, 'lease-final', 3))
       assert.deepStrictEqual(
@@ -230,7 +230,7 @@ describe('Qffect job priorities (ADR-0023)', () => {
 
       // enqueue: a, b, c, d are queued.
       for (const jobId of ['a', 'b', 'c', 'd']) {
-        yield* storage.enqueue({ record: makeStoredRecord(jobId, now, { maxAttempts: 2 }) })
+        yield* storage.enqueueBatch({ records: [makeStoredRecord(jobId, now, { maxAttempts: 2 })] })
       }
 
       // claim: a and b leave the queued population.

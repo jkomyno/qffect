@@ -702,8 +702,8 @@ describe('Qffect memory runtime', () => {
     Effect.gen(function* () {
       const workerIds: string[] = []
       const observingStorage = QffectStorage.of({
-        enqueue: Effect.fn('ObservingWorkerStorage.enqueue')(() =>
-          Effect.succeed({ jobId: 'observed', outcome: 'enqueued' as const }),
+        enqueueBatch: Effect.fn('ObservingWorkerStorage.enqueueBatch')(() =>
+          Effect.succeed([{ jobId: 'observed', outcome: 'enqueued' }] as const),
         ),
         claimBatch: Effect.fn('ObservingWorkerStorage.claimBatch')((request) =>
           Effect.sync(() => {
@@ -755,11 +755,11 @@ describe('Qffect memory runtime', () => {
       const storage = yield* QffectStorage
       const record = makeStoredRecord('duplicate-id', now)
 
-      yield* storage.enqueue({ record })
-      const error = yield* storage.enqueue({ record }).pipe(Effect.flip)
+      yield* storage.enqueueBatch({ records: [record] })
+      const error = yield* storage.enqueueBatch({ records: [record] }).pipe(Effect.flip)
 
       assert.instanceOf(error, QffectStorageError)
-      assert.strictEqual(error.operation, 'enqueue')
+      assert.strictEqual(error.operation, 'enqueueBatch')
     }).pipe(Effect.provide(QffectStorageMemory)),
   )
 
@@ -787,7 +787,7 @@ describe('Qffect memory runtime', () => {
       const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')
       const dueAgainAt = DateTime.addDuration(now, '5 minutes')
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeStoredRecord('memory-release-deferred', now) })
+      yield* storage.enqueueBatch({ records: [makeStoredRecord('memory-release-deferred', now)] })
 
       const [first] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],
@@ -835,7 +835,7 @@ describe('Qffect memory runtime', () => {
       const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')
       const later = DateTime.addDuration(now, '2 minutes')
       const storage = yield* QffectStorage
-      yield* storage.enqueue({ record: makeStoredRecord('memory-reclaim', now, 2) })
+      yield* storage.enqueueBatch({ records: [makeStoredRecord('memory-reclaim', now, 2)] })
 
       const [first] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],
@@ -953,8 +953,8 @@ describe('Qffect memory runtime', () => {
       }
       let claimed = false
       const staleStorage = QffectStorage.of({
-        enqueue: Effect.fn('StaleSettlementStorage.enqueue')(() =>
-          Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' as const }),
+        enqueueBatch: Effect.fn('StaleSettlementStorage.enqueueBatch')(() =>
+          Effect.succeed([{ jobId: record.jobId, outcome: 'enqueued' as const }] as const),
         ),
         claimBatch: Effect.fn('StaleSettlementStorage.claimBatch')(() =>
           Effect.sync(() => {
@@ -1022,8 +1022,8 @@ describe('Qffect memory runtime', () => {
       let claimed = false
       let releaseRequest: ReleaseStorageRequest | undefined
       const partialRegistryStorage = QffectStorage.of({
-        enqueue: Effect.fn('PartialRegistryStorage.enqueue')(() =>
-          Effect.succeed({ jobId: record.jobId, outcome: 'enqueued' as const }),
+        enqueueBatch: Effect.fn('PartialRegistryStorage.enqueueBatch')(() =>
+          Effect.succeed([{ jobId: record.jobId, outcome: 'enqueued' as const }] as const),
         ),
         claimBatch: Effect.fn('PartialRegistryStorage.claimBatch')(() =>
           Effect.sync(() => {

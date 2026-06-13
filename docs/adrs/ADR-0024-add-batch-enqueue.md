@@ -1,7 +1,7 @@
 # ADR-0024: Add batch enqueue
 
 - Date: 2026-06-13
-- Status: Proposed
+- Status: Accepted
 
 ## Context
 

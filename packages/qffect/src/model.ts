@@ -185,6 +185,17 @@ export interface EnqueueOptions {
 }
 
 /**
+ * One entry of an `enqueueAll` batch: an `input` for the job's codec and the
+ * same optional per-enqueue `options` a single `enqueue` accepts. Entries have
+ * no unique key — inputs may be identical and idempotency keys may repeat — so
+ * the batch result joins back to entries by position, never by content.
+ */
+export interface EnqueueAllEntry<Input> {
+  readonly input: Input
+  readonly options?: EnqueueOptions
+}
+
+/**
  * What `enqueue` did: `'enqueued'` stored a new record, `'idempotent'` found
  * an existing job under the same idempotency key and reports its `jobId`.
  */

@@ -1,4 +1,4 @@
-import { Context, DateTime, Effect } from 'effect'
+import { Array as Arr, Context, DateTime, Effect } from 'effect'
 import type { QffectStorageError } from './errors'
 import type { EnqueueResult, JobFailure, JobId } from './model'
 import type { ResolvedRetryPolicy } from './retry'
@@ -63,8 +63,8 @@ export interface ClaimedJobRecord extends StoredJobRecord {
   readonly lastHeartbeatAt: DateTime.Utc
 }
 
-export interface EnqueueStorageRequest {
-  readonly record: StoredJobRecord
+export interface EnqueueBatchStorageRequest {
+  readonly records: Arr.NonEmptyReadonlyArray<StoredJobRecord>
 }
 
 export interface QueueClaimPolicy {
@@ -144,11 +144,21 @@ export interface PruneStorageResult {
  */
 export interface QffectStorageService {
   /**
-   * Inserts a `queued` record. When the record carries an `idempotencyKey`
-   * already known for the same `jobName`, it inserts nothing and reports the
-   * existing job instead. Idempotency keys are scoped per job name.
+   * Inserts a batch of `queued` records in one atomic transaction, behaving
+   * exactly as enqueueing the records one at a time in order — only the writes
+   * are atomic. The result is positional: one `EnqueueResult` per request
+   * record, in request order. A record whose `idempotencyKey` is already known
+   * for the same `jobName` — whether by a retained earlier record or by an
+   * earlier record of this same batch — inserts nothing and reports the
+   * surviving job as `'idempotent'`; every other record reports `'enqueued'`
+   * with its new job id. Idempotency keys are scoped per job name, and a dedup
+   * is a success variant, never an error. The single-record `enqueue` path
+   * wraps one record and reads the one result. The whole call is all-or-nothing:
+   * a failure of any kind (e.g. a duplicate job id) leaves no record behind.
    */
-  readonly enqueue: (request: EnqueueStorageRequest) => Effect.Effect<EnqueueResult, QffectStorageError>
+  readonly enqueueBatch: (
+    request: EnqueueBatchStorageRequest,
+  ) => Effect.Effect<Arr.NonEmptyReadonlyArray<EnqueueResult>, QffectStorageError>
   /**
    * Atomically selects up to `maxCount` records that are claimable — `queued`
    * and due (`runAt <= now`), or `running` with an expired lease — across the
