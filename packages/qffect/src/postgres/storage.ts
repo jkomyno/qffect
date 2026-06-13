@@ -54,18 +54,11 @@ const idempotencyMapKey = (jobName: string, key: string): string => `${jobName.l
 
 const byQueueName = (left: QueueClaimPolicy, right: QueueClaimPolicy) => left.name.localeCompare(right.name)
 
-const queuesByName = (queues: readonly QueueClaimPolicy[]) => {
-  const sorted: QueueClaimPolicy[] = []
-  for (const queue of queues) {
-    const index = sorted.findIndex((existing) => byQueueName(queue, existing) < 0)
-    if (index === -1) {
-      sorted.push(queue)
-    } else {
-      sorted.splice(index, 0, queue)
-    }
-  }
-  return sorted
-}
+// Stable name order, deduplicated by name (last entry wins, mirroring the
+// memory adapter's claim path and the capacity map below), so each queue is
+// locked, capacity-counted, and drained exactly once per claim attempt.
+const queuesByName = (queues: readonly QueueClaimPolicy[]): readonly QueueClaimPolicy[] =>
+  [...new Map(queues.map((queue) => [queue.name, queue] as const)).values()].toSorted(byQueueName)
 
 // The shared policy brings the budget (times, base delay, jitter) — the
 // policy layer keeps its worst case below `leaseDuration - heartbeatInterval`
