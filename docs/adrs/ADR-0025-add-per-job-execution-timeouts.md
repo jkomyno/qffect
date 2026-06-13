@@ -1,7 +1,7 @@
 # ADR-0025: Add per-job execution timeouts
 
 - Date: 2026-06-13
-- Status: Proposed
+- Status: Accepted
 
 ## Context
 

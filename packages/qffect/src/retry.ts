@@ -82,7 +82,13 @@ export const findDurationIssue = (input: Duration.Input): string | undefined => 
   return undefined
 }
 
-const findPositiveDurationIssue = (input: Duration.Input): string | undefined => {
+/**
+ * Why a user-supplied duration is unusable as a strictly positive bound, or
+ * `undefined` when it is fine: a valid, finite duration greater than zero.
+ * Shared by exponential backoff validation and the handler execution timeout
+ * (ADR-0025), so both reject the same malformed values at their boundaries.
+ */
+export const findPositiveDurationIssue = (input: Duration.Input): string | undefined => {
   const issue = findDurationIssue(input)
   if (issue !== undefined) {
     return issue

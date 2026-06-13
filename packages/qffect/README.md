@@ -15,6 +15,7 @@
 - Contracts and handlers are split: `defineJob` declares the durable contract that enqueueing needs, `defineHandler` binds the code that workers run. Enqueue-only processes never link handler code, and a handler's required services surface in the worker stream's type, where the application provides them as ordinary layers.
 - Batch handlers: `defineBatchHandler` binds the same job contract to a `run` that receives a whole group of claimed records, for [side effects that are naturally batch-shaped](#batch-handlers) — one embedding request, one bulk insert. Durability stays per record: each job keeps its own lease, retry policy, attempt counter, idempotency key, and events.
 - Failures keep their types. A job's typed error channel drives retries; a defect fails the job immediately; an interruption releases the claim without consuming an attempt; an expected error marked as a [permanent failure](#permanent-failures) opts out of its remaining retries.
+- [Execution timeouts](#execution-timeouts): a handler that exceeds its declared `timeout` is interrupted and the attempt fails with a typed `JobTimeoutError` that retries under the record's snapshot, bounding how long one run holds its slot. Declared on the handler, never persisted, no default.
 - Workers are `Stream`s of lifecycle events, so tests, CLIs, and dashboards observe the exact same events the managed worker drains.
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
 - Idempotent enqueue: a key scoped per job name dedupes work while the original record is retained, and re-enqueueing reports the existing job instead of creating a twin.
@@ -247,6 +248,35 @@ class UpstreamError extends Schema.TaggedErrorClass<UpstreamError>()('UpstreamEr
 ```
 
 The error stays in the typed error channel and is recorded as an `expected` failure; `isPermanentFailure(failure.error)` distinguishes it on a `job.failed` event. When concurrent expected failures disagree, a permanent one wins: it alone settles the job, so it is the error that gets recorded.
+
+## Execution timeouts
+
+A hung handler on a healthy worker would otherwise hold its claim forever: heartbeats keep the lease alive for as long as the handler runs, so the slot never frees. Declare a `timeout` to bound one handler call. It is handler execution policy — a property of the code and its backends, not of the record — so it lives on the handler and is **never persisted**:
+
+```ts
+import { Effect } from 'effect'
+import { defineHandler } from 'qffect'
+
+// Exceeding 30 seconds interrupts the run and fails the attempt with a
+// JobTimeoutError that retries under the record's policy snapshot.
+const GenerateReportHandler = defineHandler(GenerateReport, ({ input }) => generateReport(input), {
+  timeout: '30 seconds',
+})
+```
+
+On expiry the worker interrupts the handler, **awaits its exit**, and only then settles the record — through the ordinary expected-failure path — with a typed `JobTimeoutError` carrying the job name and the exceeded budget. A timeout is an expected failure: it consumes the attempt and retries under the [persisted snapshot](#retries), terminal only on exhaustion, distinct from worker death (which releases or recovers the claim as an `interrupted` failure). The error travels inside the `JobFailure`, matchable by `_tag` after the JSON round-trip; it never fails the worker stream.
+
+- **Interruption is cooperative.** qffect never settles a record whose handler may still be applying side effects, because a settled record is immediately claimable elsewhere — two owners would be the worst outcome. So a handler inside `Effect.uninterruptible` extends the effective budget until its mask ends, and a synchronously blocked event loop cannot be preempted at all. The slot a masked handler holds is the honest signal that its work is still running.
+- **No default, and no `timeout` vs lease constraint.** An absent timeout means unbounded execution — long-running handlers under a heartbeat are legitimate. Heartbeats bound worker death while the timeout bounds execution; the two protect against different failures and neither constrains the other. A declared timeout must be a positive finite duration, validated at worker startup (`InvalidDefinitionError`).
+- **Batch handlers time out per call.** One handler call is one side-effect boundary, so on expiry every decoded record in the call settles independently with the same `JobTimeoutError` — each under its own attempt counter and policy snapshot. Records that failed to decode before the call are untouched.
+
+```ts
+const EmbedChunkHandler = defineBatchHandler(EmbedChunk, { maxSize: 16, timeout: '1 minute' }, ({ items }) =>
+  embedAll(items),
+)
+```
+
+The decision is recorded in [ADR-0025](https://github.com/jkomyno/qffect/blob/main/docs/adrs/ADR-0025-add-per-job-execution-timeouts.md).
 
 ## Idempotency
 

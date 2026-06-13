@@ -101,6 +101,20 @@ export interface JobDefinition<Name extends string = string, Input = unknown> {
   readonly priority?: number
 }
 
+/** Tuning for one individual handler's execution shape (ADR-0025). */
+export interface HandlerOptions {
+  /**
+   * Upper bound on one handler call. On expiry the worker interrupts the
+   * handler, awaits its exit, and fails the attempt with a typed
+   * `JobTimeoutError` — an expected failure that retries under the record's
+   * policy snapshot and is terminal only on exhaustion. Absent means unbounded
+   * execution; there is no default. Interruption is cooperative: a handler
+   * inside `Effect.uninterruptible` extends the effective bound until its mask
+   * ends. Validated as a positive finite duration at worker startup.
+   */
+  readonly timeout?: Duration.Input
+}
+
 /**
  * Binds a contract to the `run` that workers execute. `Error` and
  * `Requirements` are inferred from `run`: expected failures drive retries,
@@ -110,6 +124,8 @@ export interface JobDefinition<Name extends string = string, Input = unknown> {
 export interface JobHandler<Name extends string = string, Input = unknown, Error = never, Requirements = never> {
   readonly job: JobDefinition<Name, Input>
   readonly run: (args: JobRunArgs<Input>) => Effect.Effect<void, Error, Requirements>
+  /** Upper bound on one handler call, from {@link HandlerOptions.timeout} (ADR-0025); absent means unbounded. */
+  readonly timeout?: Duration.Input
 }
 
 export declare namespace JobHandler {
@@ -125,6 +141,14 @@ export declare namespace JobHandler {
 export interface BatchHandlerOptions {
   /** Maximum number of records one handler call receives. A positive integer, validated at worker startup. */
   readonly maxSize: number
+  /**
+   * Upper bound on one batch handler call (ADR-0025). On expiry the worker
+   * interrupts the call, awaits its exit, and settles every decoded record in
+   * the call independently — each under its own attempt counter and policy
+   * snapshot — with a typed `JobTimeoutError`. Absent means unbounded
+   * execution; validated as a positive finite duration at worker startup.
+   */
+  readonly timeout?: Duration.Input
 }
 
 /** One record in a batch handler call: the decoded `input` and that record's own `ctx`. */
@@ -353,6 +377,7 @@ export interface AnyJobDefinition {
 export interface AnyJobHandler {
   readonly job: AnyJobDefinition
   readonly run: (args: JobRunArgs<never>) => Effect.Effect<void, unknown, unknown>
+  readonly timeout?: Duration.Input
 }
 
 /**
@@ -382,11 +407,20 @@ export const defineJob = <const Name extends string, Input>(
   definition: JobDefinition<Name, Input>,
 ): JobDefinition<Name, Input> => definition
 
-/** Binds a contract to its handler. An identity helper: it infers `Error` and `Requirements` from `run`. */
+/**
+ * Binds a contract to its handler. An identity helper: it infers `Error` and
+ * `Requirements` from `run` and adds no behavior. `options.timeout` bounds one
+ * handler call (ADR-0025); omit it for unbounded execution.
+ */
 export const defineHandler = <const Name extends string, Input, Error = never, Requirements = never>(
   job: JobDefinition<Name, Input>,
   run: (args: JobRunArgs<Input>) => Effect.Effect<void, Error, Requirements>,
-): JobHandler<Name, Input, Error, Requirements> => ({ job, run })
+  options?: HandlerOptions,
+): JobHandler<Name, Input, Error, Requirements> => ({
+  job,
+  run,
+  ...(options?.timeout !== undefined ? { timeout: options.timeout } : undefined),
+})
 
 /**
  * Binds a contract to its batch handler (ADR-0020). An identity helper, like

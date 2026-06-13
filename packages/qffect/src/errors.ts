@@ -28,6 +28,24 @@ export class UnknownQueueError extends Schema.TaggedErrorClass<UnknownQueueError
   }
 }
 
+/**
+ * Raised when a handler exceeds its declared execution timeout (ADR-0025).
+ * Not a `QffectWorkerError`: it never reaches the worker stream's error
+ * channel. It is an *expected* job failure — the worker interrupts the handler,
+ * awaits its exit, and settles the attempt with this error, which retries under
+ * the record's policy snapshot and is terminal only on exhaustion. It travels
+ * inside `JobFailure` (and is matchable by `_tag` after the JSON round-trip),
+ * never failing the stream. `timeoutMillis` is the exceeded budget.
+ */
+export class JobTimeoutError extends Schema.TaggedErrorClass<JobTimeoutError>()('JobTimeoutError', {
+  jobName: Schema.String,
+  timeoutMillis: Schema.Number,
+}) {
+  override get message(): string {
+    return `Job ${this.jobName} exceeded its execution timeout of ${this.timeoutMillis}ms`
+  }
+}
+
 /** Raised when a storage adapter operation fails. `operation` names the method that failed (e.g. `"enqueue"`, `"claim"`). */
 export class QffectStorageError extends Schema.TaggedErrorClass<QffectStorageError>()('QffectStorageError', {
   cause: Schema.optionalKey(Schema.Defect()).pipe(

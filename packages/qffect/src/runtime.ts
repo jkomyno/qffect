@@ -23,6 +23,7 @@ import {
   InvalidDefinitionError,
   InvalidEnqueueOptionsError,
   InvalidWorkerOptionsError,
+  JobTimeoutError,
   UnknownJobError,
   UnknownQueueError,
 } from './errors'
@@ -61,6 +62,7 @@ import type { TerminalRetentionBounds } from './policy'
 import {
   computeRetryDelay,
   findDurationIssue,
+  findPositiveDurationIssue,
   findRetryPolicyIssue,
   resolveRetryPolicy as resolveRetryPolicySnapshot,
 } from './retry'
@@ -816,6 +818,16 @@ const validateWorkerHandlers = (
         }),
       )
     }
+    // A declared timeout is a positive finite duration, validated here like
+    // batch.maxSize (ADR-0025): there is no timeout-vs-lease invariant, since
+    // heartbeats keep the lease alive for as long as the handler runs.
+    const timeout = handlerExecutionTimeout(handler)
+    if (timeout !== undefined) {
+      const timeoutIssue = findPositiveDurationIssue(timeout)
+      if (timeoutIssue !== undefined) {
+        return Effect.fail(new InvalidDefinitionError({ subject, reason: `timeout ${timeoutIssue}` }))
+      }
+    }
     const registered = registry.jobs.get(handler.job.name)
     if (registered === undefined) {
       return Effect.fail(new InvalidDefinitionError({ subject, reason: 'job is not registered' }))
@@ -907,6 +919,35 @@ const planExecution = (
   return units
 }
 
+/** The execution timeout a worker enforces for a handler, whichever shape it is (ADR-0025). */
+const handlerExecutionTimeout = (handler: AnyWorkerHandler): Duration.Input | undefined =>
+  isBatchHandler(handler) ? handler.batch.timeout : handler.timeout
+
+/**
+ * Bounds one handler call by its declared timeout (ADR-0025). On expiry the
+ * run is interrupted and its exit *awaited* — qffect never settles a record
+ * whose handler may still be applying side effects — and only then does the
+ * effect fail with a typed `JobTimeoutError`, so the record settles through the
+ * ordinary expected-failure path (retry under the policy snapshot, terminal on
+ * exhaustion). Interruption is therefore cooperative: a masked handler extends
+ * the effective bound until its mask ends. An absent timeout leaves the run
+ * unbounded, byte-for-byte the prior behavior. `Effect.timeoutOrElse` is itself
+ * the `raceFirst(run, sleep)` this layers onto the unit's existing race.
+ */
+const withExecutionTimeout = <A>(
+  run: Effect.Effect<A, unknown>,
+  timeout: Duration.Input | undefined,
+  jobName: string,
+): Effect.Effect<A, unknown> =>
+  timeout === undefined
+    ? run
+    : Effect.timeoutOrElse(run, {
+        duration: timeout,
+        // Validated positive and finite at worker startup, so `toMillis` here
+        // cannot throw and the budget is a clean number for the error payload.
+        orElse: () => Effect.fail(new JobTimeoutError({ jobName, timeoutMillis: Duration.toMillis(timeout) })),
+      })
+
 const runExecutionUnit = (
   storage: QffectStorageService,
   unit: ExecutionUnit,
@@ -959,7 +1000,7 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
 
         const outcome = yield* restore(
           Effect.raceFirst(
-            restore(decodeAndRunJob(handler, record, ctx)).pipe(
+            withExecutionTimeout(restore(decodeAndRunJob(handler, record, ctx)), handler.timeout, record.jobName).pipe(
               Effect.withSpan(`qffect run ${record.jobName}`, { attributes: jobSpanAttributes(record) }),
               Effect.matchCauseEffect({
                 onFailure: (cause) => Effect.succeed({ _tag: 'JobFailed' as const, cause }),
@@ -1023,7 +1064,7 @@ const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
         const run = handler.run({ items }) as Effect.Effect<readonly BatchJobResult<unknown>[], unknown>
         const outcome: BatchRunOutcome = yield* restore(
           Effect.raceFirst(
-            restore(run).pipe(
+            withExecutionTimeout(restore(run), handler.batch.timeout, handler.job.name).pipe(
               Effect.withSpan(`qffect run-batch ${handler.job.name}`, {
                 attributes: {
                   'qffect.job.name': handler.job.name,

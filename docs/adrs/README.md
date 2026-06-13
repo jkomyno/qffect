@@ -46,6 +46,6 @@ would be marked `Superseded` instead — none is today.
 | [ADR-0021](./ADR-0021-own-worker-settlement-fibers.md)                     | Accepted | Own worker settlement fibers so interruption drains them           | 0022                                     |
 | [ADR-0022](./ADR-0022-claim-continuously-per-slot.md)                      | Accepted | Claim continuously per worker slot                                 |                                          |
 | [ADR-0023](./ADR-0023-add-job-priorities.md)                               | Accepted | Add job priorities                                                 |                                          |
-| [ADR-0024](./ADR-0024-add-batch-enqueue.md)                                | Proposed | Add batch enqueue                                                  |                                          |
-| [ADR-0025](./ADR-0025-add-per-job-execution-timeouts.md)                   | Proposed | Add per-job execution timeouts                                     |                                          |
+| [ADR-0024](./ADR-0024-add-batch-enqueue.md)                                | Accepted | Add batch enqueue                                                  |                                          |
+| [ADR-0025](./ADR-0025-add-per-job-execution-timeouts.md)                   | Accepted | Add per-job execution timeouts                                     |                                          |
 | [ADR-0026](./ADR-0026-add-recurring-schedules.md)                          | Proposed | Add recurring schedules                                            |                                          |

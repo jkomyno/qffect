@@ -26,6 +26,7 @@ The name comes from `q` already sounding like "queue" in English; spelling out `
 - Handlers take their dependencies from the Effect environment: required services surface in the worker stream's type, and the application provides them as ordinary layers.
 - Batch handlers (`defineBatchHandler`) group claimed jobs into one handler call for batch-shaped side effects — one embedding request, one bulk insert — while every job keeps its own durable record, retries, idempotency key, and events.
 - Expected failures stay in typed Effect error channels; defects fail immediately; interruptions release claims without consuming an attempt; errors marked as permanent failures opt out of their remaining retries.
+- Per-handler execution timeouts: a handler that exceeds its declared `timeout` is interrupted and the attempt fails with a typed `JobTimeoutError` that retries under the record's snapshot — bounding how long one run may hold its slot, with no default.
 - Retry timing is data, not code: fixed or jittered exponential backoff declared on jobs and queues, resolved into a serializable snapshot at enqueue time, and persisted with each record — so a redeploy never changes the retries of jobs already stored.
 - Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`).
 - Storage behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, and versioned migrations for durability.
