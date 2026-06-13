@@ -75,11 +75,22 @@ const claimOrder: Order.Order<StoredJobRecord> = Order.combine(
 )
 
 /**
- * In-memory storage adapter for tests, demos, and local development.
+ * In-memory storage adapter for tests, demos, and small local workloads. The
+ * PostgreSQL adapter is the production backend; durability across a process
+ * restart and efficiency at a large backlog are its job, not this one's.
  *
  * State is process-local and owned by the layer. Every operation is a single
  * synchronous step (`Effect.sync` / `Effect.suspend`), so operations never
  * interleave mid-update and no extra locking is needed.
+ *
+ * Scale is a deliberate non-goal. The queued population is served by an indexed
+ * heap walk (the per-queue claim index), but each claim also makes one linear
+ * pass over the whole record map to count active leases and collect
+ * expired-lease candidates — O(records) per claim. That stays cheap only while
+ * the store is small: the expired-lease population exists only after crashes
+ * and stays small by construction, and tests and demos hold few records. A
+ * deployment that needs claim cost independent of backlog size uses PostgreSQL,
+ * whose indexed, locked claim query the runtime is built around.
  */
 export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
   QffectStorage,
