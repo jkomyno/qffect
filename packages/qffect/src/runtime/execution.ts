@@ -1,4 +1,4 @@
-import { Array as Arr, Cause, DateTime, Duration, Effect, Result, Schema } from 'effect'
+import { Array as Arr, Cause, DateTime, Duration, Effect, Result, Schedule, Schema } from 'effect'
 import { JobTimeoutError } from '../errors'
 import type { QffectWorkerError } from '../errors'
 import { isPermanentFailure } from '../model'
@@ -339,21 +339,28 @@ const keepClaimsAlive = Effect.fn('Qffect.keepClaimsAlive')(function* (
 ): Effect.fn.Return<void, QffectWorkerError> {
   const interval = yield* QffectHeartbeatInterval
   const leaseDuration = yield* QffectLeaseDuration
-  while (true) {
-    yield* Effect.sleep(interval)
+  // One heartbeat sweep over the claims, reporting whether any came back
+  // `stale` — the first lost claim ends the whole sweep (partial loss is whole
+  // loss).
+  const heartbeatSweep = Effect.gen(function* () {
     const now = yield* DateTime.now
     const leaseExpiresAt = DateTime.addDuration(now, leaseDuration)
     for (const record of records) {
-      const outcome = yield* storage.heartbeat({
-        ...claimFor(record),
-        now,
-        leaseExpiresAt,
-      })
+      const outcome = yield* storage.heartbeat({ ...claimFor(record), now, leaseExpiresAt })
       if (outcome === 'stale') {
-        return
+        return 'stale' as const
       }
     }
-  }
+    return 'alive' as const
+  })
+  // Sweep on the heartbeat cadence until a claim is lost. The leading sleep
+  // keeps the first sweep one interval after the claim — the lease already
+  // covers that window — then `Schedule.spaced` paces the rest.
+  yield* Effect.sleep(interval)
+  yield* Effect.repeat(heartbeatSweep, {
+    schedule: Schedule.spaced(interval),
+    until: (outcome) => outcome === 'stale',
+  })
 })
 
 /**
