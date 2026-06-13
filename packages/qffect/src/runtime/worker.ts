@@ -1,4 +1,5 @@
-import { Array as Arr, Cause, DateTime, Effect, Fiber, Latch, Queue, Random, Ref, Stream } from 'effect'
+import { Array as Arr, Cause, DateTime, Effect, Fiber, Latch, Queue, Ref, Stream } from 'effect'
+import { ulid } from 'uniku/ulid'
 import { UnknownQueueError } from '../errors'
 import type { QffectWorkerError } from '../errors'
 import { isBatchHandler } from '../model'
@@ -18,11 +19,13 @@ import { resolveWorkerConcurrency, validateWorkerHandlers, validateWorkerTiming 
  */
 export type WorkerHandlerOptions = WorkerOptions & { readonly handlers: ReadonlyArray<AnyWorkerHandler> }
 
+// Worker ids and lease tokens reuse the same ULID generator that backs job ids
+// (uniku, clock-seeded): one unique-id mechanism, and 80 bits of entropy
+// instead of a single `Random.nextInt`. The prefix keeps the two kinds legible
+// in logs and telemetry.
 const makeRuntimeToken = Effect.fn('Qffect.makeRuntimeToken')(function* (prefix: string) {
   const now = yield* DateTime.now
-  const entropy = yield* Random.nextInt
-  const positiveEntropy = entropy < 0 ? -entropy : entropy
-  return `${prefix}-${DateTime.toEpochMillis(now).toString(36)}-${positiveEntropy.toString(36)}`
+  return `${prefix}-${ulid({ msecs: DateTime.toEpochMillis(now) })}`
 })
 
 export const processJobs = (
