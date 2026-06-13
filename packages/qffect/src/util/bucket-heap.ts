@@ -15,11 +15,12 @@ interface Bucket<A> {
  * number of distinct keys ever pushed. Bucket keys must not be `NaN` — a
  * `NaN` key is a caller defect, like popping an empty {@link BinaryHeap}.
  *
- * {@link peekFirst} and {@link popFirst} take an `accept` predicate that must
- * be downward-closed with respect to the bucket order — if it rejects a
- * value, it rejects everything the order places after that value — so a
- * bucket whose root is rejected holds nothing acceptable, and the walk skips
- * it whole. A bucket emptied by `popFirst` is kept and skipped: bucket count
+ * {@link peekFirst} / {@link popFirst} (bucket-key order) and {@link peekMin} /
+ * {@link popMin} (the order-minimum across all buckets) take an `accept`
+ * predicate that must be downward-closed with respect to the bucket order — if
+ * it rejects a value, it rejects everything the order places after that value —
+ * so a bucket whose root is rejected holds nothing acceptable, and the walk
+ * skips it whole. A bucket emptied by a pop is kept and skipped: bucket count
  * stays bounded by the distinct keys ever pushed, not by churn.
  */
 export class BucketedMinHeap<A> {
@@ -68,6 +69,29 @@ export class BucketedMinHeap<A> {
     return bucket.heap.pop()
   }
 
+  /**
+   * The element minimal by the bucket {@link Order.Order} across *all* buckets
+   * whose root passes `accept`, ignoring bucket key — or `undefined` when none
+   * does. Each bucket's root is its own order-minimum, so the global minimum is
+   * the order-minimum of the accepted roots. O(b). This is the cross-bucket
+   * "oldest acceptable first" path (ADR-0027), beside {@link peekFirst}'s
+   * bucket-key-ordered path; `accept` carries the same downward-closed
+   * requirement, so a rejected root still means the whole bucket is skipped.
+   */
+  peekMin(accept: (root: A) => boolean): A | undefined {
+    return this.minAcceptedBucket(accept)?.heap.peek()
+  }
+
+  /** Removes and returns the element {@link peekMin} would return. O(b + log n). */
+  popMin(accept: (root: A) => boolean): A | undefined {
+    const bucket = this.minAcceptedBucket(accept)
+    if (bucket === undefined) {
+      return undefined
+    }
+    this.count -= 1
+    return bucket.heap.pop()
+  }
+
   private firstAcceptedBucket(accept: (root: A) => boolean): Bucket<A> | undefined {
     for (const bucket of this.buckets) {
       if (!bucket.heap.isEmpty() && accept(bucket.heap.peek())) {
@@ -75,6 +99,19 @@ export class BucketedMinHeap<A> {
       }
     }
     return undefined
+  }
+
+  private minAcceptedBucket(accept: (root: A) => boolean): Bucket<A> | undefined {
+    let best: Bucket<A> | undefined
+    for (const bucket of this.buckets) {
+      if (bucket.heap.isEmpty() || !accept(bucket.heap.peek())) {
+        continue
+      }
+      if (best === undefined || this.order(bucket.heap.peek(), best.heap.peek()) < 0) {
+        best = bucket
+      }
+    }
+    return best
   }
 
   /** The heap for `key`, created in sorted position on first use. */

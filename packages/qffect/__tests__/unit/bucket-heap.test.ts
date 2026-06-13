@@ -32,6 +32,14 @@ const drain = (heap: BucketedMinHeap<Entry>, accept: (root: Entry) => boolean = 
   return popped
 }
 
+const drainMin = (heap: BucketedMinHeap<Entry>, accept: (root: Entry) => boolean = everything): Entry[] => {
+  const popped: Entry[] = []
+  for (let entry = heap.popMin(accept); entry !== undefined; entry = heap.popMin(accept)) {
+    popped.push(entry)
+  }
+  return popped
+}
+
 describe('BucketedMinHeap', () => {
   it('starts empty and reports size', () => {
     const heap = make()
@@ -39,6 +47,8 @@ describe('BucketedMinHeap', () => {
     assert.isTrue(heap.isEmpty())
     assert.isUndefined(heap.peekFirst(everything))
     assert.isUndefined(heap.popFirst(everything))
+    assert.isUndefined(heap.peekMin(everything))
+    assert.isUndefined(heap.popMin(everything))
   })
 
   it('pops in (bucket key, order) order across buckets, including negative keys', () => {
@@ -114,6 +124,46 @@ describe('BucketedMinHeap', () => {
     assert.deepStrictEqual(
       drain(heap).map((entry) => entry.id),
       ['b', 'b2', 'c'],
+    )
+  })
+
+  it('peekMin/popMin take the cross-bucket order-minimum, ignoring bucket key', () => {
+    const heap = make([
+      { bucket: 0, at: 5, id: 'zero-late' },
+      { bucket: 9, at: 1, id: 'nine-early' },
+      { bucket: 3, at: 1, id: 'three-early' },
+      { bucket: 0, at: 2, id: 'zero-mid' },
+    ])
+    // peekFirst is bucket-key order (bucket 0's root); peekMin is the order
+    // minimum across every bucket (lowest `at`, ties by id).
+    assert.strictEqual(heap.peekFirst(everything)?.id, 'zero-mid')
+    assert.strictEqual(heap.peekMin(everything)?.id, 'nine-early')
+    assert.strictEqual(heap.size, 4)
+    assert.deepStrictEqual(
+      drainMin(heap).map((entry) => entry.id),
+      ['nine-early', 'three-early', 'zero-mid', 'zero-late'],
+    )
+    assert.strictEqual(heap.size, 0)
+  })
+
+  it('peekMin/popMin skip buckets whose root fails the downward-closed predicate', () => {
+    const heap = make([
+      // The overall lowest `at` values sit in a bucket the predicate rejects…
+      { bucket: 0, at: 10, id: 'zero-late' },
+      { bucket: 0, at: 12, id: 'zero-later' },
+      // …so the order-minimum among *accepted* roots wins instead.
+      { bucket: 5, at: 3, id: 'five-due' },
+      { bucket: 2, at: 4, id: 'two-due' },
+    ])
+    assert.strictEqual(heap.peekMin(due)?.id, 'five-due')
+    assert.strictEqual(heap.popMin(due)?.id, 'five-due')
+    assert.strictEqual(heap.popMin(due)?.id, 'two-due')
+    // Nothing acceptable is left, but the rejected entries stay put.
+    assert.isUndefined(heap.popMin(due))
+    assert.strictEqual(heap.size, 2)
+    assert.deepStrictEqual(
+      drain(heap).map((entry) => entry.id),
+      ['zero-late', 'zero-later'],
     )
   })
 })

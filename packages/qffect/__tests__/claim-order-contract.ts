@@ -143,3 +143,101 @@ export const expiredLeasesCompeteInClaimOrder = Effect.gen(function* () {
     [1, 2, 1, 1],
   )
 })
+
+/**
+ * The starvation-override half of the contract (ADR-0027): with an `agedBefore`
+ * cutoff, a record claimable since at or before it is claimed ahead of every
+ * not-yet-aged record, oldest-`(runAt, enqueuedAt, jobId)`-first regardless of
+ * priority; the rest keep the strict `(priority, runAt, enqueuedAt, jobId)`
+ * order. A record that is not yet due is never aged. Registered against both
+ * built-in adapters.
+ */
+export const claimsAgedRecordsFirst = Effect.gen(function* () {
+  const storage = yield* QffectStorage
+  const records: readonly ContractRecord[] = [
+    // High priority *number* (claims last under strict order) but the oldest
+    // wait — aged, so it claims first.
+    { jobId: 'aged-old', priority: 5, runAt: minute(0), enqueuedAt: minute(0) },
+    // The cutoff is inclusive: a record whose runAt equals it is aged. Most
+    // urgent priority, yet it claims after `aged-old` — aged order ignores
+    // priority and goes oldest-first.
+    { jobId: 'aged-boundary', priority: -3, runAt: minute(10), enqueuedAt: minute(0) },
+    // Just past the cutoff: not aged, so it competes in strict priority order.
+    { jobId: 'fresh-urgent', priority: -1, runAt: minute(11), enqueuedAt: minute(0) },
+    { jobId: 'fresh-low', priority: 2, runAt: minute(11), enqueuedAt: minute(1) },
+    // Not yet due at claim time: never aged, never claimed.
+    { jobId: 'future', priority: -10, runAt: minute(30), enqueuedAt: minute(0) },
+  ]
+  yield* Effect.forEach(records, (record) => storage.enqueueBatch({ records: [toStoredRecord(record)] }))
+
+  const now = minute(20)
+  const claimed = yield* storage.claimBatch({
+    queues: [{ name: queueName, concurrency: 10 }],
+    now,
+    workerId: 'claim-order-contract-worker',
+    leaseToken: 'lease-aged',
+    leaseExpiresAt: DateTime.addDuration(now, '1 hour'),
+    maxCount: 10,
+    agedBefore: minute(10),
+  })
+  assert.deepStrictEqual(
+    claimed.map((record) => record.jobId),
+    ['aged-old', 'aged-boundary', 'fresh-urgent', 'fresh-low'],
+  )
+})
+
+/**
+ * The cross-population half of the override (ADR-0027): an aged expired-lease
+ * `running` record interleaves with aged `queued` records in the one
+ * oldest-first phase before any not-yet-aged record, and the not-yet-aged
+ * records still follow in strict priority order.
+ */
+export const agedExpiredLeasesClaimFirst = Effect.gen(function* () {
+  const storage = yield* QffectStorage
+  const claimAt = (now: DateTime.Utc, leaseToken: string, leaseExpiresAt: DateTime.Utc, agedBefore?: DateTime.Utc) =>
+    storage.claimBatch({
+      queues: [{ name: queueName, concurrency: 10 }],
+      now,
+      workerId: 'claim-order-contract-worker',
+      leaseToken,
+      leaseExpiresAt,
+      maxCount: 10,
+      ...(agedBefore !== undefined ? { agedBefore } : undefined),
+    })
+
+  // Claimed at minute 0 under a lease that expires at minute 1; from minute 2
+  // on it is an expired-lease candidate with its original runAt of minute 0.
+  yield* storage.enqueueBatch({
+    records: [
+      {
+        ...toStoredRecord({ jobId: 'expired-aged', priority: 5, runAt: minute(0), enqueuedAt: minute(0) }),
+        maxAttempts: 2,
+        retryPolicy: { attempts: 2 },
+      },
+    ],
+  })
+  const [first] = yield* claimAt(minute(0), 'lease-expiring', minute(1))
+  assert.strictEqual(first?.jobId, 'expired-aged')
+
+  yield* Effect.forEach(
+    [
+      // Aged and newer than the expired record: claims second, oldest-first.
+      { jobId: 'queued-aged', priority: -2, runAt: minute(5), enqueuedAt: minute(0) },
+      // Past the cutoff: not aged, competes in strict priority order.
+      { jobId: 'fresh-urgent', priority: -1, runAt: minute(15), enqueuedAt: minute(0) },
+      { jobId: 'fresh-low', priority: 3, runAt: minute(15), enqueuedAt: minute(1) },
+    ],
+    (record) => storage.enqueueBatch({ records: [toStoredRecord(record)] }),
+  )
+
+  const claimed = yield* claimAt(minute(20), 'lease-aged-expiry', minute(80), minute(10))
+  assert.deepStrictEqual(
+    claimed.map((record) => record.jobId),
+    ['expired-aged', 'queued-aged', 'fresh-urgent', 'fresh-low'],
+  )
+  // Only the expired-lease reclaim consumed an attempt.
+  assert.deepStrictEqual(
+    claimed.map((record) => record.attempt),
+    [2, 1, 1, 1],
+  )
+})

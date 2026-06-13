@@ -70,6 +70,13 @@ is the declared meaning of the value, not a defect to engineer around.
 Fairness between workloads is what distinct queues with their own concurrency
 are for. Aging is deferred (see Alternatives).
 
+> **Superseded in part by [ADR-0027](./ADR-0027-bound-priority-starvation.md).**
+> Unbounded starvation was reconsidered as a liveness hole rather than a
+> feature: ADR-0027 adds a max-wait override (default five minutes,
+> `'unbounded'` to restore the behavior below) so ordering is strict _up to_
+> the starvation threshold. The strict order this section defines is exactly
+> the order ADR-0027 falls back to for every record that has not yet aged.
+
 **PostgreSQL.** The next ledger version (numbers follow ledger order at ship
 time, per ADR-0019's convention) ships, under the ADR-0013 regime:
 
@@ -132,7 +139,10 @@ effective order a function of time, which either breaks the index (recompute
 on read) or turns the queue into a write-amplification machine (periodically
 rewrite stored priorities). Strict order is the durable, inspectable contract;
 if aging is ever wanted, it is a separate ADR that must solve the index shape,
-not a flag on this one.
+not a flag on this one. ([ADR-0027](./ADR-0027-bound-priority-starvation.md) is
+that ADR: it bounds starvation with a max-wait override that keeps both
+adapters' claim structures intact, rather than the continuous aging rejected
+here.)
 
 **Fractional or unbounded priorities.** Rejected. The column is `integer`;
 int32 keeps both adapters exact, Schema-checkable, and free of float
@@ -185,3 +195,4 @@ Tests must cover the ordering contract in both adapters:
 - [ADR-0013: Schema migration ownership and validation](./ADR-0013-schema-migration-ownership-and-validation.md)
 - [ADR-0019: Use data-shaped retry backoff strategies](./ADR-0019-use-data-shaped-retry-backoff-strategies.md)
 - [ADR-0020: Add durable batch handlers](./ADR-0020-add-durable-batch-handlers.md)
+- [ADR-0027: Bound priority starvation with a max-wait override](./ADR-0027-bound-priority-starvation.md)

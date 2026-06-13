@@ -81,6 +81,17 @@ export interface ClaimBatchStorageRequest {
   readonly leaseExpiresAt: DateTime.Utc
   /** Maximum number of records to claim across all requested queues. A positive integer (runtime-validated). */
   readonly maxCount: number
+  /**
+   * Starvation cutoff (ADR-0027): a claimable record whose `runAt` is at or
+   * before this instant has waited past the priority starvation threshold and
+   * is claimed before any not-yet-aged record, oldest-`(runAt, enqueuedAt,
+   * jobId)`-first; every other record keeps strict `(priority, runAt,
+   * enqueuedAt, jobId)` order. Absent — an `'unbounded'` threshold — means no
+   * override, exactly the strict priority order ADR-0023 first shipped. The
+   * runtime resolves it from `QffectPriorityStarvationThreshold` and `now`, so
+   * adapters never read configuration or the clock to decide aging.
+   */
+  readonly agedBefore?: DateTime.Utc
 }
 
 export interface CompleteStorageRequest extends JobClaim {
@@ -166,7 +177,9 @@ export interface QffectStorageService {
    * flips them to `running` under the supplied lease token, and returns them.
    * Queues are visited in stable name order; within a queue both claimable
    * populations compete in `(priority, runAt, enqueuedAt, jobId)` ascending
-   * order (ADR-0023). The `jobId` tiebreak follows each adapter's native
+   * order (ADR-0023), except that records older than `request.agedBefore` are
+   * claimed first, oldest-`(runAt, enqueuedAt, jobId)`-first, bounding how long
+   * priority can hold a record back (ADR-0027). The `jobId` tiebreak follows each adapter's native
    * string ordering — code units in memory, database collation in
    * PostgreSQL — which agree for the default ULID generator. One lease token
    * covers every record of one claim batch; settlement stays conditional on

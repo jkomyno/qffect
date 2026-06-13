@@ -29,6 +29,7 @@ import {
   QffectIdGenerator,
   QffectLeaseDuration,
   QffectPollInterval,
+  QffectPriorityStarvationThreshold,
   QffectRuntimePolicies,
   QffectStorageError,
   QffectStorage,
@@ -456,6 +457,7 @@ describe('Qffect memory runtime', () => {
       const pollInterval = yield* QffectPollInterval
       const leaseDuration = yield* QffectLeaseDuration
       const heartbeatInterval = yield* QffectHeartbeatInterval
+      const starvationThreshold = yield* QffectPriorityStarvationThreshold
 
       assert.deepStrictEqual(defaultRetry, {
         attempts: 4,
@@ -467,6 +469,8 @@ describe('Qffect memory runtime', () => {
       assert.strictEqual(Duration.toMillis(pollInterval), 1_500)
       assert.strictEqual(Duration.toMillis(leaseDuration), 10_000)
       assert.strictEqual(Duration.toMillis(heartbeatInterval), 2_000)
+      assertTrue(starvationThreshold !== 'unbounded')
+      assert.strictEqual(Duration.toMillis(starvationThreshold), 120_000)
     }).pipe(
       Effect.provide(
         QffectRuntimePolicies.layerProvider(
@@ -480,11 +484,31 @@ describe('Qffect memory runtime', () => {
               QFFECT_POLL_INTERVAL: '1500 millis',
               QFFECT_LEASE_DURATION: '10 seconds',
               QFFECT_HEARTBEAT_INTERVAL: '2 seconds',
+              QFFECT_PRIORITY_STARVATION_THRESHOLD: '2 minutes',
             },
           }),
         ),
       ),
     ),
+  )
+
+  it.effect('resolves the priority starvation threshold, including the unbounded opt-out', () =>
+    Effect.gen(function* () {
+      const fromConfig = yield* QffectPriorityStarvationThreshold.pipe(
+        Effect.provide(
+          QffectRuntimePolicies.layerProvider(
+            ConfigProvider.fromEnv({ env: { QFFECT_PRIORITY_STARVATION_THRESHOLD: 'unbounded' } }),
+          ),
+        ),
+      )
+      assert.strictEqual(fromConfig, 'unbounded')
+
+      const fromDefault = yield* QffectPriorityStarvationThreshold.pipe(
+        Effect.provide(QffectRuntimePolicies.layerProvider(ConfigProvider.fromEnv({ env: {} }))),
+      )
+      assertTrue(fromDefault !== 'unbounded')
+      assert.strictEqual(Duration.toMillis(fromDefault), 300_000)
+    }),
   )
 
   it.effect('rejects invalid runtime policy config while building the policy layer', () =>

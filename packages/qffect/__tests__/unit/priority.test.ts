@@ -5,14 +5,21 @@ import {
   InvalidDefinitionError,
   InvalidEnqueueOptionsError,
   Qffect,
+  QffectPriorityStarvationThreshold,
   QffectStorage,
   defineBatchHandler,
+  defineHandler,
   defineJob,
   defineQueue,
 } from 'src'
 import type { StoredJobRecord } from 'src'
 import { QffectStorageMemory } from 'src/memory'
-import { claimsInPriorityOrder, expiredLeasesCompeteInClaimOrder } from '../claim-order-contract'
+import {
+  agedExpiredLeasesClaimFirst,
+  claimsAgedRecordsFirst,
+  claimsInPriorityOrder,
+  expiredLeasesCompeteInClaimOrder,
+} from '../claim-order-contract'
 
 const PriorityQueue = defineQueue({
   name: 'priority',
@@ -76,6 +83,49 @@ describe('Qffect job priorities (ADR-0023)', () => {
 
   it.effect('lets expired-lease records compete with queued records in the same claim order', () =>
     expiredLeasesCompeteInClaimOrder.pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('claims aged records first, oldest-first, ahead of higher priorities (ADR-0027)', () =>
+    claimsAgedRecordsFirst.pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('interleaves aged expired-lease records with aged queued records oldest-first (ADR-0027)', () =>
+    agedExpiredLeasesClaimFirst.pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('runs an aged low-priority job ahead of fresh high-priority work end to end (ADR-0027)', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      const order: string[] = []
+      const StarveJob = defineJob({ name: 'priority.starve', queue: PriorityQueue, input: Input })
+      const StarveHandler = defineHandler(StarveJob, ({ input }) =>
+        Effect.sync(() => {
+          order.push(input.value)
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        // Low priority, enqueued now so its runAt is the current instant.
+        yield* qffect.enqueue(StarveJob, { value: 'low-old' }, { priority: 10 })
+        // Wait past the one-minute threshold provided below, then enqueue the
+        // urgent job: it is fresh, the low-priority one has aged.
+        yield* TestClock.adjust(Duration.minutes(2))
+        yield* qffect.enqueue(StarveJob, { value: 'high-fresh' }, { priority: 0 })
+
+        // Worker concurrency 1 serializes the two claims, so execution order is
+        // claim order. The aged low-priority job claims first despite its higher
+        // priority number; the fresh urgent job follows.
+        yield* qffect.processJobs({ concurrency: 1, handlers: [StarveHandler] }).pipe(Stream.take(6), Stream.runDrain)
+
+        assert.deepStrictEqual(order, ['low-old', 'high-fresh'])
+      }).pipe(
+        // Innermost provision wins, so this one-minute override beats the
+        // layer's five-minute default for the worker's claim reads.
+        Effect.provideService(QffectPriorityStarvationThreshold, Duration.minutes(1)),
+        Effect.provide(layerFor(StarveJob)),
+      )
+    }),
   )
 
   it.effect('resolves the persisted priority as enqueue override, else contract value, else 0', () =>

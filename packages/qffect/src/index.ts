@@ -52,6 +52,7 @@ export {
   QffectHeartbeatInterval,
   QffectLeaseDuration,
   QffectPollInterval,
+  QffectPriorityStarvationThreshold,
   QffectRetentionMaintenanceInterval,
   QffectRuntimePolicies,
   QffectStorageTransientRetryPolicy,

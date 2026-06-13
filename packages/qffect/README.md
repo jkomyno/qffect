@@ -20,7 +20,7 @@
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
 - Idempotent enqueue: a key scoped per job name dedupes work while the original record is retained, and re-enqueueing reports the existing job instead of creating a twin.
 - [Batch enqueue](#batch-enqueue): `enqueueAll` writes a whole batch for one contract in one atomic transaction, behaving exactly as enqueueing the entries one at a time — same validation, same per-name dedup — with one positional result per entry.
-- [Job priorities](#priorities): a signed integer per record where smaller claims earlier (default `0`), declared on the contract or overridden per enqueue, resolved and persisted at enqueue time.
+- [Job priorities](#priorities): a signed integer per record where smaller claims earlier (default `0`), declared on the contract or overridden per enqueue, resolved and persisted at enqueue time; a starvation threshold (default five minutes) bounds how long priority can hold a record back.
 - Bounded terminal retention: completed and failed records are pruned by age and by a count backstop on a worker maintenance cadence, so the queue table does not grow forever. Defaults are production-safe; disabling retention is an explicit operator choice.
 - Runtime policies (poll interval, lease duration, heartbeat cadence, retry budgets, retention bounds) resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
 - A worker's memory is bounded by its concurrency, not by the backlog: claims are sized to the worker's free slots, so it never holds more than `concurrency` records — and one decoded payload per running job — at a time. With a durable adapter, the backlog lives in storage.
@@ -343,7 +343,7 @@ const enqueueUrgentDigest = Effect.gen(function* () {
 
 The effective priority — enqueue override, else contract value, else `0` — is resolved when the record is written and persisted with it, like the retry policy snapshot: redeploying with different definitions never reorders records already stored. Values must be integers in the signed 32-bit range; anything else is rejected with `InvalidDefinitionError` (on a contract) or `InvalidEnqueueOptionsError` (on an override), never clamped or rounded.
 
-Ordering is strict: a steady stream of smaller-priority records starves larger ones for as long as it lasts — that is the declared meaning of the value, not a defect to engineer around. Priorities order records within one queue and never arbitrate between queues; fairness between workloads is what distinct queues with their own concurrency are for.
+Ordering is strict only up to a bound. A steady stream of smaller-priority records would otherwise starve larger ones for as long as it lasts, so a record that has waited past the priority starvation threshold (`QffectPriorityStarvationThreshold`, five minutes by default) is claimed ahead of not-yet-aged work, oldest-first — capping how long priority can hold a record back. Set the threshold to `unbounded` to restore pure strict ordering. Priorities order records within one queue and never arbitrate between queues; fairness between workloads is what distinct queues with their own concurrency are for.
 
 ## Terminal record retention
 
@@ -385,6 +385,7 @@ Cross-cutting configuration lives in Effect services and references with default
 - `QffectPollInterval`: how long a worker waits before claiming again when a claim found nothing — the idle sleep when every slot is free, and the longest a busy worker with free slots waits for new work when no settlement wakes it first. Defaults to one second. The idle sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
 - `QffectLeaseDuration`: how long a durable claim stays valid without a heartbeat. Defaults to 30 seconds.
 - `QffectHeartbeatInterval`: how often a worker extends active durable claims while a job runs. Defaults to 10 seconds.
+- `QffectPriorityStarvationThreshold`: how long a claimable record may wait behind higher-priority work before it is claimed ahead of not-yet-aged records, oldest-first, bounding priority [starvation](#priorities). Defaults to five minutes; `unbounded` restores strict priority order.
 - `QffectTerminalRetentionPolicy`: age and count bounds for completed and failed records plus the per-pass batch limit. Defaults to the bounded [retention policy](#terminal-record-retention) above.
 - `QffectRetentionMaintenanceInterval`: how often a worker runs the retention maintenance pass. Defaults to one minute.
 
@@ -400,6 +401,7 @@ Cross-cutting configuration lives in Effect services and references with default
 | `QFFECT_POLL_INTERVAL`                      | `1 second`   |
 | `QFFECT_LEASE_DURATION`                     | `30 seconds` |
 | `QFFECT_HEARTBEAT_INTERVAL`                 | `10 seconds` |
+| `QFFECT_PRIORITY_STARVATION_THRESHOLD`      | `5 minutes`  |
 | `QFFECT_RETENTION_COMPLETED_MAX_AGE`        | `24 hours`   |
 | `QFFECT_RETENTION_COMPLETED_MAX_COUNT`      | `1000000`    |
 | `QFFECT_RETENTION_FAILED_MAX_AGE`           | `7 days`     |
@@ -409,7 +411,7 @@ Cross-cutting configuration lives in Effect services and references with default
 
 `QFFECT_DEFAULT_JOB_RETRY_BACKOFF` is a JSON value carrying the same closed backoff variants job and queue definitions accept, with durations as duration strings or plain millis — for example `{"strategy":"exponential","baseDelay":"10 seconds","maxDelay":"5 minutes","jitter":true}`. Unset means the default policy retries immediately. (Earlier releases read a plain fixed delay from `QFFECT_DEFAULT_JOB_RETRY_DELAY`; that variable is no longer interpreted, and a deployment that still sets it fails policy layer construction with the replacement spelled out rather than silently changing retry timing.)
 
-The four `QFFECT_RETENTION_*_MAX_*` bounds also accept the literal `unbounded` to disable that dimension explicitly. Missing variables use built-in defaults. Present but malformed values fail policy layer construction, as do values that break a cross-policy invariant: `heartbeatInterval` must stay shorter than `leaseDuration`, and the worst-case storage retry budget must fit inside their difference. Tests and embedding applications can resolve the same schema against an explicit Effect `ConfigProvider` with `QffectRuntimePolicies.layerProvider(provider)`.
+The four `QFFECT_RETENTION_*_MAX_*` bounds also accept the literal `unbounded` to disable that dimension explicitly, as does `QFFECT_PRIORITY_STARVATION_THRESHOLD` to disable the starvation override. Missing variables use built-in defaults. Present but malformed values fail policy layer construction, as do values that break a cross-policy invariant: `heartbeatInterval` must stay shorter than `leaseDuration`, and the worst-case storage retry budget must fit inside their difference. Tests and embedding applications can resolve the same schema against an explicit Effect `ConfigProvider` with `QffectRuntimePolicies.layerProvider(provider)`.
 
 ```ts
 import { DateTime, Duration, Effect, Layer } from 'effect'

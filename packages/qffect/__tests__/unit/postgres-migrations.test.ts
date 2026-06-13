@@ -23,6 +23,7 @@ describe('QffectStoragePostgres.migrations', () => {
         { version: 2, checksum: 'ca0520454482fda5ee1ad376428eabc39b21bdbdb4d74b214fa7e088c72e3c86' },
         { version: 3, checksum: '64cd1253dff6b01cf383d03aa6b0791f47426c0e0fc753eb0f2f66198cfda97a' },
         { version: 4, checksum: 'e43171d70d5743f7b4ad50d9446e048c316d4f8df1b27509e684a4a7ef86f8dd' },
+        { version: 5, checksum: '925d92d8540afdb01db366459aacdea9c1a5276f50c189f8b4ac514bc3835ecb' },
       ],
     )
   })
@@ -95,5 +96,16 @@ describe('QffectStoragePostgres.migrations', () => {
     assert.include(priority.sql, '(queue_name, state, priority, run_at, enqueued_at)')
     assert.include(priority.sql, 'drop index if exists qffect_jobs_claim_queue_due_idx')
     assert.notInclude(priority.sql, 'raise exception')
+  })
+
+  it('describes the starvation claim index migration', () => {
+    const [, , , , starvation] = QffectStoragePostgres.migrations
+    assertDefined(starvation)
+    assert.strictEqual(starvation.description, 'add the run-at claim index for the priority starvation override')
+    // ADR-0027: the aged phase orders by run_at, which the priority-aware
+    // index cannot serve without a sort, so it gets its own index.
+    assert.include(starvation.sql, 'create index if not exists qffect_jobs_claim_queue_age_idx')
+    assert.include(starvation.sql, '(queue_name, state, run_at, enqueued_at)')
+    assert.notInclude(starvation.sql, 'raise exception')
   })
 })

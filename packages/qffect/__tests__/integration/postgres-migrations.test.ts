@@ -29,12 +29,15 @@ const version3Checksum = '64cd1253dff6b01cf383d03aa6b0791f47426c0e0fc753eb0f2f66
 const version3Description = 'add the resolved retry policy snapshot column for non-terminal records'
 const version4Checksum = 'e43171d70d5743f7b4ad50d9446e048c316d4f8df1b27509e684a4a7ef86f8dd'
 const version4Description = 'add the priority column and replace the claim index with a priority-aware one'
+const version5Checksum = '925d92d8540afdb01db366459aacdea9c1a5276f50c189f8b4ac514bc3835ecb'
+const version5Description = 'add the run-at claim index for the priority starvation override'
 
 const expectedLedger = [
   { version: 1, checksum: version1Checksum, description: version1Description },
   { version: 2, checksum: version2Checksum, description: version2Description },
   { version: 3, checksum: version3Checksum, description: version3Description },
   { version: 4, checksum: version4Checksum, description: version4Description },
+  { version: 5, checksum: version5Checksum, description: version5Description },
 ]
 
 /** Replays the schema a pre-ADR-0019 deployment would have: versions 1 and 2 only. */

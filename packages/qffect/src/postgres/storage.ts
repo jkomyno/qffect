@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNotNull, lt, lte, or, sql, type SQL } from 'drizzle-orm'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import { Array as Arr, DateTime, Effect } from 'effect'
 import { QffectStorageError } from '../errors'
@@ -181,6 +181,29 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         .transaction((tx) =>
           Effect.gen(function* () {
             const claimed: ClaimedJobRecord[] = []
+
+            // The claimable population for a queue: due `queued` records and
+            // expired-lease `running` records, the two ADR-0023 lets compete.
+            const claimable = (queue: QueueClaimPolicy): SQL | undefined =>
+              and(
+                eq(qffectJobs.queueName, queue.name),
+                or(
+                  and(eq(qffectJobs.state, 'queued'), lte(qffectJobs.runAt, toDbDate(request.now))),
+                  and(eq(qffectJobs.state, 'running'), lte(qffectJobs.leaseExpiresAt, toDbDate(request.now))),
+                ),
+              )
+
+            // Claim order within a queue (ADR-0023): smaller priority claims
+            // earlier, every column ascending. The aged phase (ADR-0027) orders
+            // by wait alone, oldest first.
+            const priorityOrder: readonly SQL[] = [
+              asc(qffectJobs.priority),
+              asc(qffectJobs.runAt),
+              asc(qffectJobs.enqueuedAt),
+              asc(qffectJobs.jobId),
+            ]
+            const ageOrder: readonly SQL[] = [asc(qffectJobs.runAt), asc(qffectJobs.enqueuedAt), asc(qffectJobs.jobId)]
+
             for (const queue of queues) {
               if (claimed.length >= request.maxCount) {
                 break
@@ -194,113 +217,122 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                   gt(qffectJobs.leaseExpiresAt, toDbDate(request.now)),
                 ),
               )
-              let freeCapacity = queue.concurrency - running
+              // A holder so the two starvation phases share one queue capacity:
+              // together they never exceed the queue's free slots or `maxCount`.
+              const cap = { value: queue.concurrency - running }
 
-              while (freeCapacity > 0 && claimed.length < request.maxCount) {
-                const take = Math.min(freeCapacity, request.maxCount - claimed.length)
-                const candidates = yield* tx
-                  .select()
-                  .from(qffectJobs)
-                  .where(
-                    and(
-                      eq(qffectJobs.queueName, queue.name),
-                      or(
-                        and(eq(qffectJobs.state, 'queued'), lte(qffectJobs.runAt, toDbDate(request.now))),
-                        and(eq(qffectJobs.state, 'running'), lte(qffectJobs.leaseExpiresAt, toDbDate(request.now))),
-                      ),
-                    ),
-                  )
-                  .orderBy(
-                    // Claim order within a queue (ADR-0023): smaller priority
-                    // claims earlier, every column ascending.
-                    asc(qffectJobs.priority),
-                    asc(qffectJobs.runAt),
-                    asc(qffectJobs.enqueuedAt),
-                    asc(qffectJobs.jobId),
-                  )
-                  .limit(take)
-                  .for('update', { skipLocked: true })
+              // One refill loop of this queue under `where`/`orderBy`, draining
+              // its remaining capacity. The aged and priority phases reuse it.
+              const drainPhase = (where: SQL | undefined, orderBy: readonly SQL[]) =>
+                Effect.gen(function* () {
+                  while (cap.value > 0 && claimed.length < request.maxCount) {
+                    const take = Math.min(cap.value, request.maxCount - claimed.length)
+                    const candidates = yield* tx
+                      .select()
+                      .from(qffectJobs)
+                      .where(where)
+                      .orderBy(...orderBy)
+                      .limit(take)
+                      .for('update', { skipLocked: true })
 
-                if (candidates.length === 0) {
-                  break
-                }
+                    if (candidates.length === 0) {
+                      break
+                    }
 
-                // Expired leases whose attempts are exhausted fail here, as
-                // the single-claim path always did; they consume neither
-                // capacity nor a slot of `maxCount`.
-                const exhausted = candidates.filter(
-                  (candidate) => candidate.state === 'running' && candidate.attempt >= candidate.maxAttempts,
-                )
-                if (exhausted.length > 0) {
-                  const failure = yield* toStoredFailure(expiredLeaseFailure)
-                  yield* tx
-                    .update(qffectJobs)
-                    .set({
-                      ...clearClaim,
-                      state: 'failed',
-                      failedAt: toDbDate(request.now),
-                      failure,
-                    })
-                    .where(
-                      and(
-                        inArray(
-                          qffectJobs.jobId,
-                          exhausted.map((candidate) => candidate.jobId),
-                        ),
-                        eq(qffectJobs.state, 'running'),
-                        lte(qffectJobs.leaseExpiresAt, toDbDate(request.now)),
-                      ),
+                    // Expired leases whose attempts are exhausted fail here, as
+                    // the single-claim path always did; they consume neither
+                    // capacity nor a slot of `maxCount`.
+                    const exhausted = candidates.filter(
+                      (candidate) => candidate.state === 'running' && candidate.attempt >= candidate.maxAttempts,
                     )
-                }
-
-                // Fresh `queued` rows keep their attempt; expired `running`
-                // rows consume one on reclaim. Both flips share the lease
-                // fields, so the split is only over the attempt column.
-                const claimWith = {
-                  state: 'running',
-                  workerId: request.workerId,
-                  leaseToken: request.leaseToken,
-                  leaseExpiresAt: toDbDate(request.leaseExpiresAt),
-                  lastHeartbeatAt: toDbDate(request.now),
-                  failure: null,
-                } as const
-                const queuedIds = candidates
-                  .filter((candidate) => candidate.state === 'queued')
-                  .map((candidate) => candidate.jobId)
-                const expiredIds = candidates
-                  .filter((candidate) => candidate.state === 'running' && candidate.attempt < candidate.maxAttempts)
-                  .map((candidate) => candidate.jobId)
-                const rows = [
-                  ...(queuedIds.length > 0
-                    ? yield* tx
+                    if (exhausted.length > 0) {
+                      const failure = yield* toStoredFailure(expiredLeaseFailure)
+                      yield* tx
                         .update(qffectJobs)
-                        .set(claimWith)
-                        .where(inArray(qffectJobs.jobId, queuedIds))
-                        .returning()
-                    : []),
-                  ...(expiredIds.length > 0
-                    ? yield* tx
-                        .update(qffectJobs)
-                        .set({ ...claimWith, attempt: sql`${qffectJobs.attempt} + 1` })
-                        .where(inArray(qffectJobs.jobId, expiredIds))
-                        .returning()
-                    : []),
-                ]
+                        .set({
+                          ...clearClaim,
+                          state: 'failed',
+                          failedAt: toDbDate(request.now),
+                          failure,
+                        })
+                        .where(
+                          and(
+                            inArray(
+                              qffectJobs.jobId,
+                              exhausted.map((candidate) => candidate.jobId),
+                            ),
+                            eq(qffectJobs.state, 'running'),
+                            lte(qffectJobs.leaseExpiresAt, toDbDate(request.now)),
+                          ),
+                        )
+                    }
 
-                // `returning` order is unspecified; restore the claim order
-                // the candidate selection established.
-                const claimOrder = new Map(candidates.map((candidate, index) => [candidate.jobId, index] as const))
-                rows.sort((left, right) => (claimOrder.get(left.jobId) ?? 0) - (claimOrder.get(right.jobId) ?? 0))
-                for (const row of rows) {
-                  claimed.push(yield* decodeClaimedJob(row))
-                }
-                freeCapacity -= rows.length
+                    // Fresh `queued` rows keep their attempt; expired `running`
+                    // rows consume one on reclaim. Both flips share the lease
+                    // fields, so the split is only over the attempt column.
+                    const claimWith = {
+                      state: 'running',
+                      workerId: request.workerId,
+                      leaseToken: request.leaseToken,
+                      leaseExpiresAt: toDbDate(request.leaseExpiresAt),
+                      lastHeartbeatAt: toDbDate(request.now),
+                      failure: null,
+                    } as const
+                    const queuedIds = candidates
+                      .filter((candidate) => candidate.state === 'queued')
+                      .map((candidate) => candidate.jobId)
+                    const expiredIds = candidates
+                      .filter((candidate) => candidate.state === 'running' && candidate.attempt < candidate.maxAttempts)
+                      .map((candidate) => candidate.jobId)
+                    const rows = [
+                      ...(queuedIds.length > 0
+                        ? yield* tx
+                            .update(qffectJobs)
+                            .set(claimWith)
+                            .where(inArray(qffectJobs.jobId, queuedIds))
+                            .returning()
+                        : []),
+                      ...(expiredIds.length > 0
+                        ? yield* tx
+                            .update(qffectJobs)
+                            .set({ ...claimWith, attempt: sql`${qffectJobs.attempt} + 1` })
+                            .where(inArray(qffectJobs.jobId, expiredIds))
+                            .returning()
+                        : []),
+                    ]
 
-                if (candidates.length < take) {
-                  // The selection came up short, so nothing claimable is left
-                  // on this queue; a further iteration could only re-prove it.
-                  break
-                }
+                    // `returning` order is unspecified; restore the order the
+                    // candidate selection established.
+                    const candidateOrder = new Map(
+                      candidates.map((candidate, index) => [candidate.jobId, index] as const),
+                    )
+                    rows.sort(
+                      (left, right) => (candidateOrder.get(left.jobId) ?? 0) - (candidateOrder.get(right.jobId) ?? 0),
+                    )
+                    for (const row of rows) {
+                      claimed.push(yield* decodeClaimedJob(row))
+                    }
+                    cap.value -= rows.length
+
+                    if (candidates.length < take) {
+                      // The selection came up short, so nothing more matches
+                      // `where` on this queue; a further iteration only re-proves it.
+                      break
+                    }
+                  }
+                })
+
+              if (request.agedBefore === undefined) {
+                // No starvation override: one strict-priority drain (ADR-0023).
+                yield* drainPhase(claimable(queue), priorityOrder)
+              } else {
+                // ADR-0027: records claimable since at or before the cutoff
+                // drain oldest-first, then the rest in priority order. The two
+                // `run_at` filters partition the claimable set, so the phases
+                // never overlap and concatenate into the effective order.
+                const cutoff = toDbDate(request.agedBefore)
+                yield* drainPhase(and(claimable(queue), lte(qffectJobs.runAt, cutoff)), ageOrder)
+                yield* drainPhase(and(claimable(queue), gt(qffectJobs.runAt, cutoff)), priorityOrder)
               }
             }
 

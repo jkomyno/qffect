@@ -31,7 +31,7 @@ The name comes from `q` already sounding like "queue" in English; spelling out `
 - Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`).
 - Storage behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, and versioned migrations for durability.
 - Idempotent enqueue with keys scoped per job name (deduplicating while the original record is retained), plus delayed jobs.
-- Job priorities: a signed integer per record where smaller claims earlier (default `0`), declared on the job contract or per enqueue and persisted at enqueue time.
+- Job priorities: a signed integer per record where smaller claims earlier (default `0`), declared on the job contract or per enqueue and persisted at enqueue time, with a starvation threshold (default five minutes) that bounds how long priority can hold a record back.
 - Bounded terminal retention: completed and failed records are pruned by age and a count backstop on a worker maintenance cadence, so the queue table does not grow forever.
 - Runtime policies resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
 - ESM-only, three entrypoints (`qffect`, `qffect/memory`, `qffect/postgres`).

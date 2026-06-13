@@ -13,7 +13,12 @@ import {
 import type { StoredJobRecord } from 'src'
 import { QffectStoragePostgres } from 'src/postgres'
 import { migrate } from 'src/postgres/migrations'
-import { claimsInPriorityOrder, expiredLeasesCompeteInClaimOrder } from '../claim-order-contract'
+import {
+  agedExpiredLeasesClaimFirst,
+  claimsAgedRecordsFirst,
+  claimsInPriorityOrder,
+  expiredLeasesCompeteInClaimOrder,
+} from '../claim-order-contract'
 import { enqueueBatchIsAtomic, enqueueBatchIsPositionalAndDeduplicates } from '../enqueue-batch-contract'
 
 const databaseUrl =
@@ -130,7 +135,7 @@ describe('QffectStoragePostgres', () => {
         order by version
       `
 
-      assert.deepStrictEqual(versions, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }])
+      assert.deepStrictEqual(versions, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }])
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -173,6 +178,14 @@ describe('QffectStoragePostgres', () => {
 
   it.effect('lets expired-lease records compete with queued records in the same claim order', () =>
     expiredLeasesCompeteInClaimOrder.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('claims aged records first, oldest-first, ahead of higher priorities (ADR-0027)', () =>
+    claimsAgedRecordsFirst.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('interleaves aged expired-lease records with aged queued records oldest-first (ADR-0027)', () =>
+    agedExpiredLeasesClaimFirst.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('enqueueBatch returns positional results and deduplicates per name', () =>

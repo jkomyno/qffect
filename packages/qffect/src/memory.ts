@@ -251,29 +251,35 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
             claimed.push(claimedRecord)
           }
 
-          for (const queue of queues) {
-            let remaining = capacity.get(queue.name) ?? 0
-            const expired = (expiredByQueue.get(queue.name) ?? []).toSorted(claimOrder)
-            const index = claimIndexFor(queue.name)
+          // One drain of a (queued heap source, pre-sorted expired source)
+          // pair: claim in the merge of the two by `order` until the queue's
+          // capacity or `maxCount` runs out. An expired lease whose attempts
+          // are exhausted fails in place, consuming neither capacity nor a slot
+          // of `maxCount`. `cap` is a holder so the two starvation phases below
+          // share one queue capacity across calls.
+          const drainSource = (
+            cap: { value: number },
+            peekHeap: () => StoredJobRecord | undefined,
+            popHeap: () => void,
+            expired: readonly StoredJobRecord[],
+            order: Order.Order<StoredJobRecord>,
+          ): void => {
             let expiredAt = 0
-
-            while (remaining > 0 && claimed.length < request.maxCount) {
-              const queuedNext = index.peekFirst(isDue)
+            while (cap.value > 0 && claimed.length < request.maxCount) {
+              const heapNext = peekHeap()
               const expiredNext = expired[expiredAt]
               const candidate =
-                queuedNext !== undefined && (expiredNext === undefined || claimOrder(queuedNext, expiredNext) <= 0)
-                  ? queuedNext
+                heapNext !== undefined && (expiredNext === undefined || order(heapNext, expiredNext) <= 0)
+                  ? heapNext
                   : expiredNext
               if (candidate === undefined) {
                 break
               }
-              if (candidate === queuedNext) {
-                index.popFirst(isDue)
+              if (candidate === heapNext) {
+                popHeap()
               } else {
                 expiredAt += 1
                 if (candidate.attempt >= candidate.maxAttempts) {
-                  // Expired leases whose attempts are exhausted fail here;
-                  // they consume neither capacity nor a slot of `maxCount`.
                   setRecord({
                     ...clearClaim(candidate),
                     state: 'failed',
@@ -284,8 +290,52 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
                 }
               }
               claim(candidate)
-              remaining -= 1
+              cap.value -= 1
             }
+          }
+
+          const agedBefore = request.agedBefore
+          for (const queue of queues) {
+            const cap = { value: capacity.get(queue.name) ?? 0 }
+            const index = claimIndexFor(queue.name)
+            const expired = expiredByQueue.get(queue.name) ?? []
+
+            if (agedBefore === undefined) {
+              // No starvation override: one strict-priority drain, the queued
+              // index and the expired leases competing in `claimOrder`
+              // (ADR-0023).
+              drainSource(
+                cap,
+                () => index.peekFirst(isDue),
+                () => index.popFirst(isDue),
+                expired.toSorted(claimOrder),
+                claimOrder,
+              )
+              continue
+            }
+
+            // ADR-0027: records waiting since at or before `agedBefore` claim
+            // first, oldest-first across every priority bucket, then the rest in
+            // strict priority order. The aged predicate is downward-closed in
+            // the in-bucket `runAt` order, so `popMin` skips whole buckets just
+            // as the due walk does, and every aged record leaves both sources in
+            // the first phase — so `isDue` in the second only matches
+            // not-yet-aged records.
+            const isAged = (record: StoredJobRecord): boolean => DateTime.Order(record.runAt, agedBefore) <= 0
+            drainSource(
+              cap,
+              () => index.peekMin(isAged),
+              () => index.popMin(isAged),
+              expired.filter(isAged).toSorted(earliestDueFirst),
+              earliestDueFirst,
+            )
+            drainSource(
+              cap,
+              () => index.peekFirst(isDue),
+              () => index.popFirst(isDue),
+              expired.filter((record) => !isAged(record)).toSorted(claimOrder),
+              claimOrder,
+            )
           }
 
           return claimed

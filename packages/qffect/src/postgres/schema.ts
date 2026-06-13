@@ -43,6 +43,9 @@ export const qffectJobs = pgTable(
       jobs.runAt,
       jobs.enqueuedAt,
     ),
+    // ADR-0027: serves the run-at-ordered aged phase of the claim, which the
+    // priority-first index above cannot produce without a sort.
+    index('qffect_jobs_claim_queue_age_idx').on(jobs.queueName, jobs.state, jobs.runAt, jobs.enqueuedAt),
     index('qffect_jobs_claim_lease_idx').on(jobs.queueName, jobs.state, jobs.leaseExpiresAt),
     index('qffect_jobs_completed_retention_idx')
       .on(jobs.completedAt, jobs.jobId)
@@ -207,6 +210,19 @@ $qffect$`,
       `drop index if exists qffect_jobs_claim_queue_due_idx`,
     ],
   },
+  {
+    version: 5,
+    description: 'add the run-at claim index for the priority starvation override',
+    statements: [
+      // ADR-0027: the aged phase of the claim selects due records ordered by
+      // run_at, which the priority-aware claim index cannot serve without a
+      // sort, and the aged population is the whole queued backlog. This index
+      // serves it — the same shape version 4 dropped, now earning its keep for
+      // a different query.
+      `create index if not exists qffect_jobs_claim_queue_age_idx
+  on qffect_jobs (queue_name, state, run_at, enqueued_at)`,
+    ],
+  },
 ]
 
 /**
@@ -218,6 +234,7 @@ export const requiredRelations: readonly string[] = [
   'qffect_jobs',
   'qffect_jobs_job_name_idempotency_key_unique',
   'qffect_jobs_claim_queue_priority_due_idx',
+  'qffect_jobs_claim_queue_age_idx',
   'qffect_jobs_claim_lease_idx',
   'qffect_jobs_completed_retention_idx',
   'qffect_jobs_failed_retention_idx',

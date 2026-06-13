@@ -17,6 +17,7 @@ export interface QffectRuntimePolicy {
   readonly pollInterval: Duration.Duration
   readonly leaseDuration: Duration.Duration
   readonly heartbeatInterval: Duration.Duration
+  readonly priorityStarvationThreshold: Duration.Duration | 'unbounded'
   readonly retentionCompletedMaxAge: Duration.Duration | 'unbounded'
   readonly retentionCompletedMaxCount: number | 'unbounded'
   readonly retentionFailedMaxAge: Duration.Duration | 'unbounded'
@@ -69,6 +70,10 @@ const defaults: QffectRuntimePolicy = {
   pollInterval: Duration.seconds(1),
   leaseDuration: Duration.seconds(30),
   heartbeatInterval: Duration.seconds(10),
+  // ADR-0027: bounded by default, like retention (ADR-0018). Five minutes is
+  // the worst-case wait a record can suffer behind higher priorities before
+  // the override claims it; `'unbounded'` restores ADR-0023's strict order.
+  priorityStarvationThreshold: Duration.minutes(5),
   // ADR-0018: the production posture is bounded by both age and count.
   // Ages are the operative knobs (failures stay inspectable longer than
   // successes); counts are deliberately large emergency backstops.
@@ -140,6 +145,20 @@ export const QffectHeartbeatInterval: Context.Reference<Duration.Duration> = Con
   'qffect/HeartbeatInterval',
   { defaultValue: () => defaults.heartbeatInterval },
 )
+
+/**
+ * How long a claimable record may wait behind higher-priority work before the
+ * starvation override claims it ahead of not-yet-aged records, oldest-first
+ * (ADR-0027). `'unbounded'` disables the override and restores ADR-0023's
+ * strict `(priority, runAt, enqueuedAt, jobId)` order. Override with
+ * `Layer.succeed(QffectPriorityStarvationThreshold, ...)` or
+ * `Effect.provideService`.
+ */
+export const QffectPriorityStarvationThreshold: Context.Reference<Duration.Duration | 'unbounded'> = Context.Reference<
+  Duration.Duration | 'unbounded'
+>('qffect/PriorityStarvationThreshold', {
+  defaultValue: () => defaults.priorityStarvationThreshold,
+})
 
 /**
  * Terminal retention bounds for completed and failed records. Override with
@@ -265,6 +284,9 @@ const RuntimePolicyConfig: Config.Config<QffectRuntimePolicy> = Config.all({
   heartbeatInterval: Config.schema(PositiveDuration, 'HEARTBEAT_INTERVAL').pipe(
     Config.withDefault(defaults.heartbeatInterval),
   ),
+  priorityStarvationThreshold: Config.schema(PositiveDurationOrUnbounded, 'PRIORITY_STARVATION_THRESHOLD').pipe(
+    Config.withDefault(defaults.priorityStarvationThreshold),
+  ),
   retentionCompletedMaxAge: Config.schema(PositiveDurationOrUnbounded, 'RETENTION_COMPLETED_MAX_AGE').pipe(
     Config.withDefault(defaults.retentionCompletedMaxAge),
   ),
@@ -350,6 +372,7 @@ const resolvePolicyLayer = Effect.gen(function* () {
     Layer.succeed(QffectPollInterval, policy.pollInterval),
     Layer.succeed(QffectLeaseDuration, policy.leaseDuration),
     Layer.succeed(QffectHeartbeatInterval, policy.heartbeatInterval),
+    Layer.succeed(QffectPriorityStarvationThreshold, policy.priorityStarvationThreshold),
     Layer.succeed(QffectTerminalRetentionPolicy, {
       completed: { maxAge: policy.retentionCompletedMaxAge, maxCount: policy.retentionCompletedMaxCount },
       failed: { maxAge: policy.retentionFailedMaxAge, maxCount: policy.retentionFailedMaxCount },
