@@ -1,0 +1,36 @@
+name: 💡 Feature request
+description: Propose a new capability or change to qffect
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        qffect keeps a deliberately small surface. Changes to the public API, runtime semantics, the storage port, or migration posture are worked out in an [ADR](https://github.com/jkomyno/qffect/tree/main/docs/adrs) before implementation, so start from the problem rather than a specific API.
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Preflight
+      options:
+        - label: I searched existing issues and ADRs and this has not been proposed.
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to do, and what makes it hard or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How might qffect address this? Sketch the shape if you have one in mind.
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you've tried, or other approaches you weighed (including solving it in userland).
+    validations:
+      required: false

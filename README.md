@@ -45,7 +45,9 @@ The name comes from `q` already sounding like "queue" in English; spelling out `
 Install, define a job, and run a worker against the in-memory adapter:
 
 ```sh
-pnpm add qffect effect
+# effect is a required peer dependency; the Effect v4 line ships on the `beta`
+# dist-tag, so a bare `effect` would install the incompatible v3.
+pnpm add qffect effect@beta
 ```
 
 ```ts
@@ -92,13 +94,12 @@ Effect.runPromise(program.pipe(Effect.provide(AppLayer)))
 - [`packages/qffect`](packages/qffect): the published package; queue definitions, runtime service, in-memory storage adapter, and PostgreSQL storage adapter.
 - [`packages/examples`](packages/examples): private workspace package with example job definitions, a runnable demo, and integration tests.
 - [`COMPARISON.md`](./COMPARISON.md): feature comparison against other TypeScript queue libraries.
-- [`docs/adrs`](docs/adrs): architecture decision records, from the high-level Effect API (ADR-0007) to runtime policies through Effect Config (ADR-0012).
 - [`docs/vendoring.md`](docs/vendoring.md): provenance and refresh process for the vendored references.
 - `vendor/effect`, `vendor/drizzle-orm`: read-only source references for the pinned dependency versions, kept as git submodules. A plain clone skips them; they are never imported.
 
 ## Development
 
-This repo is pinned to Node.js 24.13.0 (`.nvmrc`) and `pnpm@11.3.0`:
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contributor guide. This repo is pinned to Node.js 24.13.0 (`.nvmrc`) and `pnpm@11.3.0`:
 
 ```sh
 corepack enable
@@ -134,7 +135,7 @@ pnpm demo:queue
 
 1. Why pin an Effect v4 beta?
 
-qffect is written against the v4 generation of the Schema, Config, and Context APIs (`Schema.TaggedErrorClass`, `Context.Reference`, `Config.schema` as v4 shapes them). Building on v3 today would have meant rewriting those surfaces when v4 lands, so I chose to track the beta and absorb small breakages as they come. The pin is exact and bumps are deliberate; [ADR-0002](docs/adrs/ADR-0002-adopt-effect-v4-beta.md) records the tradeoff.
+qffect is written against the v4 generation of the Schema, Config, and Context APIs (`Schema.TaggedErrorClass`, `Context.Reference`, `Config.schema` as v4 shapes them). Building on v3 today would have meant rewriting those surfaces when v4 lands, so I chose to track the beta and absorb small breakages as they come. The pin is exact and bumps are deliberate.
 
 2. What are the `vendor/` submodules for?
 

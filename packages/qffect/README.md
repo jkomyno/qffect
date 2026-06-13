@@ -177,7 +177,7 @@ The contract:
 - Concurrency is counted in records, not handler calls: a batch of 20 jobs consumes 20 queue slots and 20 worker slots. `maxSize` is an execution shape, not a way around durable capacity.
 - Heartbeats cover every record in a running call. If any of them reports a stale claim, the whole call is treated as lost: the handler is interrupted, still-owned records are released, and every record surfaces as `job.lost` — a worker that lost part of a batch must not keep applying side effects for the rest.
 
-Batch handlers emit the same per-record lifecycle events as individual handlers, so the worker stream stays the single inspection surface. The decision is recorded in [ADR-0020](https://github.com/jkomyno/qffect/blob/main/docs/adrs/ADR-0020-add-durable-batch-handlers.md).
+Batch handlers emit the same per-record lifecycle events as individual handlers, so the worker stream stays the single inspection surface.
 
 ### Producers and workers
 
@@ -276,8 +276,6 @@ const EmbedChunkHandler = defineBatchHandler(EmbedChunk, { maxSize: 16, timeout:
 )
 ```
 
-The decision is recorded in [ADR-0025](https://github.com/jkomyno/qffect/blob/main/docs/adrs/ADR-0025-add-per-job-execution-timeouts.md).
-
 ## Idempotency
 
 Pass `{ idempotency: { key } }` to `enqueue` to dedupe work. Keys are scoped per job name, so two different jobs can share the same key without colliding. The result tells you what happened:
@@ -297,6 +295,30 @@ const enqueueOnce = Effect.gen(function* () {
 ```
 
 A key deduplicates **while the original job record is retained**: terminal records are subject to the [retention policy](#terminal-record-retention) below, and once the record is pruned the key may be used again. A duplicate enqueued before pruning reports `idempotent`; one enqueued after starts a fresh job.
+
+## Recurring jobs
+
+qffect has no built-in scheduler, and that is a drawn boundary, not a missing feature. Recurrence decides _when_ to enqueue; qffect owns everything _downstream_ of an enqueue — validation, idempotency, retry snapshots, leases, events, retention. So the timer stays in the layer that already answers "what runs on a cadence" — a systemd timer, a Kubernetes `CronJob`, a scheduled GitHub Action, or an Effect `Schedule.cron` in a dedicated fiber — and it calls `enqueue` on each tick.
+
+The one genuinely queue-aware concern is firing exactly once per occurrence even when triggers overlap, and [idempotency](#idempotency) already supplies it: stamp the occurrence into the key, and a double-fire collapses to a no-op, exactly as a built-in scheduler would.
+
+```ts
+import { Effect } from 'effect'
+import { Qffect } from 'qffect'
+
+// Your platform timer calls this once per occurrence, passing its own
+// occurrence stamp (e.g. an ISO date for a nightly job). Occurrence-keyed
+// idempotency makes a double-fire from overlapping triggers a no-op.
+const fireOccurrence = (occurrence: string) =>
+  Effect.gen(function* () {
+    const qffect = yield* Qffect
+    yield* qffect.enqueue(NightlyReindex, input, {
+      idempotency: { key: `nightly-reindex:${occurrence}` },
+    })
+  })
+```
+
+This keeps "what recurs in this system" in the platform layer that already runs timers, and keeps qffect's durable core focused on the queue semantics that are hard to get right — claims, leases, retries, idempotency, retention.
 
 ## Batch enqueue
 

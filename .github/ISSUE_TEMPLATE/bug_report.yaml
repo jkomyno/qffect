@@ -1,0 +1,71 @@
+name: 🐛 Bug report
+description: Report a defect in qffect
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug. A minimal, runnable reproduction is the single most useful thing you can include.
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Preflight
+      options:
+        - label: I searched existing issues and this has not been reported.
+          required: true
+        - label: I am using a supported dependency range (`effect@beta`, and `drizzle-orm@rc4` + `@effect/sql-pg@beta` for the PostgreSQL adapter).
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug, including what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: The smallest job, handler, and enqueue/worker setup that triggers the bug. Link a repo or gist for anything non-trivial.
+      render: ts
+    validations:
+      required: true
+  - type: dropdown
+    id: adapter
+    attributes:
+      label: Storage adapter
+      options:
+        - Memory (qffect/memory)
+        - PostgreSQL (qffect/postgres)
+        - Custom adapter
+    validations:
+      required: true
+  - type: input
+    id: qffect-version
+    attributes:
+      label: qffect version
+      placeholder: e.g. 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: effect-version
+    attributes:
+      label: effect version
+      placeholder: e.g. 4.0.0-beta.78
+    validations:
+      required: true
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js version
+      placeholder: e.g. 24.13.0
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or output
+      description: Relevant error messages, stack traces, or worker events. This will be rendered as code, so no backticks needed.
+      render: shell
+    validations:
+      required: false

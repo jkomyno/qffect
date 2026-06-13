@@ -5,7 +5,7 @@ This directory stores architecture decision records for `qffect`.
 The format is a trimmed MADR style:
 
 - Title: `ADR-NNNN: Short decision title`.
-- Status: `Proposed`, `Accepted`, or `Superseded`.
+- Status: `Proposed`, `Accepted`, `Rejected`, or `Superseded`.
 - Context: the problem and constraints.
 - Decision: the chosen direction.
 - Consequences: tradeoffs and follow-up obligations.
@@ -16,8 +16,10 @@ An ADR is never deleted: it records why the system is the way it is, including
 decisions later reversed. When a newer ADR changes part of an earlier one, the
 newer ADR declares `Amends:` and the earlier one's Status line gains an
 "amended by" pointer; the "Amended by" column below mirrors those pointers, so
-an ADR with an empty cell is current as written. A decision replaced wholesale
-would be marked `Superseded` instead — none is today.
+an ADR with an empty cell is current as written. A proposal that was explored
+and declined is marked `Rejected` and kept for its rationale (ADR-0026); a
+decision replaced wholesale would be marked `Superseded` instead — none is
+today.
 
 ## Index
 
@@ -48,4 +50,4 @@ would be marked `Superseded` instead — none is today.
 | [ADR-0023](./ADR-0023-add-job-priorities.md)                               | Accepted | Add job priorities                                                 |                                          |
 | [ADR-0024](./ADR-0024-add-batch-enqueue.md)                                | Accepted | Add batch enqueue                                                  |                                          |
 | [ADR-0025](./ADR-0025-add-per-job-execution-timeouts.md)                   | Accepted | Add per-job execution timeouts                                     |                                          |
-| [ADR-0026](./ADR-0026-add-recurring-schedules.md)                          | Proposed | Add recurring schedules                                            |                                          |
+| [ADR-0026](./ADR-0026-add-recurring-schedules.md)                          | Rejected | Recurring schedules stay in userland                               |                                          |
