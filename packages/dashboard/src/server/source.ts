@@ -10,7 +10,9 @@ import {
 } from 'qffect'
 import {
   QffectStoragePostgres,
+  type QffectPostgresDeleteTerminalJobResult,
   type QffectPostgresInspectedJob,
+  type QffectPostgresReplayTerminalJobResult,
   type QffectPostgresSchemaStatus,
 } from 'qffect/postgres'
 import {
@@ -36,7 +38,7 @@ import {
   startDemoLongRunningJob,
 } from './demo-source'
 
-interface DashboardSource {
+export interface DashboardSource {
   readonly readSnapshot: () => Promise<DashboardSnapshot>
   readonly pauseQueue: (queueName: string) => Promise<DashboardControlResult>
   readonly resumeQueue: (queueName: string) => Promise<DashboardControlResult>
@@ -49,6 +51,38 @@ interface DashboardSource {
   readonly setWorkerRunning: (workerRunning: boolean) => Promise<DashboardControlResult>
   readonly reset: () => Promise<DashboardControlResult>
 }
+
+type PostgresRunStorage = <A, E>(
+  effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>,
+) => Promise<A>
+
+type PostgresControlSnapshotEffect = (
+  prune?: PruneStorageResult,
+) => Effect.Effect<DashboardSnapshot, unknown, QffectStorage | Pg.PgClient>
+
+interface PostgresAdminEffects {
+  readonly inspectSchemaStatus: () => Effect.Effect<QffectPostgresSchemaStatus, unknown, Pg.PgClient>
+  readonly replayTerminalJob: (
+    jobId: string,
+  ) => Effect.Effect<QffectPostgresReplayTerminalJobResult, unknown, Pg.PgClient | QffectIdGenerator>
+  readonly deleteTerminalJob: (
+    jobId: string,
+  ) => Effect.Effect<QffectPostgresDeleteTerminalJobResult, unknown, Pg.PgClient>
+}
+
+const postgresAdminEffects: PostgresAdminEffects = {
+  inspectSchemaStatus: () => QffectStoragePostgres.inspectSchemaStatus(),
+  replayTerminalJob: (jobId) => QffectStoragePostgres.replayTerminalJob({ jobId }),
+  deleteTerminalJob: (jobId) => QffectStoragePostgres.deleteTerminalJob({ jobId }),
+}
+
+const makePostgresControlSnapshotEffect =
+  (adminEffects: PostgresAdminEffects): PostgresControlSnapshotEffect =>
+  (prune?: PruneStorageResult) =>
+    Effect.gen(function* () {
+      const schema = yield* adminEffects.inspectSchemaStatus()
+      return yield* readPostgresStorageSnapshotEffect(schema, prune)
+    })
 
 const demoCapabilities: DashboardControlCapabilities = {
   pauseResume: true,
@@ -504,24 +538,29 @@ const qffectLayerForQueues = (
   }).pipe(Layer.provide(Layer.succeed(QffectStorage, storage)))
 
 const withPostgresControlSnapshot = Effect.fn('QffectDashboard.withPostgresControlSnapshot')(function* (
+  readControlSnapshot: PostgresControlSnapshotEffect,
   result: { readonly ok: boolean; readonly message: string },
   prune?: PruneStorageResult,
 ): Effect.fn.Return<DashboardControlResult, unknown, QffectStorage | Pg.PgClient> {
-  const schema = yield* QffectStoragePostgres.inspectSchemaStatus()
   return {
     ...result,
-    snapshot: yield* readPostgresStorageSnapshotEffect(schema, prune),
+    snapshot: yield* readControlSnapshot(prune),
   }
 })
 
-const postgresSource: DashboardSource = {
-  readSnapshot: () => readPostgresSnapshot(),
+export const makePostgresSourceForTest = (
+  runStorage: PostgresRunStorage,
+  readSnapshot: (prune?: PruneStorageResult) => Promise<DashboardSnapshot>,
+  adminEffects: PostgresAdminEffects = postgresAdminEffects,
+  readControlSnapshot: PostgresControlSnapshotEffect = makePostgresControlSnapshotEffect(adminEffects),
+): DashboardSource => ({
+  readSnapshot: () => readSnapshot(),
   pauseQueue: async (queueName) => {
-    const readOnly = await guardReadOnly(readPostgresSnapshot)
+    const readOnly = await guardReadOnly(readSnapshot)
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgresStorage(
+    return runStorage(
       Effect.gen(function* () {
         const storage = yield* QffectStorage
         const now = yield* DateTime.now
@@ -535,16 +574,16 @@ const postgresSource: DashboardSource = {
           Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))),
           Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
         )
-        return yield* withPostgresControlSnapshot(result)
+        return yield* withPostgresControlSnapshot(readControlSnapshot, result)
       }),
     )
   },
   resumeQueue: async (queueName) => {
-    const readOnly = await guardReadOnly(readPostgresSnapshot)
+    const readOnly = await guardReadOnly(readSnapshot)
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgresStorage(
+    return runStorage(
       Effect.gen(function* () {
         const storage = yield* QffectStorage
         const now = yield* DateTime.now
@@ -558,18 +597,18 @@ const postgresSource: DashboardSource = {
           Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))),
           Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
         )
-        return yield* withPostgresControlSnapshot(result)
+        return yield* withPostgresControlSnapshot(readControlSnapshot, result)
       }),
     )
   },
   replayJob: async (jobId) => {
-    const readOnly = await guardReadOnly(readPostgresSnapshot)
+    const readOnly = await guardReadOnly(readSnapshot)
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgresStorage(
+    return runStorage(
       Effect.gen(function* () {
-        const replay = yield* QffectStoragePostgres.replayTerminalJob({ jobId })
+        const replay = yield* adminEffects.replayTerminalJob(jobId)
         const result =
           replay.outcome === 'replayed'
             ? { ok: true, message: `Replayed ${jobId} as ${replay.jobId}.` }
@@ -578,34 +617,34 @@ const postgresSource: DashboardSource = {
               : replay.outcome === 'not-terminal'
                 ? { ok: false, message: `${jobId} is not terminal and cannot be replayed.` }
                 : { ok: false, message: `${jobId} was not found.` }
-        return yield* withPostgresControlSnapshot(result)
+        return yield* withPostgresControlSnapshot(readControlSnapshot, result)
       }),
     )
   },
   deleteTerminalJob: async (jobId) => {
-    const readOnly = await guardReadOnly(readPostgresSnapshot)
+    const readOnly = await guardReadOnly(readSnapshot)
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgresStorage(
+    return runStorage(
       Effect.gen(function* () {
-        const deleted = yield* QffectStoragePostgres.deleteTerminalJob({ jobId })
+        const deleted = yield* adminEffects.deleteTerminalJob(jobId)
         const result =
           deleted.outcome === 'deleted'
             ? { ok: true, message: `Deleted terminal ${deleted.state} job ${jobId}.` }
             : deleted.outcome === 'not-terminal'
               ? { ok: false, message: `${jobId} is not terminal and cannot be deleted.` }
               : { ok: false, message: `${jobId} was not found.` }
-        return yield* withPostgresControlSnapshot(result)
+        return yield* withPostgresControlSnapshot(readControlSnapshot, result)
       }),
     )
   },
   pruneTerminalRecords: async () => {
-    const readOnly = await guardReadOnly(readPostgresSnapshot)
+    const readOnly = await guardReadOnly(readSnapshot)
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgresStorage(
+    return runStorage(
       Effect.gen(function* () {
         const storage = yield* QffectStorage
         const now = yield* DateTime.now
@@ -615,6 +654,7 @@ const postgresSource: DashboardSource = {
           return yield* qffect.pruneTerminalRecords
         }).pipe(Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))))
         return yield* withPostgresControlSnapshot(
+          readControlSnapshot,
           {
             ok: true,
             message: `Pruned ${pruned.deletedCompleted} completed and ${pruned.deletedFailed} failed records.`,
@@ -624,14 +664,15 @@ const postgresSource: DashboardSource = {
       }),
     )
   },
-  enqueueBurst: () => unsupported('Demo burst enqueue is not available in PostgreSQL mode.', readPostgresSnapshot),
-  injectFailures: () => unsupported('Failure injection is not available in PostgreSQL mode.', readPostgresSnapshot),
-  startLongRunningJob: () =>
-    unsupported('Long-running demo jobs are not available in PostgreSQL mode.', readPostgresSnapshot),
+  enqueueBurst: () => unsupported('Demo burst enqueue is not available in PostgreSQL mode.', readSnapshot),
+  injectFailures: () => unsupported('Failure injection is not available in PostgreSQL mode.', readSnapshot),
+  startLongRunningJob: () => unsupported('Long-running demo jobs are not available in PostgreSQL mode.', readSnapshot),
   setWorkerRunning: () =>
-    unsupported('Worker start/stop is not controlled by the dashboard in PostgreSQL mode.', readPostgresSnapshot),
-  reset: () => unsupported('Reset is not available in PostgreSQL mode.', readPostgresSnapshot),
-}
+    unsupported('Worker start/stop is not controlled by the dashboard in PostgreSQL mode.', readSnapshot),
+  reset: () => unsupported('Reset is not available in PostgreSQL mode.', readSnapshot),
+})
+
+const postgresSource: DashboardSource = makePostgresSourceForTest(runWithPostgresStorage, readPostgresSnapshot)
 
 const demoSource: DashboardSource = {
   readSnapshot: async () => readDemoSnapshotWithPolicy(),
