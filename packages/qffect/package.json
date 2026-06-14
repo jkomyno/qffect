@@ -33,6 +33,7 @@
     "node": ">=24"
   },
   "files": [
+    "CHANGELOG.md",
     "build",
     "src"
   ],

@@ -38,6 +38,7 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "catalog:",
+    "@changesets/changelog-github": "catalog:",
     "@changesets/cli": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
