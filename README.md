@@ -116,6 +116,13 @@ pnpm test
 pnpm build
 ```
 
+Local benchmarks are opt-in and write an ignored JSON report to
+`bench-results/qffect.json`:
+
+```sh
+pnpm bench
+```
+
 Integration tests run against PostgreSQL 17, both locally and in CI:
 
 ```sh

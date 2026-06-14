@@ -15,8 +15,12 @@
     "typecheck": {
       "dependsOn": ["^typecheck"]
     },
-    "bench": {},
-    "bench:watch": {},
+    "bench": {
+      "cache": false
+    },
+    "bench:watch": {
+      "cache": false
+    },
     "clean": {
       "cache": false
     }

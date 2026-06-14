@@ -5,7 +5,7 @@
     "node": true,
     "vitest": true,
   },
-  "ignorePatterns": ["**/node_modules", "**/build", "**/dist", "**/.turbo", "public", "vendor/**"],
+  "ignorePatterns": ["**/node_modules", "**/build", "**/dist", "**/.turbo", "bench-results", "public", "vendor/**"],
   "categories": {
     "correctness": "error",
     "suspicious": "error",

@@ -49,6 +49,12 @@ pnpm build
 The default `pnpm test` run is hermetic and works offline: the example jobs
 exercise the queue pipeline against an in-process HTTP fixture.
 
+### Benchmarks
+
+`pnpm bench` runs the local Vitest/Tinybench harness and writes
+`bench-results/qffect.json`. Benchmarks are useful before performance work but
+are not part of the default CI checks.
+
 ### Integration tests
 
 The PostgreSQL suite runs against PostgreSQL 17, both locally and in CI:

@@ -558,9 +558,13 @@ qffect lives in a [pnpm monorepo](https://github.com/jkomyno/qffect). Useful pac
 ```sh
 pnpm --filter qffect typecheck
 pnpm --filter qffect test
+pnpm --filter qffect bench
 docker compose up -d --wait postgres && pnpm --filter qffect test:integration
 pnpm --filter qffect build
 ```
+
+Benchmark JSON output is written to the repository-level `bench-results/`
+directory, which is intentionally ignored.
 
 ## License
 

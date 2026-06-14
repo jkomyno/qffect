@@ -1,6 +1,6 @@
 {
   "extends": "../../tsconfig.test.json",
-  "include": ["src", "__tests__"],
+  "include": ["src", "__tests__", "bench"],
   "compilerOptions": {
     "noEmit": true,
     "composite": false

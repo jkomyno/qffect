@@ -135,6 +135,7 @@ lib-cov
 
 # Coverage directory used by tools like istanbul
 coverage
+bench-results
 *.lcov
 
 # nyc test coverage
