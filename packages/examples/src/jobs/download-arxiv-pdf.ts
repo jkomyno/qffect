@@ -130,7 +130,7 @@ export const arxivPdfUrlFromAbsUrl: (arxivUrl: string) => Effect.Effect<ArxivPdf
 })
 
 export const pdfFilePathForArxivId = (arxivId: string, outputDirectory: string = defaultPdfDirectory): string =>
-  join(outputDirectory, `${arxivId}.pdf`)
+  join(outputDirectory, `${encodeURIComponent(arxivId)}.pdf`)
 
 export const downloadPdf: (
   input: PdfDownloadInput,

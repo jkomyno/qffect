@@ -1,6 +1,12 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
-import { arxivPdfUrlFromAbsUrl, DEFAULT_ARXIV_ID, DEFAULT_ARXIV_URL } from 'src/jobs/download-arxiv-pdf'
+import { basename, dirname, join } from 'node:path'
+import {
+  arxivPdfUrlFromAbsUrl,
+  DEFAULT_ARXIV_ID,
+  DEFAULT_ARXIV_URL,
+  pdfFilePathForArxivId,
+} from 'src/jobs/download-arxiv-pdf'
 
 describe('arxivPdfUrlFromAbsUrl', () => {
   it.effect('derives the PDF URL from an abstract URL', () =>
@@ -8,6 +14,14 @@ describe('arxivPdfUrlFromAbsUrl', () => {
       const location = yield* arxivPdfUrlFromAbsUrl(DEFAULT_ARXIV_URL)
       assert.strictEqual(location.arxivId, DEFAULT_ARXIV_ID)
       assert.strictEqual(location.pdfUrl, `https://arxiv.org/pdf/${DEFAULT_ARXIV_ID}`)
+    }),
+  )
+
+  it.effect('derives the PDF URL from a legacy abstract URL', () =>
+    Effect.gen(function* () {
+      const location = yield* arxivPdfUrlFromAbsUrl('https://arxiv.org/abs/hep-th/9901001')
+      assert.strictEqual(location.arxivId, 'hep-th/9901001')
+      assert.strictEqual(location.pdfUrl, 'https://arxiv.org/pdf/hep-th/9901001')
     }),
   )
 
@@ -50,4 +64,13 @@ describe('arxivPdfUrlFromAbsUrl', () => {
       assert.strictEqual(error.message, 'Expected an arXiv identifier after /abs/')
     }),
   )
+})
+
+describe('pdfFilePathForArxivId', () => {
+  it('encodes legacy arXiv ids as one filename segment', () => {
+    const outputDirectory = join('tmp', 'pdf')
+    const filePath = pdfFilePathForArxivId('hep-th/9901001', outputDirectory)
+    assert.strictEqual(dirname(filePath), outputDirectory)
+    assert.strictEqual(basename(filePath), 'hep-th%2F9901001.pdf')
+  })
 })
