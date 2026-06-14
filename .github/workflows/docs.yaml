@@ -1,0 +1,40 @@
+name: '  📝 Docs Workflow'
+
+on:
+  pull_request:
+    paths:
+      - '*.md'
+      - 'docs/**'
+      - 'packages/*/README.md'
+      - 'LICENSE'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+  workflow_dispatch:
+
+concurrency:
+  group: docs-${{ github.ref }}-1
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+
+    name: 'Docs: ubuntu-latest'
+
+    steps:
+      - name: Prepare git
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+      - name: '💽️ Setup (Node.js)'
+        uses: ./.github/actions/setup-node
+
+      - name: '🚨 Lint docs and repo guidance'
+        run: pnpm lint:ci

@@ -89,6 +89,9 @@ pnpm test
 pnpm build
 ```
 
+Documentation-only PR paths skipped by the main build workflow are covered by
+`.github/workflows/docs.yaml`, which runs `pnpm lint:ci`.
+
 ## Decision Principles
 
 ### How to decide what to do
