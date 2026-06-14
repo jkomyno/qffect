@@ -25,6 +25,7 @@ describe('QffectStoragePostgres.migrations', () => {
         { version: 4, checksum: 'e43171d70d5743f7b4ad50d9446e048c316d4f8df1b27509e684a4a7ef86f8dd' },
         { version: 5, checksum: '925d92d8540afdb01db366459aacdea9c1a5276f50c189f8b4ac514bc3835ecb' },
         { version: 6, checksum: 'a8108a3e1bca3b90d3e617ec0e7324b24f2b615034178f6c3a1318c79ea93d58' },
+        { version: 7, checksum: '92f7e330dc2ae7c1612ede1e67ba77c77a2a5cba226fc211bd16cf0a46eb0488' },
       ],
     )
   })
@@ -108,5 +109,16 @@ describe('QffectStoragePostgres.migrations', () => {
     assert.include(starvation.sql, 'create index if not exists qffect_jobs_claim_queue_age_idx')
     assert.include(starvation.sql, '(queue_name, state, run_at, enqueued_at)')
     assert.notInclude(starvation.sql, 'raise exception')
+  })
+
+  it('describes the claim tiebreaker index migration', () => {
+    const [, , , , , , tiebreaker] = QffectStoragePostgres.migrations
+    assertDefined(tiebreaker)
+    assert.strictEqual(tiebreaker.description, 'extend claim indexes with the job id tiebreaker')
+    assert.include(tiebreaker.sql, 'drop index if exists qffect_jobs_claim_queue_priority_due_idx')
+    assert.include(tiebreaker.sql, 'drop index if exists qffect_jobs_claim_queue_age_idx')
+    assert.include(tiebreaker.sql, '(queue_name, state, priority, run_at, enqueued_at, job_id)')
+    assert.include(tiebreaker.sql, '(queue_name, state, run_at, enqueued_at, job_id)')
+    assert.notInclude(tiebreaker.sql, 'raise exception')
   })
 })

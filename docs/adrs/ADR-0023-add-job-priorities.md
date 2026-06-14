@@ -90,6 +90,12 @@ time, per ADR-0019's convention) ships, under the ADR-0013 regime:
   `qffect_jobs_claim_queue_due_idx` in the same version and updating the
   required-relations probe list.
 
+Because migration artifacts are immutable, a later migration extends that
+replacement index to the current physical shape:
+`(queue_name, state, priority, run_at, enqueued_at, job_id)`. The final
+`job_id` column matches the public tie-break instead of leaving PostgreSQL to
+sort equal `(priority, run_at, enqueued_at)` groups during claim.
+
 The lease index `(queue_name, state, lease_expires_at)` is unchanged. It
 serves the active-lease capacity count, which has no order, and the
 expired-lease candidate side, whose population exists only after crashes and

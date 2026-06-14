@@ -33,6 +33,8 @@ const version5Checksum = '925d92d8540afdb01db366459aacdea9c1a5276f50c189f8b4ac51
 const version5Description = 'add the run-at claim index for the priority starvation override'
 const version6Checksum = 'a8108a3e1bca3b90d3e617ec0e7324b24f2b615034178f6c3a1318c79ea93d58'
 const version6Description = 'add running job progress columns'
+const version7Checksum = '92f7e330dc2ae7c1612ede1e67ba77c77a2a5cba226fc211bd16cf0a46eb0488'
+const version7Description = 'extend claim indexes with the job id tiebreaker'
 
 const expectedLedger = [
   { version: 1, checksum: version1Checksum, description: version1Description },
@@ -41,6 +43,7 @@ const expectedLedger = [
   { version: 4, checksum: version4Checksum, description: version4Description },
   { version: 5, checksum: version5Checksum, description: version5Description },
   { version: 6, checksum: version6Checksum, description: version6Description },
+  { version: 7, checksum: version7Checksum, description: version7Description },
 ]
 
 /** Replays the schema a pre-ADR-0019 deployment would have: versions 1 and 2 only. */

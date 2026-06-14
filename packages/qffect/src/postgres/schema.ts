@@ -44,10 +44,11 @@ export const qffectJobs = pgTable(
       jobs.priority,
       jobs.runAt,
       jobs.enqueuedAt,
+      jobs.jobId,
     ),
     // ADR-0027: serves the run-at-ordered aged phase of the claim, which the
     // priority-first index above cannot produce without a sort.
-    index('qffect_jobs_claim_queue_age_idx').on(jobs.queueName, jobs.state, jobs.runAt, jobs.enqueuedAt),
+    index('qffect_jobs_claim_queue_age_idx').on(jobs.queueName, jobs.state, jobs.runAt, jobs.enqueuedAt, jobs.jobId),
     index('qffect_jobs_claim_lease_idx').on(jobs.queueName, jobs.state, jobs.leaseExpiresAt),
     index('qffect_jobs_completed_retention_idx')
       .on(jobs.completedAt, jobs.jobId)
@@ -231,6 +232,23 @@ $qffect$`,
     statements: [
       `alter table qffect_jobs add column if not exists progress jsonb`,
       `alter table qffect_jobs add column if not exists progress_updated_at timestamp with time zone`,
+    ],
+  },
+  {
+    version: 7,
+    description: 'extend claim indexes with the job id tiebreaker',
+    statements: [
+      // ADR-0023 and ADR-0027 both make job_id the final deterministic
+      // tiebreak. Rebuilding the claim indexes with that column lets
+      // PostgreSQL satisfy the full claim order from the index instead of
+      // adding an incremental tie sort for equal priority/run_at/enqueued_at
+      // groups.
+      `drop index if exists qffect_jobs_claim_queue_priority_due_idx`,
+      `create index if not exists qffect_jobs_claim_queue_priority_due_idx
+  on qffect_jobs (queue_name, state, priority, run_at, enqueued_at, job_id)`,
+      `drop index if exists qffect_jobs_claim_queue_age_idx`,
+      `create index if not exists qffect_jobs_claim_queue_age_idx
+  on qffect_jobs (queue_name, state, run_at, enqueued_at, job_id)`,
     ],
   },
 ]

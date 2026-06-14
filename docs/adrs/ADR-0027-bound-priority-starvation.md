@@ -101,10 +101,13 @@ The aged select orders by `run_at` first, which the priority claim index
 (`queue_name, state, priority, run_at, ...`) cannot serve without a sort, and
 the aged population is the _whole_ queued backlog (not the small expired-lease
 set), so a sort per claim would not do. A new ledger version adds the index that
-serves it — `(queue_name, state, run_at, enqueued_at)`, the same shape ADR-0023's
-migration dropped — under the ADR-0013 regime (new version at ship time,
-checksummed, immutable, added to the required-relations probe). The expired-lease
-branch keeps its sort, the small-population reasoning of ADR-0023 unchanged.
+serves it — originally `(queue_name, state, run_at, enqueued_at)`, the same
+shape ADR-0023's migration dropped — under the ADR-0013 regime (new version at
+ship time, checksummed, immutable, added to the required-relations probe). A
+later migration extends the current physical shape to
+`(queue_name, state, run_at, enqueued_at, job_id)` so the index matches the
+oldest-first tie-break completely. The expired-lease branch keeps its bounded
+sort, the small-population reasoning of ADR-0023 unchanged.
 
 ### In-memory
 
