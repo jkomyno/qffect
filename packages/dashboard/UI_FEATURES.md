@@ -62,7 +62,8 @@
       queues, inject failures, prune terminal records, and reset demo data.
 - [x] Deterministic tests for pause/resume observability, failure grouping,
       large job lists, URL search state, Postgres admin inspection/replay/delete,
-      and pending control states.
+      dashboard Postgres snapshot/status mapping, drained paused queues, and
+      pending control states.
 
 ## Review And Polish
 

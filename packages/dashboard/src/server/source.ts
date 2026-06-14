@@ -8,15 +8,20 @@ import {
   type PruneStorageResult,
   type QueueSnapshot,
 } from 'qffect'
-import { QffectStoragePostgres, type QffectPostgresInspectedJob } from 'qffect/postgres'
-import type {
-  DashboardControlCapabilities,
-  DashboardControlResult,
-  DashboardCounts,
-  DashboardJobSummary,
-  DashboardOpsStatus,
-  DashboardQueueGroup,
-  DashboardSnapshot,
+import {
+  QffectStoragePostgres,
+  type QffectPostgresInspectedJob,
+  type QffectPostgresSchemaStatus,
+} from 'qffect/postgres'
+import {
+  emptyDashboardCounts,
+  type DashboardControlCapabilities,
+  type DashboardControlResult,
+  type DashboardCounts,
+  type DashboardJobSummary,
+  type DashboardOpsStatus,
+  type DashboardQueueGroup,
+  type DashboardSnapshot,
 } from '../domain'
 import {
   deleteDemoTerminalJob,
@@ -255,19 +260,14 @@ const makeFailureGroupsFromJobs = (
   )
 }
 
-const snapshotFromQueueSnapshot = (
+export const snapshotFromQueueSnapshot = (
   snapshot: QueueSnapshot,
   options: {
     readonly mode: 'postgres'
     readonly readOnly: boolean
     readonly prune?: PruneStorageResult
     readonly jobs: readonly QffectPostgresInspectedJob[]
-    readonly schema: {
-      readonly schemaStatus: DashboardOpsStatus['schemaStatus']
-      readonly migrationVersion: number
-      readonly latestKnownMigrationVersion: number
-      readonly message?: string
-    }
+    readonly schema: QffectPostgresSchemaStatus
   },
 ): DashboardSnapshot => {
   const inspectedAt = iso(snapshot.inspectedAt)
@@ -310,7 +310,7 @@ const snapshotFromQueueSnapshot = (
     schemaStatus: options.schema.schemaStatus,
     migrationVersion: options.schema.migrationVersion,
     latestKnownMigrationVersion: options.schema.latestKnownMigrationVersion,
-    workerRunning: jobs.length > 0,
+    workerRunning: snapshot.totals.running > 0,
     capabilities: withReadOnly(postgresCapabilities, options.readOnly),
     ...(options.prune === undefined
       ? undefined
@@ -339,6 +339,33 @@ const snapshotFromQueueSnapshot = (
     ops,
   }
 }
+
+export const makePostgresWarningSnapshot = (
+  schema: QffectPostgresSchemaStatus,
+  inspectedAt: DateTime.Utc,
+  readOnly: boolean,
+): DashboardSnapshot => ({
+  inspectedAt: iso(inspectedAt),
+  totals: emptyDashboardCounts(),
+  pausedQueues: [],
+  queueGroups: [],
+  jobs: [],
+  failureGroups: [],
+  workers: [],
+  ops: {
+    mode: 'postgres',
+    readOnly,
+    schemaStatus: schema.schemaStatus,
+    migrationVersion: schema.migrationVersion,
+    latestKnownMigrationVersion: schema.latestKnownMigrationVersion,
+    workerRunning: false,
+    capabilities: disabledCapabilities,
+    notes: [
+      'PostgreSQL schema status is degraded; queue data and mutating controls are disabled until the schema is fixed.',
+      ...(schema.message === undefined ? [] : [schema.message]),
+    ],
+  },
+})
 
 const makeWorkersFromJobs = (jobs: readonly DashboardJobSummary[]): DashboardSnapshot['workers'] => {
   const workers = new Map<string, DashboardJobSummary[]>()
@@ -418,7 +445,10 @@ const pgLayer = (): Layer.Layer<Pg.PgClient, unknown> => {
   return Pg.layer({ url: Redacted.make(url) })
 }
 
-const postgresLayer = (): Layer.Layer<QffectStorage | Pg.PgClient | QffectIdGenerator, unknown> => {
+const postgresAdminLayer = (): Layer.Layer<Pg.PgClient | QffectIdGenerator, unknown> =>
+  Layer.mergeAll(pgLayer(), QffectIdGenerator.layer)
+
+const postgresStorageLayer = (): Layer.Layer<QffectStorage | Pg.PgClient | QffectIdGenerator, unknown> => {
   const pg = pgLayer()
   return Layer.mergeAll(
     pg,
@@ -427,26 +457,39 @@ const postgresLayer = (): Layer.Layer<QffectStorage | Pg.PgClient | QffectIdGene
   )
 }
 
-const runWithPostgres = <A, E>(
-  effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>,
-): Promise<A> => Effect.runPromise(effect.pipe(Effect.provide(postgresLayer())))
+const runWithPostgresAdmin = <A, E>(effect: Effect.Effect<A, E, Pg.PgClient | QffectIdGenerator>): Promise<A> =>
+  Effect.runPromise(effect.pipe(Effect.provide(postgresAdminLayer())))
 
-const readPostgresSnapshotEffect = (
+const runWithPostgresStorage = <A, E>(
+  effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>,
+): Promise<A> => Effect.runPromise(effect.pipe(Effect.provide(postgresStorageLayer())))
+
+const readPostgresStorageSnapshotEffect = (
+  schema: QffectPostgresSchemaStatus,
   prune?: PruneStorageResult,
 ): Effect.Effect<DashboardSnapshot, unknown, QffectStorage | Pg.PgClient> =>
   Effect.gen(function* () {
     const storage = yield* QffectStorage
     const now = yield* DateTime.now
-    const [snapshot, jobs, schema] = yield* Effect.all([
+    const [snapshot, jobs] = yield* Effect.all([
       storage.inspectQueues({ now }),
       QffectStoragePostgres.inspectJobs({ limit: 5_000 }),
-      QffectStoragePostgres.inspectSchemaStatus(),
     ])
     return snapshotFromQueueSnapshot(snapshot, { mode: 'postgres', readOnly: serverReadOnly(), prune, jobs, schema })
   })
 
-const readPostgresSnapshot = (prune?: PruneStorageResult): Promise<DashboardSnapshot> =>
-  runWithPostgres(readPostgresSnapshotEffect(prune))
+const readPostgresSnapshot = async (prune?: PruneStorageResult): Promise<DashboardSnapshot> => {
+  const schema = await runWithPostgresAdmin(QffectStoragePostgres.inspectSchemaStatus())
+  if (schema.schemaStatus !== 'ok') {
+    return runWithPostgresAdmin(
+      Effect.gen(function* () {
+        const now = yield* DateTime.now
+        return makePostgresWarningSnapshot(schema, now, serverReadOnly())
+      }),
+    )
+  }
+  return runWithPostgresStorage(readPostgresStorageSnapshotEffect(schema, prune))
+}
 
 const queueNamesFromSnapshot = (snapshot: QueueSnapshot): readonly string[] =>
   [...new Set([...snapshot.groups.map((group) => group.queueName), ...snapshot.pausedQueues])].toSorted()
@@ -464,9 +507,10 @@ const withPostgresControlSnapshot = Effect.fn('QffectDashboard.withPostgresContr
   result: { readonly ok: boolean; readonly message: string },
   prune?: PruneStorageResult,
 ): Effect.fn.Return<DashboardControlResult, unknown, QffectStorage | Pg.PgClient> {
+  const schema = yield* QffectStoragePostgres.inspectSchemaStatus()
   return {
     ...result,
-    snapshot: yield* readPostgresSnapshotEffect(prune),
+    snapshot: yield* readPostgresStorageSnapshotEffect(schema, prune),
   }
 })
 
@@ -477,7 +521,7 @@ const postgresSource: DashboardSource = {
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgres(
+    return runWithPostgresStorage(
       Effect.gen(function* () {
         const storage = yield* QffectStorage
         const now = yield* DateTime.now
@@ -500,7 +544,7 @@ const postgresSource: DashboardSource = {
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgres(
+    return runWithPostgresStorage(
       Effect.gen(function* () {
         const storage = yield* QffectStorage
         const now = yield* DateTime.now
@@ -523,7 +567,7 @@ const postgresSource: DashboardSource = {
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgres(
+    return runWithPostgresStorage(
       Effect.gen(function* () {
         const replay = yield* QffectStoragePostgres.replayTerminalJob({ jobId })
         const result =
@@ -543,7 +587,7 @@ const postgresSource: DashboardSource = {
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgres(
+    return runWithPostgresStorage(
       Effect.gen(function* () {
         const deleted = yield* QffectStoragePostgres.deleteTerminalJob({ jobId })
         const result =
@@ -561,7 +605,7 @@ const postgresSource: DashboardSource = {
     if (readOnly !== undefined) {
       return readOnly
     }
-    return runWithPostgres(
+    return runWithPostgresStorage(
       Effect.gen(function* () {
         const storage = yield* QffectStorage
         const now = yield* DateTime.now

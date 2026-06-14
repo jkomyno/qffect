@@ -1,5 +1,6 @@
 import type { DashboardQueueGroup } from '../domain'
 import { formatCount, formatDateTime } from './format'
+import { drainedPausedQueues } from './queue-view'
 
 interface QueueTableProps {
   readonly groups: readonly DashboardQueueGroup[]
@@ -10,6 +11,7 @@ export function QueueTable({ groups, pausedQueues }: QueueTableProps) {
   if (groups.length === 0 && pausedQueues.length === 0) {
     return <div className="empty-state">No queues are registered in this dashboard source.</div>
   }
+  const drained = drainedPausedQueues(groups, pausedQueues)
 
   return (
     <div className="table-wrap">
@@ -47,6 +49,23 @@ export function QueueTable({ groups, pausedQueues }: QueueTableProps) {
               <td>{formatCount(group.counts.failed)}</td>
               <td>{formatDateTime(group.oldestQueuedAt)}</td>
               <td>{formatDateTime(group.nextRunAt)}</td>
+            </tr>
+          ))}
+          {drained.map((queueName) => (
+            <tr key={`drained-paused:${queueName}`}>
+              <td className="mono">{queueName}</td>
+              <td>drained</td>
+              <td>
+                <span className="status-pill warning">Paused</span>
+              </td>
+              <td>{formatCount(0)}</td>
+              <td>{formatCount(0)}</td>
+              <td>{formatCount(0)}</td>
+              <td>{formatCount(0)}</td>
+              <td>{formatCount(0)}</td>
+              <td>{formatCount(0)}</td>
+              <td>{formatDateTime(undefined)}</td>
+              <td>{formatDateTime(undefined)}</td>
             </tr>
           ))}
         </tbody>

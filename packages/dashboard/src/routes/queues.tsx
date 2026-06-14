@@ -5,6 +5,7 @@ import { getDashboardSnapshot } from '../server/functions'
 import { ControlPanel } from '../ui/control-panel'
 import { formatCount } from '../ui/format'
 import { QueueTable } from '../ui/queue-table'
+import { queueNamesFromGroupsAndPaused } from '../ui/queue-view'
 
 export const Route = createFileRoute('/queues')({
   loader: () => getDashboardSnapshot(),
@@ -15,7 +16,7 @@ function QueuesPage() {
   const initialSnapshot = Route.useLoaderData()
   const { snapshot, refresh, refreshing } = useDashboardSnapshot(initialSnapshot)
   const controls = useDashboardControls(snapshot.ops)
-  const queueNames = [...new Set(snapshot.queueGroups.map((group) => group.queueName))].toSorted()
+  const queueNames = queueNamesFromGroupsAndPaused(snapshot.queueGroups, snapshot.pausedQueues)
 
   return (
     <>
