@@ -70,7 +70,7 @@ function AppShell() {
         </nav>
         <span className="status-pill info">
           <Activity aria-hidden="true" />
-          Demo mode
+          Live source
         </span>
       </aside>
       <main className="main">

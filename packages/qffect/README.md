@@ -185,11 +185,11 @@ Enqueueing is typed against the contract alone, so an enqueue-only process regis
 
 ## Entrypoints
 
-| Entrypoint        | Exports                                                                                                                                                                                       |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `qffect`          | `Qffect`, `defineJob`, `defineHandler`, `defineBatchHandler`, `defineQueue`, the `QffectStorage` port, `QffectIdGenerator`, `QffectRuntimePolicies`, the policy references, errors, and types |
-| `qffect/memory`   | `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory                                                                                                                |
-| `qffect/postgres` | `QffectStoragePostgres`, a PostgreSQL adapter backed by `@effect/sql-pg` and Drizzle ORM, with its migration program, schema validation, and SQL artifacts                                    |
+| Entrypoint        | Exports                                                                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `qffect`          | `Qffect`, `defineJob`, `defineHandler`, `defineBatchHandler`, `defineQueue`, the `QffectStorage` port, `QffectIdGenerator`, `QffectRuntimePolicies`, the policy references, errors, and types     |
+| `qffect/memory`   | `QffectStorageMemory`, a `Layer<QffectStorage>` backed by process-local memory                                                                                                                    |
+| `qffect/postgres` | `QffectStoragePostgres`, a PostgreSQL adapter backed by `@effect/sql-pg` and Drizzle ORM, with its migration program, schema validation, SQL artifacts, and qffect-owned admin inspection effects |
 
 ## Worker events
 
@@ -591,6 +591,31 @@ With `runMigrations: false` the layer validates the schema at startup instead of
 When a qffect upgrade ships a new schema version, deployments with `runMigrations: false` fail fast at startup until the pending version is applied through either path above.
 
 A migration may also require data preparation it refuses to guess at. Schema version 3 adds the per-record retry policy snapshot, and records enqueued by earlier releases carry nothing that says how their retries were timed — so the migration fails, naming the remediation, while `queued` or `running` rows without a snapshot exist. Drain them before upgrading, or backfill `qffect_jobs.retry_policy` explicitly if preserving the old immediate-retry timing for them is your call to make; terminal records are left untouched.
+
+#### Admin inspection
+
+`qffect/postgres` also exposes admin effects for dashboards and control panels that need retained job rows without importing Drizzle tables or private row types. They require a `PgClient`; replay also requires `QffectIdGenerator`.
+
+```ts
+import * as Pg from '@effect/sql-pg/PgClient'
+import { Effect, Layer, Redacted } from 'effect'
+import { QffectIdGenerator } from 'qffect'
+import { QffectStoragePostgres } from 'qffect/postgres'
+
+const PgLayer = Pg.layer({ url: Redacted.make(process.env.DATABASE_URL ?? '') })
+
+const jobs = await Effect.runPromise(
+  QffectStoragePostgres.inspectJobs({ states: ['failed'], limit: 500 }).pipe(Effect.provide(PgLayer)),
+)
+
+const replay = await Effect.runPromise(
+  QffectStoragePostgres.replayTerminalJob({ jobId: jobs[0]?.jobId ?? '' }).pipe(
+    Effect.provide(Layer.mergeAll(PgLayer, QffectIdGenerator.layer)),
+  ),
+)
+```
+
+`inspectJobs` returns qffect-owned DTOs with encoded payloads, retry-policy snapshots when present, terminal failure payloads, progress, and lease metadata. `inspectSchemaStatus` reads the real migration ledger and validates it against the current release. `deleteTerminalJob` deletes only `completed` or `failed` rows. `replayTerminalJob` clones one retained terminal row into a fresh `queued` row with a new job id, preserving the already-encoded input, queue/job names, priority, and retry-policy snapshot; it returns a `missing-retry-policy` outcome for legacy terminal rows that predate that snapshot.
 
 Claims select due jobs with `FOR UPDATE SKIP LOCKED`, ordered by due time and enqueue order, and respect each queue's concurrency cap across every worker sharing the database. Lease and due-time comparisons use timestamps supplied by the qffect runtime's Effect clock, so workers sharing a database should run on reasonably synchronized clocks; skew larger than the lease and heartbeat budget can cause premature or delayed claim recovery.
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   createColumnHelper,
@@ -7,14 +7,19 @@ import {
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
+  type OnChangeFn,
+  type PaginationState,
   type SortingState,
 } from '@tanstack/react-table'
 import { Search } from 'lucide-react'
 import type { DashboardJobState, DashboardJobSummary } from '../domain'
 import { formatDateTime, stateTone } from './format'
+import { defaultJobsSearch, type JobsSearchState } from './jobs-search'
 
 interface JobsTableProps {
   readonly jobs: readonly DashboardJobSummary[]
+  readonly search: JobsSearchState
+  readonly onSearchChange: (search: JobsSearchState) => void
 }
 
 const columnHelper = createColumnHelper<DashboardJobSummary>()
@@ -23,7 +28,12 @@ const columns = [
   columnHelper.accessor('jobId', {
     header: 'Job id',
     cell: (info) => (
-      <Link className="table-link mono" to="/jobs/$jobId" params={{ jobId: info.getValue() }}>
+      <Link
+        className="table-link mono"
+        to="/jobs/$jobId"
+        params={{ jobId: info.getValue() }}
+        search={defaultJobsSearch}
+      >
         {info.getValue()}
       </Link>
     ),
@@ -78,10 +88,14 @@ const columns = [
   }),
 ]
 
-export function JobsTable({ jobs }: JobsTableProps) {
-  const [query, setQuery] = useState('')
-  const [stateFilter, setStateFilter] = useState<DashboardJobState | 'all'>('all')
-  const [sorting, setSorting] = useState<SortingState>([{ id: 'runAt', desc: true }])
+export function JobsTable({ jobs, search, onSearchChange }: JobsTableProps) {
+  const query = search.q ?? ''
+  const stateFilter = search.state
+  const sorting = useMemo<SortingState>(() => [{ id: search.sort, desc: search.dir === 'desc' }], [search])
+  const pagination = useMemo<PaginationState>(
+    () => ({ pageIndex: Math.max(search.page - 1, 0), pageSize: 50 }),
+    [search.page],
+  )
 
   const filteredJobs = useMemo(() => {
     const normalized = query.trim().toLowerCase()
@@ -98,12 +112,28 @@ export function JobsTable({ jobs }: JobsTableProps) {
     })
   }, [jobs, query, stateFilter])
 
+  const updateSorting: OnChangeFn<SortingState> = (updater) => {
+    const next = typeof updater === 'function' ? updater(sorting) : updater
+    const [first] = next
+    onSearchChange({
+      ...search,
+      page: 1,
+      sort: (first?.id as JobsSearchState['sort'] | undefined) ?? 'runAt',
+      dir: first?.desc === false ? 'asc' : 'desc',
+    })
+  }
+
+  const updatePagination: OnChangeFn<PaginationState> = (updater) => {
+    const next = typeof updater === 'function' ? updater(pagination) : updater
+    onSearchChange({ ...search, page: next.pageIndex + 1 })
+  }
+
   const table = useReactTable({
     data: filteredJobs,
     columns,
-    state: { sorting },
-    initialState: { pagination: { pageIndex: 0, pageSize: 50 } },
-    onSortingChange: setSorting,
+    state: { sorting, pagination },
+    onSortingChange: updateSorting,
+    onPaginationChange: updatePagination,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
@@ -118,8 +148,8 @@ export function JobsTable({ jobs }: JobsTableProps) {
             value={query}
             placeholder="Search jobs"
             onChange={(event) => {
-              setQuery(event.currentTarget.value)
-              table.setPageIndex(0)
+              const next = event.currentTarget.value
+              onSearchChange({ ...search, q: next.trim().length === 0 ? undefined : next, page: 1 })
             }}
           />
         </label>
@@ -127,8 +157,7 @@ export function JobsTable({ jobs }: JobsTableProps) {
           value={stateFilter}
           aria-label="State filter"
           onChange={(event) => {
-            setStateFilter(event.currentTarget.value as DashboardJobState | 'all')
-            table.setPageIndex(0)
+            onSearchChange({ ...search, state: event.currentTarget.value as DashboardJobState | 'all', page: 1 })
           }}
         >
           <option value="all">All states</option>

@@ -8,6 +8,7 @@ import { assertDefined, assertTrue } from '@effect/vitest/utils'
 import { DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect'
 import {
   Qffect,
+  QffectIdGenerator,
   QffectStorage,
   QffectStorageError,
   defineBatchHandler,
@@ -259,6 +260,19 @@ describe('QffectStoragePostgres', () => {
         { version: 7 },
         { version: 8 },
       ])
+    }).pipe(Effect.provide(PgLayer)),
+  )
+
+  it.effect('inspects the PostgreSQL schema ledger with the current migration version', () =>
+    Effect.gen(function* () {
+      const latest = QffectStoragePostgres.migrations.at(-1)
+      assertDefined(latest)
+
+      const status = yield* QffectStoragePostgres.inspectSchemaStatus()
+
+      assert.strictEqual(status.schemaStatus, 'ok')
+      assert.strictEqual(status.migrationVersion, latest.version)
+      assert.strictEqual(status.latestKnownMigrationVersion, latest.version)
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -1056,6 +1070,73 @@ describe('QffectStoragePostgres', () => {
       assert.strictEqual(row.failure.error._tag, 'PostgresJobFailed')
       assert.strictEqual(row.failure.error.reason, 'stored failure')
     }).pipe(Effect.provide(Layer.mergeAll(appLayer, PgLayer))),
+  )
+
+  it.effect('inspects, replays, and deletes retained terminal jobs through qffect-owned Postgres admin effects', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+      const enqueued = yield* qffect.enqueue(FailingJob, { value: 'admin-fail' })
+
+      const events = yield* qffect
+        .processJobs({ concurrency: 1, workerId: 'admin-failure-test', handlers })
+        .pipe(Stream.take(3), Stream.runCollect)
+      const failedEvent = events[2]
+      assertDefined(failedEvent)
+      assert.strictEqual(failedEvent.type, 'job.failed')
+
+      const failedRows = yield* QffectStoragePostgres.inspectJobs({ states: ['failed'] })
+      const failed = failedRows.find((job) => job.jobId === enqueued.jobId)
+      assertDefined(failed)
+      assert.strictEqual(failed.state, 'failed')
+      assertDefined(failed.failure)
+      assert.strictEqual(failed.failure.kind, 'expected')
+      assertDefined(failed.retryPolicy)
+      assert.strictEqual(failed.retryPolicy.attempts, 1)
+
+      const replay = yield* QffectStoragePostgres.replayTerminalJob({
+        jobId: enqueued.jobId,
+        now: later,
+        newJobId: 'admin-replayed',
+      })
+      assert.deepStrictEqual(replay, {
+        outcome: 'replayed',
+        sourceJobId: enqueued.jobId,
+        jobId: 'admin-replayed',
+      })
+
+      const queuedRows = yield* QffectStoragePostgres.inspectJobs({ states: ['queued'] })
+      const replayed = queuedRows.find((job) => job.jobId === 'admin-replayed')
+      assertDefined(replayed)
+      assert.strictEqual(replayed.jobName, FailingJob.name)
+      assert.strictEqual(replayed.queueName, TestQueue.name)
+      assert.deepStrictEqual(replayed.input, { value: 'admin-fail' })
+
+      const deleted = yield* QffectStoragePostgres.deleteTerminalJob({ jobId: enqueued.jobId })
+      assert.deepStrictEqual(deleted, { outcome: 'deleted', jobId: enqueued.jobId, state: 'failed' })
+
+      const afterDelete = yield* QffectStoragePostgres.inspectJobs({ states: ['failed'] })
+      assert.strictEqual(
+        afterDelete.some((job) => job.jobId === enqueued.jobId),
+        false,
+      )
+    }).pipe(Effect.provide(Layer.mergeAll(appLayer, PgLayer))),
+  )
+
+  it.effect('refuses replay and direct deletion for non-terminal PostgreSQL jobs', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      yield* storage.enqueueBatch({ records: [makeRecord('admin-live-job')] })
+
+      const replay = yield* QffectStoragePostgres.replayTerminalJob({
+        jobId: 'admin-live-job',
+        now: fixed,
+        newJobId: 'unused-admin-replay',
+      })
+      const deleted = yield* QffectStoragePostgres.deleteTerminalJob({ jobId: 'admin-live-job' })
+
+      assert.deepStrictEqual(replay, { outcome: 'not-terminal', sourceJobId: 'admin-live-job' })
+      assert.deepStrictEqual(deleted, { outcome: 'not-terminal', jobId: 'admin-live-job' })
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer, QffectIdGenerator.layer))),
   )
 
   it.effect('preserves repeated references while sanitizing persisted failures', () =>

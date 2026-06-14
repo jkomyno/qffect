@@ -2,9 +2,19 @@ import * as Pg from '@effect/sql-pg/PgClient'
 import { Cause, Effect, Layer, Redacted } from 'effect'
 import { QffectStorageError } from '../errors'
 import { QffectStorage } from '../storage'
+import { deleteTerminalJob, inspectJobs, inspectSchemaStatus, replayTerminalJob } from './admin'
 import { migrate, migrations, validateSchema } from './migrations'
 import { makeStorage } from './storage'
 
+export type {
+  QffectPostgresDeleteTerminalJobOptions,
+  QffectPostgresDeleteTerminalJobResult,
+  QffectPostgresInspectedJob,
+  QffectPostgresInspectJobsOptions,
+  QffectPostgresReplayTerminalJobOptions,
+  QffectPostgresReplayTerminalJobResult,
+  QffectPostgresSchemaStatus,
+} from './admin'
 export type { QffectPostgresMigration } from './migrations'
 
 const migratedStorage = migrate().pipe(Effect.flatMap(() => makeStorage()))
@@ -121,4 +131,25 @@ export const QffectStoragePostgres = {
    * Each artifact is idempotent and records its version in qffect's ledger.
    */
   migrations,
+  /**
+   * Reads retained job rows through qffect-owned DTOs for admin and dashboard
+   * use. Requires a `PgClient` (`@effect/sql-pg`).
+   */
+  inspectJobs,
+  /**
+   * Reads the qffect migration ledger and validates it against this release.
+   * Requires a `PgClient` (`@effect/sql-pg`).
+   */
+  inspectSchemaStatus,
+  /**
+   * Replays one retained terminal job as a fresh queued row by cloning its
+   * already-encoded payload and retry-policy snapshot. Requires a `PgClient`
+   * and `QffectIdGenerator`.
+   */
+  replayTerminalJob,
+  /**
+   * Deletes one retained terminal row, leaving queued and running rows
+   * untouched. Requires a `PgClient` (`@effect/sql-pg`).
+   */
+  deleteTerminalJob,
 } as const

@@ -4,6 +4,7 @@ import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-st
 import { getDashboardSnapshot } from '../server/functions'
 import { ControlPanel } from '../ui/control-panel'
 import { formatCount, formatDateTime } from '../ui/format'
+import { defaultJobsSearch } from '../ui/jobs-search'
 
 export const Route = createFileRoute('/workers')({
   loader: () => getDashboardSnapshot(),
@@ -83,6 +84,7 @@ function WorkersPage() {
                           className="mono table-link"
                           to="/jobs/$jobId"
                           params={{ jobId: job.jobId }}
+                          search={defaultJobsSearch}
                         >
                           {job.jobId}
                         </Link>

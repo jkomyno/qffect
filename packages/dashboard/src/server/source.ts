@@ -1,6 +1,14 @@
+import * as Pg from '@effect/sql-pg/PgClient'
 import { DateTime, Effect, Layer, Redacted } from 'effect'
-import { QffectStorage, type PruneStorageResult, type QueueSnapshot } from 'qffect'
-import { QffectStoragePostgres } from 'qffect/postgres'
+import {
+  Qffect,
+  QffectIdGenerator,
+  QffectStorage,
+  defineQueue,
+  type PruneStorageResult,
+  type QueueSnapshot,
+} from 'qffect'
+import { QffectStoragePostgres, type QffectPostgresInspectedJob } from 'qffect/postgres'
 import type {
   DashboardControlCapabilities,
   DashboardControlResult,
@@ -51,9 +59,9 @@ const demoCapabilities: DashboardControlCapabilities = {
 
 const postgresCapabilities: DashboardControlCapabilities = {
   pauseResume: true,
-  replay: false,
-  deleteTerminal: false,
-  prune: false,
+  replay: true,
+  deleteTerminal: true,
+  prune: true,
   enqueueBurst: false,
   injectFailures: false,
   longRunningJob: false,
@@ -91,6 +99,16 @@ const postgresUrl = (): string | undefined => globalThis.process?.env.QFFECT_DAS
 const iso = (value: DateTime.Utc): string => DateTime.toDateUtc(value).toISOString()
 
 const nowIso = (): string => new Date().toISOString()
+
+const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : 'PostgreSQL control failed')
+
+const previewJson = (value: unknown): string => {
+  const encoded = JSON.stringify(value)
+  if (encoded === undefined) {
+    return String(value)
+  }
+  return encoded.length > 220 ? `${encoded.slice(0, 217)}...` : encoded
+}
 
 const countsFromQueueSnapshot = (counts: QueueSnapshot['totals']): DashboardCounts => ({
   backlog: counts.backlog,
@@ -142,12 +160,114 @@ const jobFromRunning = (
   }
 }
 
+const retryPolicyFromJob = (job: QffectPostgresInspectedJob): DashboardJobSummary['retryPolicy'] => {
+  const backoff = job.retryPolicy?.backoff
+  if (backoff?.strategy === 'exponential') {
+    return {
+      maxAttempts: job.retryPolicy?.attempts ?? job.maxAttempts,
+      delayMs: backoff.baseDelayMillis,
+      backoff: 'exponential',
+    }
+  }
+  return {
+    maxAttempts: job.retryPolicy?.attempts ?? job.maxAttempts,
+    delayMs: backoff?.delayMillis ?? 0,
+    backoff: 'fixed',
+  }
+}
+
+const jobFromPostgresRecord = (job: QffectPostgresInspectedJob): DashboardJobSummary => {
+  const completedAt = job.completedAt === undefined ? undefined : iso(job.completedAt)
+  const failedAt = job.failedAt === undefined ? undefined : iso(job.failedAt)
+  const lastHeartbeatAt = job.lastHeartbeatAt === undefined ? undefined : iso(job.lastHeartbeatAt)
+  const leaseExpiresAt = job.leaseExpiresAt === undefined ? undefined : iso(job.leaseExpiresAt)
+  const settledAt = completedAt ?? failedAt
+  const progressPercent = job.progress?.percent
+
+  return {
+    jobId: job.jobId,
+    queueName: job.queueName,
+    jobName: job.jobName,
+    state: job.state,
+    priority: job.priority,
+    attempt: job.attempt,
+    maxAttempts: job.retryPolicy?.attempts ?? job.maxAttempts,
+    enqueuedAt: iso(job.enqueuedAt),
+    runAt: iso(job.runAt),
+    ...(job.idempotencyKey !== undefined ? { idempotencyKey: job.idempotencyKey } : undefined),
+    ...(job.workerId !== undefined ? { workerId: job.workerId } : undefined),
+    ...(leaseExpiresAt !== undefined ? { leaseExpiresAt } : undefined),
+    ...(lastHeartbeatAt !== undefined ? { lastHeartbeatAt } : undefined),
+    ...(progressPercent !== undefined ? { progressPercent } : undefined),
+    ...(job.failure !== undefined ? { failureKind: job.failure.kind, failureMessage: job.failure.message } : undefined),
+    payloadPreview: previewJson(job.input),
+    retryPolicy: retryPolicyFromJob(job),
+    attempts: [
+      {
+        attempt: job.attempt,
+        state: job.state,
+        ...(job.state !== 'queued' ? { startedAt: lastHeartbeatAt ?? iso(job.runAt) } : undefined),
+        ...(settledAt !== undefined ? { settledAt } : undefined),
+        ...(job.workerId !== undefined ? { workerId: job.workerId } : undefined),
+        ...(job.failure !== undefined
+          ? { failureKind: job.failure.kind, failureMessage: job.failure.message }
+          : undefined),
+      },
+    ],
+  }
+}
+
+const makeFailureGroupsFromJobs = (
+  jobs: readonly DashboardJobSummary[],
+): readonly DashboardSnapshot['failureGroups'][number][] => {
+  const groups = new Map<string, DashboardSnapshot['failureGroups'][number]>()
+  for (const job of jobs) {
+    if (job.state !== 'failed' || job.failureKind === undefined || job.failureMessage === undefined) {
+      continue
+    }
+    const key = `${job.queueName}\0${job.jobName}\0${job.failureKind}\0${job.failureMessage}`
+    const existing = groups.get(key)
+    const seenAt = job.attempts[0]?.settledAt ?? job.enqueuedAt
+    if (existing === undefined) {
+      groups.set(key, {
+        id: key,
+        queueName: job.queueName,
+        jobName: job.jobName,
+        kind: job.failureKind,
+        message: job.failureMessage,
+        count: 1,
+        firstSeenAt: seenAt,
+        lastSeenAt: seenAt,
+        latestJobIds: [job.jobId],
+      })
+      continue
+    }
+    groups.set(key, {
+      ...existing,
+      count: existing.count + 1,
+      firstSeenAt: seenAt < existing.firstSeenAt ? seenAt : existing.firstSeenAt,
+      lastSeenAt: seenAt > existing.lastSeenAt ? seenAt : existing.lastSeenAt,
+      latestJobIds: [job.jobId, ...existing.latestJobIds].slice(0, 5),
+    })
+  }
+  return [...groups.values()].toSorted(
+    (left, right) => right.count - left.count || left.jobName.localeCompare(right.jobName),
+  )
+}
+
 const snapshotFromQueueSnapshot = (
   snapshot: QueueSnapshot,
   options: {
     readonly mode: 'postgres'
     readonly readOnly: boolean
     readonly prune?: PruneStorageResult
+    readonly jobs: readonly QffectPostgresInspectedJob[]
+    readonly schema: {
+      readonly schemaStatus: DashboardOpsStatus['schemaStatus']
+      readonly migrationVersion: number
+      readonly latestKnownMigrationVersion: number
+      readonly message?: string
+    }
   },
 ): DashboardSnapshot => {
   const inspectedAt = iso(snapshot.inspectedAt)
@@ -180,13 +300,16 @@ const snapshotFromQueueSnapshot = (
             },
     })),
   }))
-  const jobs = snapshot.groups.flatMap((group) => group.runningJobs.map((job) => jobFromRunning(job, inspectedAt)))
+  const jobs =
+    options.jobs.length === 0
+      ? snapshot.groups.flatMap((group) => group.runningJobs.map((job) => jobFromRunning(job, inspectedAt)))
+      : options.jobs.map(jobFromPostgresRecord)
   const ops: DashboardOpsStatus = {
     mode: options.mode,
     readOnly: options.readOnly,
-    schemaStatus: 'ok',
-    migrationVersion: 0,
-    latestKnownMigrationVersion: 0,
+    schemaStatus: options.schema.schemaStatus,
+    migrationVersion: options.schema.migrationVersion,
+    latestKnownMigrationVersion: options.schema.latestKnownMigrationVersion,
     workerRunning: jobs.length > 0,
     capabilities: withReadOnly(postgresCapabilities, options.readOnly),
     ...(options.prune === undefined
@@ -200,8 +323,9 @@ const snapshotFromQueueSnapshot = (
         }),
     notes: [
       'PostgreSQL mode reads qffect-owned queue snapshots through the public storage service.',
-      'Pause and resume mutate qffect queue control state; running jobs continue to settle.',
-      'Full retained job rows, replay, and terminal deletion require a future qffect admin inspection API.',
+      'Pause and resume use the Qffect queue-control runtime path; running jobs continue to settle.',
+      'Retained job rows, replay, terminal deletion, and schema status are read through qffect/postgres admin effects.',
+      ...(options.schema.message === undefined ? [] : [options.schema.message]),
     ],
   }
   return {
@@ -210,7 +334,7 @@ const snapshotFromQueueSnapshot = (
     pausedQueues: snapshot.pausedQueues,
     queueGroups,
     jobs,
-    failureGroups: [],
+    failureGroups: makeFailureGroupsFromJobs(jobs),
     workers: makeWorkersFromJobs(jobs),
     ops,
   }
@@ -286,31 +410,64 @@ const unsupported = async (
   snapshot: await snapshot(),
 })
 
-const storageLayer = (): Layer.Layer<QffectStorage, unknown> => {
+const pgLayer = (): Layer.Layer<Pg.PgClient, unknown> => {
   const url = postgresUrl()
   if (url === undefined || url.length === 0) {
     throw new Error('QFFECT_DASHBOARD_POSTGRES_URL is required for postgres dashboard mode')
   }
-  return QffectStoragePostgres.layerUrl(Redacted.make(url), { runMigrations: false })
+  return Pg.layer({ url: Redacted.make(url) })
 }
 
-const runWithPostgresStorage = <A>(effect: Effect.Effect<A, unknown, QffectStorage>): Promise<A> =>
-  Effect.runPromise(effect.pipe(Effect.provide(storageLayer())))
+const postgresLayer = (): Layer.Layer<QffectStorage | Pg.PgClient | QffectIdGenerator, unknown> => {
+  const pg = pgLayer()
+  return Layer.mergeAll(
+    pg,
+    QffectStoragePostgres.layer({ runMigrations: false }).pipe(Layer.provide(pg)),
+    QffectIdGenerator.layer,
+  )
+}
+
+const runWithPostgres = <A, E>(
+  effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>,
+): Promise<A> => Effect.runPromise(effect.pipe(Effect.provide(postgresLayer())))
+
+const readPostgresSnapshotEffect = (
+  prune?: PruneStorageResult,
+): Effect.Effect<DashboardSnapshot, unknown, QffectStorage | Pg.PgClient> =>
+  Effect.gen(function* () {
+    const storage = yield* QffectStorage
+    const now = yield* DateTime.now
+    const [snapshot, jobs, schema] = yield* Effect.all([
+      storage.inspectQueues({ now }),
+      QffectStoragePostgres.inspectJobs({ limit: 5_000 }),
+      QffectStoragePostgres.inspectSchemaStatus(),
+    ])
+    return snapshotFromQueueSnapshot(snapshot, { mode: 'postgres', readOnly: serverReadOnly(), prune, jobs, schema })
+  })
 
 const readPostgresSnapshot = (prune?: PruneStorageResult): Promise<DashboardSnapshot> =>
-  runWithPostgresStorage(
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      const now = yield* DateTime.now
-      const snapshot = yield* storage.inspectQueues({ now })
-      return snapshotFromQueueSnapshot(snapshot, { mode: 'postgres', readOnly: serverReadOnly(), prune })
-    }),
-  )
+  runWithPostgres(readPostgresSnapshotEffect(prune))
 
-const postgresControlResult = async (message: string, prune?: PruneStorageResult): Promise<DashboardControlResult> => ({
-  ok: true,
-  message,
-  snapshot: await readPostgresSnapshot(prune),
+const queueNamesFromSnapshot = (snapshot: QueueSnapshot): readonly string[] =>
+  [...new Set([...snapshot.groups.map((group) => group.queueName), ...snapshot.pausedQueues])].toSorted()
+
+const qffectLayerForQueues = (
+  storage: QffectStorage['Service'],
+  queueNames: readonly string[],
+): Layer.Layer<Qffect, unknown> =>
+  Qffect.layer({
+    jobs: [],
+    queues: queueNames.map((name) => defineQueue({ name, concurrency: 1 })),
+  }).pipe(Layer.provide(Layer.succeed(QffectStorage, storage)))
+
+const withPostgresControlSnapshot = Effect.fn('QffectDashboard.withPostgresControlSnapshot')(function* (
+  result: { readonly ok: boolean; readonly message: string },
+  prune?: PruneStorageResult,
+): Effect.fn.Return<DashboardControlResult, unknown, QffectStorage | Pg.PgClient> {
+  return {
+    ...result,
+    snapshot: yield* readPostgresSnapshotEffect(prune),
+  }
 })
 
 const postgresSource: DashboardSource = {
@@ -320,38 +477,109 @@ const postgresSource: DashboardSource = {
     if (readOnly !== undefined) {
       return readOnly
     }
-    await runWithPostgresStorage(
+    return runWithPostgres(
       Effect.gen(function* () {
         const storage = yield* QffectStorage
         const now = yield* DateTime.now
-        yield* storage.setQueuePaused({ queueName, paused: true, now })
+        const snapshot = yield* storage.inspectQueues({ now })
+        const queue = defineQueue({ name: queueName, concurrency: 1 })
+        const result = yield* Effect.gen(function* () {
+          const qffect = yield* Qffect
+          yield* qffect.pauseQueue(queue)
+          return { ok: true, message: `Paused ${queueName}. Running jobs continue to settle.` }
+        }).pipe(
+          Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))),
+          Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
+        )
+        return yield* withPostgresControlSnapshot(result)
       }),
     )
-    return postgresControlResult(`Paused ${queueName}. Running jobs continue to settle.`)
   },
   resumeQueue: async (queueName) => {
     const readOnly = await guardReadOnly(readPostgresSnapshot)
     if (readOnly !== undefined) {
       return readOnly
     }
-    await runWithPostgresStorage(
+    return runWithPostgres(
       Effect.gen(function* () {
         const storage = yield* QffectStorage
         const now = yield* DateTime.now
-        yield* storage.setQueuePaused({ queueName, paused: false, now })
+        const snapshot = yield* storage.inspectQueues({ now })
+        const queue = defineQueue({ name: queueName, concurrency: 1 })
+        const result = yield* Effect.gen(function* () {
+          const qffect = yield* Qffect
+          yield* qffect.resumeQueue(queue)
+          return { ok: true, message: `Resumed ${queueName}. New due claims are eligible again.` }
+        }).pipe(
+          Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))),
+          Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
+        )
+        return yield* withPostgresControlSnapshot(result)
       }),
     )
-    return postgresControlResult(`Resumed ${queueName}. New due claims are eligible again.`)
   },
-  replayJob: (jobId) =>
-    unsupported(`Replay for ${jobId} requires a qffect terminal-job inspection API.`, readPostgresSnapshot),
-  deleteTerminalJob: (jobId) =>
-    unsupported(`Deleting ${jobId} requires a qffect terminal-job inspection API.`, readPostgresSnapshot),
-  pruneTerminalRecords: () =>
-    unsupported(
-      'Retention pruning requires an application Qffect service so runtime policy is honored.',
-      readPostgresSnapshot,
-    ),
+  replayJob: async (jobId) => {
+    const readOnly = await guardReadOnly(readPostgresSnapshot)
+    if (readOnly !== undefined) {
+      return readOnly
+    }
+    return runWithPostgres(
+      Effect.gen(function* () {
+        const replay = yield* QffectStoragePostgres.replayTerminalJob({ jobId })
+        const result =
+          replay.outcome === 'replayed'
+            ? { ok: true, message: `Replayed ${jobId} as ${replay.jobId}.` }
+            : replay.outcome === 'missing-retry-policy'
+              ? { ok: false, message: `Cannot replay ${jobId}: retained row has no retry-policy snapshot.` }
+              : replay.outcome === 'not-terminal'
+                ? { ok: false, message: `${jobId} is not terminal and cannot be replayed.` }
+                : { ok: false, message: `${jobId} was not found.` }
+        return yield* withPostgresControlSnapshot(result)
+      }),
+    )
+  },
+  deleteTerminalJob: async (jobId) => {
+    const readOnly = await guardReadOnly(readPostgresSnapshot)
+    if (readOnly !== undefined) {
+      return readOnly
+    }
+    return runWithPostgres(
+      Effect.gen(function* () {
+        const deleted = yield* QffectStoragePostgres.deleteTerminalJob({ jobId })
+        const result =
+          deleted.outcome === 'deleted'
+            ? { ok: true, message: `Deleted terminal ${deleted.state} job ${jobId}.` }
+            : deleted.outcome === 'not-terminal'
+              ? { ok: false, message: `${jobId} is not terminal and cannot be deleted.` }
+              : { ok: false, message: `${jobId} was not found.` }
+        return yield* withPostgresControlSnapshot(result)
+      }),
+    )
+  },
+  pruneTerminalRecords: async () => {
+    const readOnly = await guardReadOnly(readPostgresSnapshot)
+    if (readOnly !== undefined) {
+      return readOnly
+    }
+    return runWithPostgres(
+      Effect.gen(function* () {
+        const storage = yield* QffectStorage
+        const now = yield* DateTime.now
+        const snapshot = yield* storage.inspectQueues({ now })
+        const pruned = yield* Effect.gen(function* () {
+          const qffect = yield* Qffect
+          return yield* qffect.pruneTerminalRecords
+        }).pipe(Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))))
+        return yield* withPostgresControlSnapshot(
+          {
+            ok: true,
+            message: `Pruned ${pruned.deletedCompleted} completed and ${pruned.deletedFailed} failed records.`,
+          },
+          pruned,
+        )
+      }),
+    )
+  },
   enqueueBurst: () => unsupported('Demo burst enqueue is not available in PostgreSQL mode.', readPostgresSnapshot),
   injectFailures: () => unsupported('Failure injection is not available in PostgreSQL mode.', readPostgresSnapshot),
   startLongRunningJob: () =>

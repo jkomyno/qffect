@@ -7,7 +7,7 @@ import type { ClaimedJobRecord, StoredJobRecord } from '../storage'
 import { toStorageError } from './errors'
 import { jobStates } from './schema'
 
-const PersistedFailure = Schema.Union([
+export const PersistedFailure = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('expected'),
     message: Schema.String,
@@ -24,7 +24,7 @@ const PersistedFailure = Schema.Union([
   }),
 ])
 
-const PersistedProgress = Schema.Struct({
+export const PersistedProgress = Schema.Struct({
   message: Schema.optionalKey(Schema.String),
   current: Schema.optionalKey(Schema.Number),
   total: Schema.optionalKey(Schema.Number),

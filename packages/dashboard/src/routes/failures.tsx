@@ -4,6 +4,7 @@ import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-st
 import { getDashboardSnapshot } from '../server/functions'
 import { ControlPanel } from '../ui/control-panel'
 import { formatCount, formatDateTime } from '../ui/format'
+import { defaultJobsSearch } from '../ui/jobs-search'
 
 export const Route = createFileRoute('/failures')({
   loader: () => getDashboardSnapshot(),
@@ -65,7 +66,13 @@ function FailuresPage() {
                     <td>
                       <div className="job-link-list">
                         {group.latestJobIds.map((jobId) => (
-                          <Link key={jobId} className="mono table-link" to="/jobs/$jobId" params={{ jobId }}>
+                          <Link
+                            key={jobId}
+                            className="mono table-link"
+                            to="/jobs/$jobId"
+                            params={{ jobId }}
+                            search={defaultJobsSearch}
+                          >
                             {jobId}
                           </Link>
                         ))}

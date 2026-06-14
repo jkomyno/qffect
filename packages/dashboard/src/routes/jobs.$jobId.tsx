@@ -4,6 +4,7 @@ import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-st
 import { getDashboardSnapshot } from '../server/functions'
 import { ControlPanel } from '../ui/control-panel'
 import { JobDetail } from '../ui/job-detail'
+import { defaultJobsSearch } from '../ui/jobs-search'
 
 export const Route = createFileRoute('/jobs/$jobId')({
   loader: () => getDashboardSnapshot(),
@@ -25,7 +26,7 @@ function JobDetailPage() {
           <p className="mono">{jobId}</p>
         </div>
         <div className="toolbar">
-          <Link className="button" to="/jobs">
+          <Link className="button" to="/jobs" search={defaultJobsSearch}>
             Jobs
           </Link>
           <button className="button" type="button" disabled={refreshing} onClick={() => void refresh()}>

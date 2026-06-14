@@ -12,7 +12,8 @@
 - [x] Dashboard DTOs that stay independent from Drizzle, PostgreSQL row shapes,
       and private qffect adapter internals.
 - [x] Source boundary that can run against deterministic demo data or qffect
-      PostgreSQL snapshots without reaching into adapter internals.
+      PostgreSQL snapshots/admin effects without reaching into adapter
+      internals.
 
 ## Read-Only Observability
 
@@ -24,7 +25,8 @@
       queue pressure.
 - [x] Jobs page with searchable/filterable/paginated rows for job id, queue,
       job name, state, priority, attempt, run time, idempotency key, worker,
-      progress, and failure summary.
+      progress, and failure summary, with URL-addressable search/filter/sort
+      state.
 - [x] Job detail page with payload view, retry policy snapshot, attempt history
       summary, priority, progress, lease/heartbeat metadata, failure details,
       and related queue context.
@@ -38,11 +40,14 @@
 ## Controls
 
 - [x] Queue pause/resume controls using qffect semantics: pause stops new claims
-      only, running jobs continue to settle.
+      only, running jobs continue to settle, and PostgreSQL mode goes through
+      the runtime queue-control path.
 - [x] Replay-as-new-job flow for terminal jobs, never mutating terminal records
-      in place.
+      in place; PostgreSQL mode uses qffect-owned admin effects over retained
+      encoded payloads.
 - [x] Delete terminal-record controls guarded by confirmation and state checks.
-- [x] Run-retention-prune-now control with returned deleted counts.
+- [x] Run-retention-prune-now control with returned deleted counts; PostgreSQL
+      mode runs qffect retention pruning so configured policy is honored.
 - [x] Read-only mode that hides or disables all mutating controls.
 - [x] Server-side read-only guard so mutating server functions cannot bypass the
       browser UI state.
@@ -56,7 +61,8 @@
 - [x] Scenario controls for enqueue burst, start/stop worker, pause/resume
       queues, inject failures, prune terminal records, and reset demo data.
 - [x] Deterministic tests for pause/resume observability, failure grouping,
-      large job lists, and pending control states.
+      large job lists, URL search state, Postgres admin inspection/replay/delete,
+      and pending control states.
 
 ## Review And Polish
 

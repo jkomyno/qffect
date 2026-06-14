@@ -23,7 +23,7 @@ qffect models queue behavior as data: jobs and queues are plain definitions, pay
 ### Storage adapters
 
 - **`qffect/memory`** — a process-local in-memory adapter for tests, demos, and local development.
-- **`qffect/postgres`** — a PostgreSQL adapter (via `@effect/sql-pg` and Drizzle ORM) with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned, checksum-validated migrations. It supports a qffect-owned connection (`layerUrl` / `layerConfig`) or a shared application `PgClient` (`layer`), and exposes `migrate()`, `validateSchema()`, and self-contained SQL migration artifacts for external tooling.
+- **`qffect/postgres`** — a PostgreSQL adapter (via `@effect/sql-pg` and Drizzle ORM) with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned, checksum-validated migrations. It supports a qffect-owned connection (`layerUrl` / `layerConfig`) or a shared application `PgClient` (`layer`), exposes `migrate()`, `validateSchema()`, and self-contained SQL migration artifacts for external tooling, and includes qffect-owned admin inspection effects for retained jobs, schema status, terminal replay, and terminal deletion.
 
 ### Packaging
 
