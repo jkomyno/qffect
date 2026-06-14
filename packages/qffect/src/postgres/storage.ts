@@ -23,6 +23,7 @@ import {
   type RunningJobSnapshot,
   type ReleaseStorageRequest,
   type RetryStorageRequest,
+  type SetQueuePausedStorageRequest,
   type TerminalStatePruneRequest,
   type UpdateJobProgressStorageRequest,
   emptyQueueSnapshotCounts,
@@ -30,7 +31,7 @@ import {
 } from '../storage'
 import { catchStorageError, isRetryableStorageCause, transitionResult } from './errors'
 import { decodeClaimedJob, toDbDate, toInsert, toStoredFailure, toStoredProgress } from './rows'
-import { qffectJobs } from './schema'
+import { qffectJobs, qffectQueues } from './schema'
 
 const claimMatches = (
   request: { readonly jobId: JobId; readonly workerId: string; readonly leaseToken: string },
@@ -345,6 +346,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                           and q.queue_name = ${queue.name}
                           and q.state = 'queued'
                           and q.run_at <= ${toDbDate(request.now)}
+                          and not exists (select 1 from qffect_queues pq where pq.queue_name = q.queue_name)
                           ${phaseFilter}
                         order by ${claimOrderFor('q', order)}
                         limit (select take from capacity)
@@ -358,6 +360,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                           and q.queue_name = ${queue.name}
                           and q.state = 'running'
                           and q.lease_expires_at <= ${toDbDate(request.now)}
+                          and not exists (select 1 from qffect_queues pq where pq.queue_name = q.queue_name)
                           ${phaseFilter}
                         order by ${claimOrderFor('q', order)}
                         limit (select take from capacity)
@@ -744,6 +747,17 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         runningByGroup.set(key, group)
       }
 
+      // Paused state is queue-level (ADR-0028): select the paused names among
+      // the inspected queues straight from the control table the claim enforces,
+      // so a fully drained paused queue with no job group still reports. The
+      // `jobNames` selector never narrows it.
+      const pausedRows = yield* db
+        .select({ queueName: qffectQueues.queueName })
+        .from(qffectQueues)
+        .where(pausedQueuesWhere(request))
+        .pipe(retryTransient)
+        .pipe(catchStorageError('inspect paused queues'))
+
       const groups: QueueJobSnapshot[] = rows.map((row) => {
         const counts = countsFromSnapshotRow(row)
         return {
@@ -755,7 +769,26 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
           runningJobs: runningByGroup.get(snapshotGroupKey(row.queueName, row.jobName)) ?? [],
         }
       })
-      return makeQueueSnapshot(request.now, groups)
+      return makeQueueSnapshot(
+        request.now,
+        groups,
+        pausedRows.map((row) => row.queueName),
+      )
+    }),
+
+    setQueuePaused: Effect.fn('QffectStoragePostgres.setQueuePaused')(function* (
+      request: SetQueuePausedStorageRequest,
+    ): Effect.fn.Return<void, QffectStorageError> {
+      // One mutator, idempotent by construction (ADR-0028): pausing inserts a
+      // row whose presence means paused, ignoring a conflict on an already-paused
+      // queue; resuming deletes the row, a no-op when the queue is already active.
+      const write = request.paused
+        ? db
+            .insert(qffectQueues)
+            .values({ queueName: request.queueName, pausedAt: toDbDate(request.now) })
+            .onConflictDoNothing({ target: qffectQueues.queueName })
+        : db.delete(qffectQueues).where(eq(qffectQueues.queueName, request.queueName))
+      yield* write.pipe(retryTransient).pipe(catchStorageError('set queue paused'))
     }),
   })
 })
@@ -771,6 +804,16 @@ const snapshotWhere = (request: QueueSnapshotRequest): SQL | undefined => {
     filters.push(request.jobNames.length === 0 ? sql`false` : inArray(qffectJobs.jobName, [...request.jobNames]))
   }
   return filters.length === 0 ? undefined : and(...filters)
+}
+
+// Paused state is queue-level, so only the queue selector narrows it (a
+// `jobNames`-only inspection still reports every paused queue). An explicit
+// empty queue selection matches no queue, like `snapshotWhere`.
+const pausedQueuesWhere = (request: QueueSnapshotRequest): SQL | undefined => {
+  if (request.queueNames === undefined) {
+    return undefined
+  }
+  return request.queueNames.length === 0 ? sql`false` : inArray(qffectQueues.queueName, [...request.queueNames])
 }
 
 const countsFromSnapshotRow = (row: {

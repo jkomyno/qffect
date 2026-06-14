@@ -11,6 +11,7 @@ export {
   UnknownQueueError,
   type QffectEnqueueError,
   type QffectInspectionError,
+  type QffectQueueControlError,
   type QffectWorkerError,
 } from './errors'
 export { QffectIdGenerator, type JobId, type MakeJobId } from './id-generator'
@@ -110,6 +111,7 @@ export {
   type RunningJobSnapshot,
   type ReleaseStorageRequest,
   type RetryStorageRequest,
+  type SetQueuePausedStorageRequest,
   type StoredJobRecord,
   type StoredJobState,
   type TerminalStatePruneRequest,

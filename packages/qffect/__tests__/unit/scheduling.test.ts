@@ -573,6 +573,7 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
         inspectQueues: Effect.fn('FailingClaimStorage.inspectQueues')((request) =>
           Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
+        setQueuePaused: Effect.fn('FailingClaimStorage.setQueuePaused')(() => Effect.void),
       })
       const layer = Qffect.layer({ jobs: [ClaimJob], queues: [SchedulingQueue] }).pipe(
         Layer.provide(Layer.succeed(QffectStorage, failingStorage)),

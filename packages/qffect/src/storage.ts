@@ -164,6 +164,18 @@ export interface QueueSnapshotRequest extends QueueSnapshotSelector {
   readonly now: DateTime.Utc
 }
 
+/**
+ * Sets a queue's durable paused state (ADR-0028). A single boolean keeps pause
+ * and resume on one write path, so the control state has exactly one mutator in
+ * each adapter and cannot drift.
+ */
+export interface SetQueuePausedStorageRequest {
+  readonly queueName: string
+  readonly paused: boolean
+  /** When the pause took effect; persisted as `pausedAt`. Ignored when `paused` is false. */
+  readonly now: DateTime.Utc
+}
+
 export interface QueueSnapshotCounts {
   /**
    * Outstanding work not currently held by a live worker: queued rows plus
@@ -210,6 +222,13 @@ export interface QueueSnapshot {
   readonly inspectedAt: DateTime.Utc
   readonly groups: readonly QueueJobSnapshot[]
   readonly totals: QueueSnapshotCounts
+  /**
+   * The paused queues within the inspected selection (ADR-0028), sorted by
+   * name. A queue-level field, not a flag on each job group, so a paused queue
+   * that has fully drained — no queued or running records, hence no group —
+   * still reports as paused.
+   */
+  readonly pausedQueues: readonly string[]
 }
 
 type MutableQueueSnapshotCounts = {
@@ -232,7 +251,11 @@ const emptyMutableQueueSnapshotCounts = (): MutableQueueSnapshotCounts => ({
 
 export const emptyQueueSnapshotCounts = (): QueueSnapshotCounts => emptyMutableQueueSnapshotCounts()
 
-export const makeQueueSnapshot = (inspectedAt: DateTime.Utc, groups: readonly QueueJobSnapshot[]): QueueSnapshot => {
+export const makeQueueSnapshot = (
+  inspectedAt: DateTime.Utc,
+  groups: readonly QueueJobSnapshot[],
+  pausedQueues: readonly string[] = [],
+): QueueSnapshot => {
   const totals = emptyMutableQueueSnapshotCounts()
   for (const group of groups) {
     addCounts(totals, group.counts)
@@ -243,6 +266,7 @@ export const makeQueueSnapshot = (inspectedAt: DateTime.Utc, groups: readonly Qu
       (left, right) => left.queueName.localeCompare(right.queueName) || left.jobName.localeCompare(right.jobName),
     ),
     totals,
+    pausedQueues: [...pausedQueues].toSorted((left, right) => left.localeCompare(right)),
   }
 }
 
@@ -345,6 +369,16 @@ export interface QffectStorageService {
    * return terminal counts plus the running records' latest progress payloads.
    */
   readonly inspectQueues: (request: QueueSnapshotRequest) => Effect.Effect<QueueSnapshot, QffectStorageError>
+  /**
+   * Sets a queue's durable, fleet-shared paused state (ADR-0028). Idempotent
+   * and authoritative: pausing a paused queue and resuming an active one both
+   * succeed as no-ops, and this is the single mutator of the control state each
+   * adapter enforces in `claimBatch` and reports through `inspectQueues`. While
+   * a queue is paused, `claimBatch` admits no records from it — neither due
+   * `queued` records nor expired-lease recovery — across every worker in every
+   * process; admission resumes on the next claim after the queue is resumed.
+   */
+  readonly setQueuePaused: (request: SetQueuePausedStorageRequest) => Effect.Effect<void, QffectStorageError>
 }
 
 /**

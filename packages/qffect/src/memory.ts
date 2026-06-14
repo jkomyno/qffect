@@ -18,6 +18,7 @@ import {
   type RunningJobSnapshot,
   type ReleaseStorageRequest,
   type RetryStorageRequest,
+  type SetQueuePausedStorageRequest,
   type StoredJobRecord,
   type TerminalStatePruneRequest,
   type UpdateJobProgressStorageRequest,
@@ -124,6 +125,13 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
     // cannot drift from the record map: enqueue/retry/release push, claiming
     // pops, nothing else writes.
     const claimIndex = new Map<string, BucketedMinHeap<StoredJobRecord>>()
+    // Paused queue name -> `pausedAt` (ADR-0028): the in-memory analogue of the
+    // PostgreSQL `qffect_queues` control table, where presence means paused and
+    // absence means active. It is the single write path for paused state — only
+    // `setQueuePaused` mutates it, only claim and inspection read it — so it
+    // cannot drift from intent, mirroring the durable adapter's one-row-per-queue
+    // invariant.
+    const pausedQueues = new Map<string, DateTime.Utc>()
     const claimIndexFor = (queueName: string): BucketedMinHeap<StoredJobRecord> => {
       const existing = claimIndex.get(queueName)
       if (existing !== undefined) {
@@ -216,10 +224,13 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           // adapter: priorities order records within one queue and never
           // arbitrate between queues (ADR-0023). Deduplicated by name (last
           // entry wins, like the capacity map) so each queue's expired
-          // snapshot below is consumed exactly once.
-          const queues = [...new Map(request.queues.map((queue) => [queue.name, queue] as const)).values()].toSorted(
-            (left, right) => left.name.localeCompare(right.name),
-          )
+          // snapshot below is consumed exactly once. Paused queues (ADR-0028)
+          // are dropped here, before any capacity is consumed or claim index
+          // walked: a paused queue admits nothing — neither due records nor
+          // expired-lease recovery — while the rest claim normally.
+          const queues = [...new Map(request.queues.map((queue) => [queue.name, queue] as const)).values()]
+            .filter((queue) => !pausedQueues.has(queue.name))
+            .toSorted((left, right) => left.name.localeCompare(right.name))
 
           // One pass over the record map serves both `running` populations:
           // active leases consume their queue's capacity, expired ones become
@@ -512,13 +523,33 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
             }
           }
 
+          // Paused state is queue-level: filter the control map by the
+          // inspected queue selection only (ADR-0028). A paused queue is
+          // reported even with no job group, so a fully drained paused queue
+          // still surfaces; `jobNames` never narrows it.
+          const pausedInSelection = [...pausedQueues.keys()].filter(
+            (name) => queueNames === undefined || queueNames.has(name),
+          )
+
           return makeQueueSnapshot(
             request.now,
             [...groups.values()].map((group) => ({
               ...group,
               runningJobs: group.runningJobs.toSorted((left, right) => left.jobId.localeCompare(right.jobId)),
             })),
+            pausedInSelection,
           )
+        }),
+      ),
+      setQueuePaused: Effect.fn('QffectStorageMemory.setQueuePaused')((request: SetQueuePausedStorageRequest) =>
+        Effect.sync((): void => {
+          // The single write path for paused state, idempotent by construction:
+          // setting an already-set value is a no-op on the map (ADR-0028).
+          if (request.paused) {
+            pausedQueues.set(request.queueName, request.now)
+          } else {
+            pausedQueues.delete(request.queueName)
+          }
         }),
       ),
     })

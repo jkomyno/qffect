@@ -26,7 +26,9 @@ and generated package build artifacts when intentionally refreshed.
   must not leak into domain modules.
 - Storage adapters must preserve the same durable contract: payload validation,
   per-record retry and timeout behavior, idempotency, leases, heartbeats,
-  progress, queue snapshots, retention, priority ordering, and worker events.
+  progress, queue snapshots, retention, priority ordering, worker events, and
+  queue pause state (admission, not execution: `claimBatch` admits nothing from
+  a paused queue, while enqueue, settlement, and pruning are unaffected).
 - Reusable data structures live in `src/util/` with dedicated unit tests.
   Domain modules consume them instead of reimplementing heap or index logic.
 

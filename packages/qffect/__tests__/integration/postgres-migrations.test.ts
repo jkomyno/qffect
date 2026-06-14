@@ -35,6 +35,8 @@ const version6Checksum = 'a8108a3e1bca3b90d3e617ec0e7324b24f2b615034178f6c3a1318
 const version6Description = 'add running job progress columns'
 const version7Checksum = '92f7e330dc2ae7c1612ede1e67ba77c77a2a5cba226fc211bd16cf0a46eb0488'
 const version7Description = 'extend claim indexes with the job id tiebreaker'
+const version8Checksum = '7cabd10f31902b78c3f395d62de10a5559803689403fdca465fd2688758fe0d5'
+const version8Description = 'add the qffect_queues control table for pausing and resuming queues'
 
 const expectedLedger = [
   { version: 1, checksum: version1Checksum, description: version1Description },
@@ -44,6 +46,7 @@ const expectedLedger = [
   { version: 5, checksum: version5Checksum, description: version5Description },
   { version: 6, checksum: version6Checksum, description: version6Description },
   { version: 7, checksum: version7Checksum, description: version7Description },
+  { version: 8, checksum: version8Checksum, description: version8Description },
 ]
 
 /** Replays the schema a pre-ADR-0019 deployment would have: versions 1 and 2 only. */
@@ -65,6 +68,7 @@ const applyPrePriorityArtifacts = Effect.gen(function* () {
 const dropSchema = Effect.gen(function* () {
   const pg = yield* Pg.PgClient
   yield* pg`drop table if exists qffect_jobs`
+  yield* pg`drop table if exists qffect_queues`
   yield* pg`drop table if exists qffect_schema_migrations`
 })
 
@@ -260,6 +264,23 @@ describe('QffectStoragePostgres schema migrations', () => {
       yield* QffectStoragePostgres.migrate()
       yield* pg`drop index qffect_jobs_claim_lease_idx`
 
+      yield* QffectStoragePostgres.migrate()
+      yield* QffectStoragePostgres.validateSchema()
+    }).pipe(Effect.provide(PgLayer)),
+  )
+
+  it.effect('startup probe catches and heals a dropped qffect_queues control table (ADR-0028)', () =>
+    Effect.gen(function* () {
+      const pg = yield* Pg.PgClient
+      yield* QffectStoragePostgres.migrate()
+      yield* pg`drop table qffect_queues`
+
+      // The ledger is intact, so validation flags the control table as a
+      // missing required relation rather than a behind-schema ledger.
+      const error = yield* QffectStoragePostgres.validateSchema().pipe(Effect.flip)
+      assert.include(error.message, 'qffect_queues')
+
+      // Replaying the idempotent steps restores it.
       yield* QffectStoragePostgres.migrate()
       yield* QffectStoragePostgres.validateSchema()
     }).pipe(Effect.provide(PgLayer)),

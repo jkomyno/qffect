@@ -51,3 +51,5 @@ today.
 | [ADR-0024](./ADR-0024-add-batch-enqueue.md)                                | Accepted | Add batch enqueue                                                  |                                          |
 | [ADR-0025](./ADR-0025-add-per-job-execution-timeouts.md)                   | Accepted | Add per-job execution timeouts                                     |                                          |
 | [ADR-0026](./ADR-0026-add-recurring-schedules.md)                          | Rejected | Recurring schedules stay in userland                               |                                          |
+| [ADR-0027](./ADR-0027-bound-priority-starvation.md)                        | Accepted | Bound priority starvation with a max-wait override                 |                                          |
+| [ADR-0028](./ADR-0028-pause-and-resume-queues.md)                          | Accepted | Pause and resume queues                                            |                                          |

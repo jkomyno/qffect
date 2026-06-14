@@ -1,5 +1,5 @@
 import { Effect } from 'effect'
-import { UnknownJobError } from '../errors'
+import { UnknownJobError, UnknownQueueError } from '../errors'
 import type { AnyJobDefinition, QueueDefinition } from '../model'
 import type { QffectOptions } from './qffect'
 
@@ -19,4 +19,12 @@ export const ensureRegisteredJob = (
 ): Effect.Effect<AnyJobDefinition, UnknownJobError> => {
   const job = registry.jobs.get(jobName)
   return job === undefined ? Effect.fail(new UnknownJobError({ jobName })) : Effect.succeed(job)
+}
+
+export const ensureRegisteredQueue = (
+  registry: Registry,
+  queueName: string,
+): Effect.Effect<QueueDefinition, UnknownQueueError> => {
+  const queue = registry.queues.get(queueName)
+  return queue === undefined ? Effect.fail(new UnknownQueueError({ queueName })) : Effect.succeed(queue)
 }

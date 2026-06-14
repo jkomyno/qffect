@@ -25,6 +25,14 @@ import {
   expiredLeasesCompeteInClaimOrder,
 } from '../claim-order-contract'
 import { enqueueBatchIsAtomic, enqueueBatchIsPositionalAndDeduplicates } from '../enqueue-batch-contract'
+import {
+  inspectQueuesReportsPausedQueues,
+  pausedQueueAdmitsNothingWhileActiveQueuesClaim,
+  pausedQueueDefersExpiredLeaseRecovery,
+  pausedQueueExcludedFromAgedAndPriorityPhases,
+  pausedQueueSettlesInflightWork,
+  pausedQueueStillPrunesTerminalRecords,
+} from '../pause-contract'
 
 const databaseUrl =
   process.env.QFFECT_POSTGRES_TEST_DATABASE_URL ?? 'postgres://qffect:qffect@localhost:55432/qffect_test'
@@ -41,6 +49,7 @@ const resetStorage = Effect.gen(function* () {
   const pg = yield* Pg.PgClient
   yield* migrate()
   yield* pg`truncate table qffect_jobs`
+  yield* pg`truncate table qffect_queues`
 })
 
 const TestQueue = defineQueue({
@@ -248,6 +257,7 @@ describe('QffectStoragePostgres', () => {
         { version: 5 },
         { version: 6 },
         { version: 7 },
+        { version: 8 },
       ])
     }).pipe(Effect.provide(PgLayer)),
   )
@@ -299,6 +309,31 @@ describe('QffectStoragePostgres', () => {
 
   it.effect('interleaves aged expired-lease records with aged queued records oldest-first (ADR-0027)', () =>
     agedExpiredLeasesClaimFirst.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('admits nothing from a paused queue while active queues claim in the same batch (ADR-0028)', () =>
+    pausedQueueAdmitsNothingWhileActiveQueuesClaim.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect(
+    'keeps leases and settles in-flight work on a paused queue, deferring queued work to resume (ADR-0028)',
+    () => pausedQueueSettlesInflightWork.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('does not reclaim a paused queue’s expired-lease records until resume (ADR-0028)', () =>
+    pausedQueueDefersExpiredLeaseRecovery.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('still prunes terminal records for a paused queue (ADR-0028)', () =>
+    pausedQueueStillPrunesTerminalRecords.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('excludes a paused queue from both the aged and priority claim phases (ADR-0028)', () =>
+    pausedQueueExcludedFromAgedAndPriorityPhases.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('reports paused queues in inspectQueues, including a fully drained one (ADR-0028)', () =>
+    inspectQueuesReportsPausedQueues.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('enqueueBatch returns positional results and deduplicates per name', () =>

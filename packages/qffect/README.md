@@ -210,7 +210,7 @@ Interrupting a worker never strands claims: the running job is interruptible, bu
 
 ## Queue inspection and progress
 
-`inspectQueues` reads a storage-backed snapshot, grouped by queue and job name. It reports queued counts split into `due` and `delayed`, running counts split into `activeRunning` and `expiredRunning`, terminal counts, `backlog`, `nextRunAt`, `oldestQueuedAt`, and the running records' latest progress payloads. Because it reads storage, the counts are cross-worker; `runWorker` may keep draining events while a separate fiber samples snapshots:
+`inspectQueues` reads a storage-backed snapshot, grouped by queue and job name. It reports queued counts split into `due` and `delayed`, running counts split into `activeRunning` and `expiredRunning`, terminal counts, `backlog`, `nextRunAt`, `oldestQueuedAt`, and the running records' latest progress payloads. The snapshot also carries `pausedQueues`, the paused queues within the inspected selection (see below). Because it reads storage, the counts are cross-worker; `runWorker` may keep draining events while a separate fiber samples snapshots:
 
 ```ts
 const snapshot = yield * qffect.inspectQueues()
@@ -236,6 +236,26 @@ const SendEmailHandler = defineHandler(SendEmail, ({ ctx }) =>
   }),
 )
 ```
+
+## Pausing and resuming queues
+
+`pauseQueue` quarantines a single queue across the whole fleet; `resumeQueue` lifts it. Paused state is durable and shared — it survives restarts and applies to every worker in every process — so it is the lever for draining a misbehaving downstream, holding a queue through a migration, or stopping a poison workload while the rest of the system keeps running.
+
+```ts
+yield * qffect.pauseQueue(EmailQueue)
+// ...later...
+yield * qffect.resumeQueue(EmailQueue)
+```
+
+Pause governs admission, not execution. While a queue is paused:
+
+- `enqueue` / `enqueueAll` keep accepting records, which accumulate in `queued`;
+- records already running keep their leases, heartbeat, and settle (complete, fail, retry) normally — there is no running-job cancellation;
+- a retried record re-enters `queued` on its computed due time but is not claimed until resume;
+- the queue's expired-lease records are not recovered until resume, since recovery is a form of claiming;
+- terminal-retention pruning is unaffected — terminal records are never claimed.
+
+Both methods validate the queue against the registry (an unregistered queue fails with `UnknownQueueError`) and are idempotent: pausing a paused queue and resuming an active one both succeed as no-ops. There is no auto-resume — a queue stays paused until something resumes it — and the state is observable through `inspectQueues` / `streamQueueSnapshots` as `pausedQueues`, including a fully drained queue that has no job groups. Enforcement lives in the claim itself, so a queue paused by any process takes effect on the very next claim of every worker, with no worker-side cache to invalidate.
 
 ## Retries
 
@@ -493,7 +513,8 @@ All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 - `QffectStorageError`: a storage adapter operation failed; `operation` names the failed method.
 
 `Qffect.enqueue` fails with `QffectEnqueueError`; `Qffect.streamQueueSnapshots`
-fails with `QffectInspectionError`; the worker stream fails with
+fails with `QffectInspectionError`; `Qffect.pauseQueue` / `Qffect.resumeQueue`
+fail with `QffectQueueControlError`; the worker stream fails with
 `QffectWorkerError`. Each union is exported alongside the classes above.
 
 ## Storage adapters
@@ -540,7 +561,7 @@ const AppLayer = Qffect.layer({
 
 Whether the layer runs qffect's built-in versioned migrations on startup follows connection ownership. `layerUrl` and `layerConfig` own their connection, so they default to `runMigrations: true`. `layer` borrows a `PgClient` the application owns, and running DDL on someone else's pool is a stronger action, so it defaults to `runMigrations: false` and validates the schema on startup instead; pass `{ runMigrations: true }` to opt in. Either default can be overridden explicitly.
 
-Migrations run inside a single transaction guarded by a PostgreSQL advisory lock. Job records live in `qffect_jobs`; applied versions are recorded in `qffect_schema_migrations` together with a SHA-256 checksum of each step's SQL, so every later startup can verify that the schema in front of it is the one this qffect release expects.
+Migrations run inside a single transaction guarded by a PostgreSQL advisory lock. Job records live in `qffect_jobs`; paused queues live in the `qffect_queues` control table, where one row per paused queue means paused and no row means active; applied versions are recorded in `qffect_schema_migrations` together with a SHA-256 checksum of each step's SQL, so every later startup can verify that the schema in front of it is the one this qffect release expects.
 
 Deployments where the application role must not run DDL pass `{ runMigrations: false }` and own the schema in one of two ways. Either run the same migration program from a deploy step with a DDL-capable role:
 
@@ -565,7 +586,7 @@ for (const { version, sql } of QffectStoragePostgres.migrations) {
 }
 ```
 
-With `runMigrations: false` the layer validates the schema at startup instead of trusting it: the ledger must exist, record every migration this release defines with a matching checksum and nothing it does not define, and the `qffect_jobs` relations must be present. Any divergence (an uninitialized database, a pending or hand-edited migration, a schema from a newer qffect) fails the layer with a `QffectStorageError` naming the problem and the fix, rather than surfacing later as an arbitrary storage error mid-operation. The same check is exported as `QffectStoragePostgres.validateSchema` for deploy-time preflight gates.
+With `runMigrations: false` the layer validates the schema at startup instead of trusting it: the ledger must exist, record every migration this release defines with a matching checksum and nothing it does not define, and the required relations — the `qffect_jobs` relations and the `qffect_queues` control table — must be present. Any divergence (an uninitialized database, a pending or hand-edited migration, a schema from a newer qffect) fails the layer with a `QffectStorageError` naming the problem and the fix, rather than surfacing later as an arbitrary storage error mid-operation. The same check is exported as `QffectStoragePostgres.validateSchema` for deploy-time preflight gates.
 
 When a qffect upgrade ships a new schema version, deployments with `runMigrations: false` fail fast at startup until the pending version is applied through either path above.
 

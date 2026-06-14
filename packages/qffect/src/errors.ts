@@ -136,6 +136,9 @@ export type QffectEnqueueError = EnqueueInputError | InvalidEnqueueOptionsError 
 /** Union of all typed errors that can surface from queue inspection streams. */
 export type QffectInspectionError = InvalidInspectionOptionsError | QffectStorageError
 
+/** Union of all typed errors that can surface from `Qffect.pauseQueue` / `Qffect.resumeQueue`. */
+export type QffectQueueControlError = QffectStorageError | UnknownQueueError
+
 /** Union of all typed errors that can surface from the job worker. */
 export type QffectWorkerError =
   | InvalidDefinitionError

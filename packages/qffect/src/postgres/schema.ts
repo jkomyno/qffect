@@ -59,6 +59,17 @@ export const qffectJobs = pgTable(
   ],
 )
 
+/**
+ * The queue-level control table (ADR-0028). Presence of a row means the queue
+ * is paused; absence means active. At most one row per currently-paused queue,
+ * usually zero — no backfill is needed because every existing queue is active,
+ * which is exactly "no row".
+ */
+export const qffectQueues = pgTable('qffect_queues', {
+  queueName: text('queue_name').primaryKey(),
+  pausedAt: timestamp('paused_at', { withTimezone: true }).notNull(),
+})
+
 export const qffectSchemaMigrations = pgTable('qffect_schema_migrations', {
   version: integer('version').primaryKey(),
   checksum: text('checksum'),
@@ -251,6 +262,19 @@ $qffect$`,
   on qffect_jobs (queue_name, state, run_at, enqueued_at, job_id)`,
     ],
   },
+  {
+    version: 8,
+    description: 'add the qffect_queues control table for pausing and resuming queues',
+    statements: [
+      // ADR-0028: presence of a row means the queue is paused. No backfill —
+      // every existing queue is active, which is exactly "no row" — and the
+      // table is tiny: at most one row per currently-paused queue.
+      `create table if not exists qffect_queues (
+  queue_name text primary key,
+  paused_at timestamp with time zone not null
+)`,
+    ],
+  },
 ]
 
 /**
@@ -266,6 +290,7 @@ export const requiredRelations: readonly string[] = [
   'qffect_jobs_claim_lease_idx',
   'qffect_jobs_completed_retention_idx',
   'qffect_jobs_failed_retention_idx',
+  'qffect_queues',
 ]
 
 export const migrationLock = sql`

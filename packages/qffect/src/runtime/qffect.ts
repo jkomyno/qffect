@@ -4,6 +4,7 @@ import type {
   InvalidRuntimePolicyError,
   QffectInspectionError,
   QffectEnqueueError,
+  QffectQueueControlError,
   QffectStorageError,
   QffectWorkerError,
 } from '../errors'
@@ -31,6 +32,7 @@ import {
   type QueueSnapshotStreamOptions,
 } from './inspection'
 import { pruneTerminalRecords } from './maintenance'
+import { pauseQueue, resumeQueue } from './queue-control'
 import { makeRegistry } from './registry'
 import { validateDefinitions } from './validate'
 import { processJobs, type WorkerHandlerOptions } from './worker'
@@ -101,6 +103,22 @@ export interface QffectService {
   readonly streamQueueSnapshots: (
     options: QueueSnapshotStreamOptions,
   ) => Stream.Stream<QueueSnapshot, QffectInspectionError>
+  /**
+   * Pauses a queue across the whole fleet (ADR-0028). Validates the queue
+   * against the registry, then sets durable, fleet-shared paused state: while a
+   * queue is paused, no worker in any process claims from it — neither due
+   * records nor expired-lease recovery — while producers keep enqueuing and
+   * running records settle normally. Idempotent: pausing a paused queue is a
+   * no-op. There is no auto-resume; the queue stays paused until `resumeQueue`.
+   */
+  readonly pauseQueue: (queue: QueueDefinition) => Effect.Effect<void, QffectQueueControlError>
+  /**
+   * Resumes a paused queue across the whole fleet (ADR-0028). Validates the
+   * queue against the registry, then clears the paused state so claiming and
+   * expired-lease recovery resume on the next claim of every worker. Idempotent:
+   * resuming an active queue is a no-op.
+   */
+  readonly resumeQueue: (queue: QueueDefinition) => Effect.Effect<void, QffectQueueControlError>
 }
 
 /**
@@ -130,6 +148,8 @@ export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qff
         inspectQueues: (inspectOptions?: InspectQueuesOptions) => inspectQueues(registry, storage, inspectOptions),
         streamQueueSnapshots: (snapshotOptions: QueueSnapshotStreamOptions) =>
           streamQueueSnapshots(registry, storage, snapshotOptions),
+        pauseQueue: (queue: QueueDefinition) => pauseQueue(registry, storage, queue),
+        resumeQueue: (queue: QueueDefinition) => resumeQueue(registry, storage, queue),
       }
     }),
 }) {

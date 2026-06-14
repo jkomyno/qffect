@@ -751,6 +751,7 @@ describe('Qffect memory runtime', () => {
         inspectQueues: Effect.fn('ObservingWorkerStorage.inspectQueues')((request) =>
           Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
+        setQueuePaused: Effect.fn('ObservingWorkerStorage.setQueuePaused')(() => Effect.void),
       })
       const layer = Qffect.layer({
         jobs: [SucceedJob],
@@ -1012,6 +1013,7 @@ describe('Qffect memory runtime', () => {
         inspectQueues: Effect.fn('StaleSettlementStorage.inspectQueues')((request) =>
           Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
+        setQueuePaused: Effect.fn('StaleSettlementStorage.setQueuePaused')(() => Effect.void),
       })
 
       const layer = Qffect.layer({
@@ -1090,6 +1092,7 @@ describe('Qffect memory runtime', () => {
         inspectQueues: Effect.fn('PartialRegistryStorage.inspectQueues')((request) =>
           Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
+        setQueuePaused: Effect.fn('PartialRegistryStorage.setQueuePaused')(() => Effect.void),
       })
       const layer = Qffect.layer({
         jobs: [SucceedJob],

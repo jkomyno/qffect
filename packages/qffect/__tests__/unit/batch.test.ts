@@ -519,6 +519,7 @@ describe('Qffect batch handlers', () => {
         inspectQueues: Effect.fn('StaleBatchStorage.inspectQueues')((request) =>
           Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
+        setQueuePaused: Effect.fn('StaleBatchStorage.setQueuePaused')(() => Effect.void),
       })
 
       const StaleHandler = defineBatchHandler(StaleJob, { maxSize: 2 }, () => Effect.never)

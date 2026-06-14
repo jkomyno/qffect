@@ -26,6 +26,7 @@ describe('QffectStoragePostgres.migrations', () => {
         { version: 5, checksum: '925d92d8540afdb01db366459aacdea9c1a5276f50c189f8b4ac514bc3835ecb' },
         { version: 6, checksum: 'a8108a3e1bca3b90d3e617ec0e7324b24f2b615034178f6c3a1318c79ea93d58' },
         { version: 7, checksum: '92f7e330dc2ae7c1612ede1e67ba77c77a2a5cba226fc211bd16cf0a46eb0488' },
+        { version: 8, checksum: '7cabd10f31902b78c3f395d62de10a5559803689403fdca465fd2688758fe0d5' },
       ],
     )
   })

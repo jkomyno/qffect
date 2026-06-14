@@ -82,5 +82,7 @@ const addRegisteredZeroGroups = (
     })
   }
 
-  return makeQueueSnapshot(snapshot.inspectedAt, groups)
+  // Preserve the storage-reported paused queues (ADR-0028): adding registered
+  // zero groups changes only the group set, never the queue-level control state.
+  return makeQueueSnapshot(snapshot.inspectedAt, groups, snapshot.pausedQueues)
 }
