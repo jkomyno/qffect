@@ -1,0 +1,59 @@
+# qffect Package Guidance
+
+## Purpose
+
+This subtree contains the published `qffect` package: the public queue API,
+runtime, storage port, built-in storage adapters, tests, benchmarks, package
+metadata, and package-level documentation.
+
+## Ownership
+
+This guidance owns `packages/qffect/src/**`, `packages/qffect/__tests__/**`,
+`packages/qffect/bench/**`, `packages/qffect/package.json`, package TypeScript
+and build configs, `packages/qffect/README.md`, `packages/qffect/CHANGELOG.md`,
+and generated package build artifacts when intentionally refreshed.
+
+## Local Contracts
+
+- Public API flows through `src/index.ts`, `src/memory.ts`, `src/postgres.ts`,
+  and the package `exports` map. Keep source exports, built entrypoints, types,
+  README tables, and package metadata aligned.
+- Domain models, runtime execution, retry policy, queue inspection, metrics, and
+  storage contracts stay Effect-first and Schema-backed. Model expected failures
+  as typed errors.
+- Persistence stays behind `QffectStorage`. PostgreSQL-specific Drizzle schemas,
+  row codecs, migrations, and query details stay inside `src/postgres/**` and
+  must not leak into domain modules.
+- Storage adapters must preserve the same durable contract: payload validation,
+  per-record retry and timeout behavior, idempotency, leases, heartbeats,
+  progress, queue snapshots, retention, priority ordering, and worker events.
+- Reusable data structures live in `src/util/` with dedicated unit tests.
+  Domain modules consume them instead of reimplementing heap or index logic.
+
+## Work Guidance
+
+- Before changing behavior, read the package README, package manifest, affected
+  source files, and the tests that describe the contract.
+- Verify unfamiliar Effect APIs against `vendor/effect` or the local Effect
+  skill before using them. Verify PostgreSQL/Drizzle changes against
+  `vendor/drizzle-orm` and the local Drizzle skill.
+- Test through public services and storage contracts when possible. Use private
+  helper tests only for isolated algorithms or adapter internals that cannot be
+  observed cleanly through the public API.
+- Keep package docs and ADRs in sync with public behavior changes. Add a
+  changeset when a release-visible API or behavior change needs one.
+
+## Verification
+
+- Focused unit work: `pnpm --filter qffect test:unit`.
+- Type/API work: `pnpm --filter qffect typecheck` and
+  `pnpm --filter qffect check:exports`.
+- PostgreSQL adapter work: `docker compose up postgres -d --wait`, then
+  `pnpm --filter qffect test:integration`.
+- Package build work: `pnpm --filter qffect build`.
+- Shared or public behavior changes need the root handoff set:
+  `pnpm lint:ci`, `pnpm typecheck`, `pnpm test`, and `pnpm build`.
+
+## Child Guidance Index
+
+No child guidance files are defined below this subtree today.

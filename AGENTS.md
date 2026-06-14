@@ -2,6 +2,39 @@
 
 `AGENTS.md` is the canonical repo-wide AI guidance file. `CLAUDE.md` is a symlink to this file so Claude Code reads the same instructions without duplicating them.
 
+## Guidance Hierarchy
+
+Agents must treat `AGENTS.md` files as binding contracts for their subtrees.
+Before editing, identify the paths you expect to touch and read every
+`AGENTS.md` from the repository root down to those paths. If a parent guidance
+file lists a child whose scope contains the target path, read that child and
+continue from there. The closest guidance file controls local details, but no
+child may weaken the root rules.
+
+After meaningful changes, do a guidance pass before handing off: update the
+closest owning `AGENTS.md` when the change affects purpose, ownership, durable
+structure, contracts, workflows, verification, constraints, or generated
+artifacts. Update parent indexes when child guidance files are created, moved,
+renamed, or removed. Small edits that do not change behavior or contracts may
+leave guidance unchanged, but the pass still must happen.
+
+Keep guidance concise, current, and operational. Document stable contracts, not
+diary entries. Put broad rules in parent files and concrete local instructions
+in child files. Remove stale or contradictory instructions instead of explaining
+their history.
+
+## Child Guidance Index
+
+The root guidance owns everything not covered by a child file. Current child
+guidance:
+
+| Path                                                         | Scope                                                                  |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| [`.agents/skills/AGENTS.md`](.agents/skills/AGENTS.md)       | Repository-local agent skills, references, scripts, and metadata       |
+| [`docs/adrs/AGENTS.md`](docs/adrs/AGENTS.md)                 | Architecture decision records and the ADR index                        |
+| [`packages/qffect/AGENTS.md`](packages/qffect/AGENTS.md)     | Published `qffect` package source, tests, benchmarks, and package docs |
+| [`packages/examples/AGENTS.md`](packages/examples/AGENTS.md) | Private examples package, demos, example tests, and runtime artifacts  |
+
 ## Project Identity
 
 `qffect` is an Effect-first durable queue utility for TypeScript. The project should make queue behavior explicit through typed Effects, Schema-backed boundaries, and small infrastructure adapters.
