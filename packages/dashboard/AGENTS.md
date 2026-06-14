@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This subtree contains the published `@qffect/dashboard` package: the qffect
+This subtree contains the `@qffect/dashboard` workspace package: the qffect
 observability control panel, its TanStack Start app, UI components, demo data
 harness, dashboard-specific tests, package metadata, and generated Start route
 tree when intentionally refreshed.
