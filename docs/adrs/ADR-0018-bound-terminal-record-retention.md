@@ -1,7 +1,7 @@
 # ADR-0018: Bound terminal record retention
 
 - Date: 2026-06-12
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0029](./ADR-0029-add-postgres-admin-inspection-effects.md) (PostgreSQL admin inspection effects)
 - Amends: [ADR-0007](./ADR-0007-define-high-level-effect-api.md), [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md)
 - Extends: [ADR-0012](./ADR-0012-configure-runtime-policies-through-effect-config.md), [ADR-0013](./ADR-0013-schema-migration-ownership-and-validation.md)
 

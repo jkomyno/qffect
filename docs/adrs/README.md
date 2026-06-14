@@ -34,7 +34,7 @@ today.
 | [ADR-0007](./ADR-0007-define-high-level-effect-api.md)                     | Accepted | Define the high-level Effect API                                   | 0009, 0010, 0016, 0018, 0019, 0020       |
 | [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)                   | Accepted | Design the minimal in-memory queue                                 | 0009, 0010, 0016, 0019, 0020, 0021, 0022 |
 | [ADR-0009](./ADR-0009-configure-runtime-via-context-references.md)         | Accepted | Configure the queue runtime through injectable services            | 0012                                     |
-| [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md)            | Accepted | Productionize storage with PostgreSQL                              | 0018, 0019, 0020                         |
+| [ADR-0010](./ADR-0010-productionize-storage-with-postgresql.md)            | Accepted | Productionize storage with PostgreSQL                              | 0018, 0019, 0020, 0029                   |
 | [ADR-0011](./ADR-0011-storage-adapter-error-classification-and-retry.md)   | Accepted | Storage adapter error classification and retry discipline          | 0012, 0017                               |
 | [ADR-0012](./ADR-0012-configure-runtime-policies-through-effect-config.md) | Accepted | Configure runtime policies through Effect Config                   | 0019                                     |
 | [ADR-0013](./ADR-0013-schema-migration-ownership-and-validation.md)        | Accepted | Schema migration ownership and validation                          |                                          |
@@ -42,7 +42,7 @@ today.
 | [ADR-0015](./ADR-0015-effect-as-peer-with-version-floors.md)               | Accepted | Declare effect as a peer dependency with version floors            |                                          |
 | [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md)                | Accepted | Split job contracts from handlers so handlers can require services | 0020                                     |
 | [ADR-0017](./ADR-0017-mark-permanent-failures-on-error-values.md)          | Accepted | Mark permanent failures on error values                            |                                          |
-| [ADR-0018](./ADR-0018-bound-terminal-record-retention.md)                  | Accepted | Bound terminal record retention                                    |                                          |
+| [ADR-0018](./ADR-0018-bound-terminal-record-retention.md)                  | Accepted | Bound terminal record retention                                    | 0029                                     |
 | [ADR-0019](./ADR-0019-use-data-shaped-retry-backoff-strategies.md)         | Accepted | Use data-shaped retry backoff strategies                           |                                          |
 | [ADR-0020](./ADR-0020-add-durable-batch-handlers.md)                       | Accepted | Add durable batch handlers                                         | 0021, 0022                               |
 | [ADR-0021](./ADR-0021-own-worker-settlement-fibers.md)                     | Accepted | Own worker settlement fibers so interruption drains them           | 0022                                     |
@@ -53,3 +53,4 @@ today.
 | [ADR-0026](./ADR-0026-add-recurring-schedules.md)                          | Rejected | Recurring schedules stay in userland                               |                                          |
 | [ADR-0027](./ADR-0027-bound-priority-starvation.md)                        | Accepted | Bound priority starvation with a max-wait override                 |                                          |
 | [ADR-0028](./ADR-0028-pause-and-resume-queues.md)                          | Accepted | Pause and resume queues                                            |                                          |
+| [ADR-0029](./ADR-0029-add-postgres-admin-inspection-effects.md)            | Accepted | Add PostgreSQL admin inspection effects                            |                                          |
