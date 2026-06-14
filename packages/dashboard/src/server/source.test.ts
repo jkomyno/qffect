@@ -114,7 +114,7 @@ describe('dashboard source policy', () => {
     expect(runnerCalls).not.toHaveBeenCalled()
   })
 
-  it('wires Postgres replay, delete, and prune controls through the dashboard source boundary', async () => {
+  it('wires Postgres pause, resume, replay, delete, and prune controls through the dashboard source boundary', async () => {
     const snapshot = postgresFixture()
     const source = makePostgresSourceForTest(
       runWithFixtureEffects(snapshot),
@@ -123,10 +123,18 @@ describe('dashboard source policy', () => {
       () => Effect.succeed(snapshot),
     )
 
+    const paused = await source.pauseQueue('email')
+    const resumed = await source.resumeQueue('email')
     const replay = await source.replayJob('terminal-job')
     const deleted = await source.deleteTerminalJob('terminal-job')
     const pruned = await source.pruneTerminalRecords()
 
+    expect(paused.ok).toBe(true)
+    expect(paused.message).toContain('Paused email')
+    expect(paused.snapshot).toBe(snapshot)
+    expect(resumed.ok).toBe(true)
+    expect(resumed.message).toContain('Resumed email')
+    expect(resumed.snapshot).toBe(snapshot)
     expect(replay.ok).toBe(true)
     expect(replay.message).toContain('replayed-job')
     expect(replay.snapshot).toBe(snapshot)
@@ -139,8 +147,8 @@ describe('dashboard source policy', () => {
   })
 })
 
-const postgresFixture = (): DashboardSnapshot =>
-  makePostgresWarningSnapshot(
+const postgresFixture = (): DashboardSnapshot => ({
+  ...makePostgresWarningSnapshot(
     {
       schemaStatus: 'ok',
       migrationVersion: 8,
@@ -148,7 +156,9 @@ const postgresFixture = (): DashboardSnapshot =>
     },
     DateTime.makeUnsafe('2026-06-15T00:00:00.000Z'),
     false,
-  )
+  ),
+  pausedQueues: ['email'],
+})
 
 const readOnlyFixture = (): DashboardSnapshot => ({
   ...postgresFixture(),
