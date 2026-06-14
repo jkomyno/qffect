@@ -72,6 +72,13 @@ export interface JobContext {
   readonly enqueuedAt: DateTime.Utc
   readonly startedAt: DateTime.Utc
   readonly idempotencyKey?: string
+  /**
+   * Stores the latest progress payload for this running claim. The update is
+   * conditional on the current lease and intentionally non-failing for the job
+   * handler: storage failures are logged by the runtime instead of turning
+   * observability loss into job failure.
+   */
+  readonly updateProgress: (progress: JobProgressUpdate) => Effect.Effect<void>
 }
 
 /** Arguments to `JobHandler.run`: the decoded `input` and the run's `ctx`. */
@@ -275,6 +282,19 @@ export type JobFailure =
       readonly kind: 'interrupted'
       readonly message: string
     }
+
+/** User-reported progress for a running job attempt. */
+export interface JobProgressUpdate {
+  readonly message?: string
+  readonly current?: number
+  readonly total?: number
+  readonly percent?: number
+}
+
+/** The latest persisted progress payload, with the runtime timestamp that stored it. */
+export interface JobProgress extends JobProgressUpdate {
+  readonly updatedAt: DateTime.Utc
+}
 
 /**
  * Lifecycle event emitted by the worker stream returned from `processJobs`.

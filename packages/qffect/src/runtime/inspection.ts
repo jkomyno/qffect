@@ -1,0 +1,62 @@
+import type { Duration } from 'effect'
+import { DateTime, Effect } from 'effect'
+import { recordQueueSnapshotMetrics } from '../metrics'
+import type { QffectStorageService, QueueSnapshot, QueueSnapshotSelector } from '../storage'
+import { emptyQueueSnapshotCounts, makeQueueSnapshot } from '../storage'
+import type { Registry } from './registry'
+
+export interface InspectQueuesOptions extends QueueSnapshotSelector {}
+
+export interface QueueSnapshotStreamOptions extends InspectQueuesOptions {
+  readonly interval: Duration.Input
+}
+
+export const inspectQueues = Effect.fn('Qffect.inspectQueues')(function* (
+  registry: Registry,
+  storage: QffectStorageService,
+  options?: InspectQueuesOptions,
+) {
+  const now = yield* DateTime.now
+  const queueNames = options?.queueNames ?? [...registry.queues.keys()]
+  const snapshot = yield* storage.inspectQueues({
+    now,
+    queueNames,
+    ...(options?.jobNames !== undefined ? { jobNames: options.jobNames } : undefined),
+  })
+  const enriched = addRegisteredZeroGroups(registry, snapshot, queueNames, options?.jobNames)
+  yield* recordQueueSnapshotMetrics(enriched)
+  return enriched
+})
+
+const addRegisteredZeroGroups = (
+  registry: Registry,
+  snapshot: QueueSnapshot,
+  queueNames: readonly string[],
+  jobNames: readonly string[] | undefined,
+): QueueSnapshot => {
+  const selectedQueues = new Set(queueNames)
+  const selectedJobs = jobNames === undefined ? undefined : new Set(jobNames)
+  const present = new Set(snapshot.groups.map((group) => `${group.queueName}\0${group.jobName}`))
+  const groups = [...snapshot.groups]
+
+  for (const job of registry.jobs.values()) {
+    if (!selectedQueues.has(job.queue.name)) {
+      continue
+    }
+    if (selectedJobs !== undefined && !selectedJobs.has(job.name)) {
+      continue
+    }
+    const key = `${job.queue.name}\0${job.name}`
+    if (present.has(key)) {
+      continue
+    }
+    groups.push({
+      queueName: job.queue.name,
+      jobName: job.name,
+      counts: emptyQueueSnapshotCounts(),
+      runningJobs: [],
+    })
+  }
+
+  return makeQueueSnapshot(snapshot.inspectedAt, groups)
+}

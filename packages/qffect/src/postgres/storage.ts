@@ -2,7 +2,7 @@ import { and, asc, eq, gt, inArray, isNotNull, lt, lte, or, sql, type SQL } from
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import { Array as Arr, DateTime, Effect } from 'effect'
 import { QffectStorageError } from '../errors'
-import type { EnqueueResult, JobFailure, JobId } from '../model'
+import type { EnqueueResult, JobFailure, JobId, JobProgressUpdate } from '../model'
 import { makeStorageTransientRetrySchedule, QffectStorageTransientRetryPolicy } from '../policy'
 import {
   QffectStorage,
@@ -16,12 +16,20 @@ import {
   type PruneStorageRequest,
   type PruneStorageResult,
   type QueueClaimPolicy,
+  type QueueJobSnapshot,
+  type QueueSnapshot,
+  type QueueSnapshotCounts,
+  type QueueSnapshotRequest,
+  type RunningJobSnapshot,
   type ReleaseStorageRequest,
   type RetryStorageRequest,
   type TerminalStatePruneRequest,
+  type UpdateJobProgressStorageRequest,
+  emptyQueueSnapshotCounts,
+  makeQueueSnapshot,
 } from '../storage'
 import { catchStorageError, isRetryableStorageCause, transitionResult } from './errors'
-import { decodeClaimedJob, toDbDate, toInsert, toStoredFailure } from './rows'
+import { decodeClaimedJob, toDbDate, toInsert, toStoredFailure, toStoredProgress } from './rows'
 import { qffectJobs } from './schema'
 
 const claimMatches = (
@@ -361,6 +369,24 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
       return yield* transitionResult('heartbeat', request.jobId, rows)
     }),
 
+    updateProgress: Effect.fn('QffectStoragePostgres.updateProgress')(function* (
+      request: UpdateJobProgressStorageRequest,
+    ): Effect.fn.Return<ClaimTransitionResult, QffectStorageError> {
+      const progress = yield* toStoredProgress(request.progress)
+      const rows = yield* db
+        .update(qffectJobs)
+        .set({
+          progress,
+          progressUpdatedAt: toDbDate(request.updatedAt),
+        })
+        .where(claimMatches(request, request.updatedAt))
+        .returning({ jobId: qffectJobs.jobId })
+        .pipe(retryTransient)
+        .pipe(catchStorageError('update progress'))
+
+      return yield* transitionResult('update progress', request.jobId, rows)
+    }),
+
     complete: Effect.fn('QffectStoragePostgres.complete')(function* (
       request: CompleteStorageRequest,
     ): Effect.fn.Return<ClaimTransitionResult, QffectStorageError> {
@@ -523,5 +549,130 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
 
       return yield* transitionResult('release', request.jobId, rows)
     }),
+
+    inspectQueues: Effect.fn('QffectStoragePostgres.inspectQueues')(function* (
+      request: QueueSnapshotRequest,
+    ): Effect.fn.Return<QueueSnapshot, QffectStorageError> {
+      const where = snapshotWhere(request)
+      const now = toDbDate(request.now)
+      const runningWhere =
+        where === undefined ? eq(qffectJobs.state, 'running') : and(where, eq(qffectJobs.state, 'running'))
+      const rows = yield* db
+        .select({
+          queueName: qffectJobs.queueName,
+          jobName: qffectJobs.jobName,
+          total: sql<number>`count(*)::int`,
+          queued: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued')::int`,
+          due: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued' and ${qffectJobs.runAt} <= ${now})::int`,
+          delayed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued' and ${qffectJobs.runAt} > ${now})::int`,
+          running: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running')::int`,
+          activeRunning: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running' and ${qffectJobs.leaseExpiresAt} > ${now})::int`,
+          expiredRunning: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running' and (${qffectJobs.leaseExpiresAt} <= ${now} or ${qffectJobs.leaseExpiresAt} is null))::int`,
+          completed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'completed')::int`,
+          failed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'failed')::int`,
+          nextRunAt: sql<Date | null>`min(${qffectJobs.runAt}) filter (where ${qffectJobs.state} = 'queued')`,
+          oldestQueuedAt: sql<Date | null>`min(${qffectJobs.enqueuedAt}) filter (where ${qffectJobs.state} = 'queued')`,
+        })
+        .from(qffectJobs)
+        .where(where)
+        .groupBy(qffectJobs.queueName, qffectJobs.jobName)
+        .orderBy(asc(qffectJobs.queueName), asc(qffectJobs.jobName))
+        .pipe(retryTransient)
+        .pipe(catchStorageError('inspect queues'))
+
+      const runningRows = yield* db
+        .select({
+          jobId: qffectJobs.jobId,
+          queueName: qffectJobs.queueName,
+          jobName: qffectJobs.jobName,
+          attempt: qffectJobs.attempt,
+          workerId: qffectJobs.workerId,
+          leaseExpiresAt: qffectJobs.leaseExpiresAt,
+          lastHeartbeatAt: qffectJobs.lastHeartbeatAt,
+          progress: qffectJobs.progress,
+          progressUpdatedAt: qffectJobs.progressUpdatedAt,
+        })
+        .from(qffectJobs)
+        .where(runningWhere)
+        .orderBy(asc(qffectJobs.queueName), asc(qffectJobs.jobName), asc(qffectJobs.jobId))
+        .pipe(retryTransient)
+        .pipe(catchStorageError('inspect running jobs'))
+
+      const runningByGroup = new Map<string, RunningJobSnapshot[]>()
+      for (const row of runningRows) {
+        const key = snapshotGroupKey(row.queueName, row.jobName)
+        const group = runningByGroup.get(key) ?? []
+        group.push({
+          jobId: row.jobId,
+          queueName: row.queueName,
+          jobName: row.jobName,
+          attempt: row.attempt,
+          ...(row.workerId !== null ? { workerId: row.workerId } : undefined),
+          ...(row.leaseExpiresAt !== null ? { leaseExpiresAt: DateTime.makeUnsafe(row.leaseExpiresAt) } : undefined),
+          ...(row.lastHeartbeatAt !== null ? { lastHeartbeatAt: DateTime.makeUnsafe(row.lastHeartbeatAt) } : undefined),
+          active: row.leaseExpiresAt !== null && row.leaseExpiresAt.getTime() > now.getTime(),
+          ...(row.progress !== null && row.progressUpdatedAt !== null
+            ? {
+                progress: {
+                  ...(row.progress as JobProgressUpdate),
+                  updatedAt: DateTime.makeUnsafe(row.progressUpdatedAt),
+                },
+              }
+            : undefined),
+        })
+        runningByGroup.set(key, group)
+      }
+
+      const groups: QueueJobSnapshot[] = rows.map((row) => {
+        const counts = countsFromSnapshotRow(row)
+        return {
+          queueName: row.queueName,
+          jobName: row.jobName,
+          counts,
+          ...(row.nextRunAt !== null ? { nextRunAt: DateTime.makeUnsafe(row.nextRunAt) } : undefined),
+          ...(row.oldestQueuedAt !== null ? { oldestQueuedAt: DateTime.makeUnsafe(row.oldestQueuedAt) } : undefined),
+          runningJobs: runningByGroup.get(snapshotGroupKey(row.queueName, row.jobName)) ?? [],
+        }
+      })
+      return makeQueueSnapshot(request.now, groups)
+    }),
   })
+})
+
+const snapshotGroupKey = (queueName: string, jobName: string): string => `${queueName}\0${jobName}`
+
+const snapshotWhere = (request: QueueSnapshotRequest): SQL | undefined => {
+  const filters: SQL[] = []
+  if (request.queueNames !== undefined) {
+    filters.push(request.queueNames.length === 0 ? sql`false` : inArray(qffectJobs.queueName, [...request.queueNames]))
+  }
+  if (request.jobNames !== undefined) {
+    filters.push(request.jobNames.length === 0 ? sql`false` : inArray(qffectJobs.jobName, [...request.jobNames]))
+  }
+  return filters.length === 0 ? undefined : and(...filters)
+}
+
+const countsFromSnapshotRow = (row: {
+  readonly total: number
+  readonly queued: number
+  readonly due: number
+  readonly delayed: number
+  readonly running: number
+  readonly activeRunning: number
+  readonly expiredRunning: number
+  readonly completed: number
+  readonly failed: number
+}): QueueSnapshotCounts => ({
+  ...emptyQueueSnapshotCounts(),
+  total: row.total,
+  queued: row.queued,
+  due: row.due,
+  delayed: row.delayed,
+  running: row.running,
+  activeRunning: row.activeRunning,
+  expiredRunning: row.expiredRunning,
+  completed: row.completed,
+  failed: row.failed,
+  terminal: row.completed + row.failed,
+  backlog: row.queued + row.expiredRunning,
 })

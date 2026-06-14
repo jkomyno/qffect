@@ -18,6 +18,7 @@ import type {
   BatchJobResult,
   JobContext,
   JobId,
+  JobProgressUpdate,
   WorkerEvent,
 } from '../model'
 import { QffectHeartbeatInterval, QffectLeaseDuration, QffectPollInterval } from '../policy'
@@ -80,14 +81,26 @@ const withExecutionTimeout = <A>(
 export const runExecutionUnit = (
   storage: QffectStorageService,
   unit: ExecutionUnit,
+  startedAt: DateTime.Utc,
 ): Effect.Effect<readonly WorkerEvent[], QffectWorkerError> => {
   switch (unit._tag) {
     case 'SingleJob':
-      return runClaimedJob(unit.handler, storage, unit.record)
+      return runClaimedJob(unit.handler, storage, unit.record, startedAt)
     case 'BatchCall':
-      return runClaimedBatch(unit.handler, storage, unit.records)
+      return runClaimedBatch(unit.handler, storage, unit.records, startedAt)
     case 'UnknownJob':
       return runUnknownJob(storage, unit.record)
+  }
+}
+
+export const executionUnitStartedEvents = (unit: ExecutionUnit): readonly WorkerEvent[] => {
+  switch (unit._tag) {
+    case 'SingleJob':
+      return [claimedEvent(unit.record), startedEvent(unit.record)]
+    case 'BatchCall':
+      return unit.records.flatMap((record) => [claimedEvent(record), startedEvent(record)])
+    case 'UnknownJob':
+      return []
   }
 }
 
@@ -122,12 +135,11 @@ const runUnknownJob = Effect.fn('Qffect.runUnknownJob')((storage: QffectStorageS
  * consume queue capacity forever.
  */
 const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
-  (handler: AnyJobHandler, storage: QffectStorageService, record: ClaimedJobRecord) =>
+  (handler: AnyJobHandler, storage: QffectStorageService, record: ClaimedJobRecord, startedAt: DateTime.Utc) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const startedAt = yield* DateTime.now
         yield* recordJobStartedMetrics(record, startedAt)
-        const ctx = jobContextFor(record, startedAt)
+        const ctx = jobContextFor(storage, record, startedAt)
 
         const outcome = yield* restore(
           Effect.raceFirst(
@@ -148,7 +160,7 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
 
         const terminal = yield* handleRunOutcome(storage, record, outcome)
 
-        return [claimedEvent(record), startedEvent(record), terminal] satisfies readonly WorkerEvent[]
+        return [terminal] satisfies readonly WorkerEvent[]
       }),
     ),
 )
@@ -160,12 +172,16 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
  * only the decode/run race is interruptible, every settlement write is not.
  */
 const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
-  (handler: AnyBatchJobHandler, storage: QffectStorageService, records: Arr.NonEmptyReadonlyArray<ClaimedJobRecord>) =>
+  (
+    handler: AnyBatchJobHandler,
+    storage: QffectStorageService,
+    records: Arr.NonEmptyReadonlyArray<ClaimedJobRecord>,
+    startedAt: DateTime.Utc,
+  ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const startedAt = yield* DateTime.now
         yield* Effect.forEach(records, (record) => recordJobStartedMetrics(record, startedAt), { discard: true })
-        const events: WorkerEvent[] = records.flatMap((record) => [claimedEvent(record), startedEvent(record)])
+        const events: WorkerEvent[] = []
 
         // Decode every record before the handler runs. A record whose payload
         // no longer decodes settles through the ordinary expected-failure
@@ -179,7 +195,10 @@ const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
             // re-validated the value against the job's own codec, so the cast
             // only re-crosses the type boundary the map erased — exactly as
             // in the individual path.
-            decoded.push({ record, item: { input: input.success as never, ctx: jobContextFor(record, startedAt) } })
+            decoded.push({
+              record,
+              item: { input: input.success as never, ctx: jobContextFor(storage, record, startedAt) },
+            })
           } else {
             events.push(yield* recordFailure(storage, record, Cause.fail(input.failure)))
           }
@@ -516,7 +535,11 @@ const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
   }
 })
 
-const jobContextFor = (record: ClaimedJobRecord, startedAt: DateTime.Utc): JobContext => ({
+const jobContextFor = (
+  storage: QffectStorageService,
+  record: ClaimedJobRecord,
+  startedAt: DateTime.Utc,
+): JobContext => ({
   jobId: record.jobId,
   jobName: record.jobName,
   queueName: record.queueName,
@@ -524,4 +547,20 @@ const jobContextFor = (record: ClaimedJobRecord, startedAt: DateTime.Utc): JobCo
   enqueuedAt: record.enqueuedAt,
   startedAt,
   ...(record.idempotencyKey !== undefined ? { idempotencyKey: record.idempotencyKey } : undefined),
+  updateProgress: (progress) => updateJobProgress(storage, record, progress),
 })
+
+const updateJobProgress = (
+  storage: QffectStorageService,
+  record: ClaimedJobRecord,
+  progress: JobProgressUpdate,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const updatedAt = yield* DateTime.now
+    yield* storage.updateProgress({ ...claimFor(record), updatedAt, progress })
+  }).pipe(
+    Effect.catchTag('QffectStorageError', (error) =>
+      Effect.logWarning('qffect job progress update failed', error).pipe(Effect.asVoid),
+    ),
+    Effect.asVoid,
+  )

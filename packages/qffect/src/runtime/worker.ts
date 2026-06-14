@@ -7,7 +7,7 @@ import { isBatchHandler } from '../model'
 import type { AnyBatchJobHandler, AnyWorkerHandler, JobId, WorkerEvent, WorkerOptions } from '../model'
 import { QffectLeaseDuration, QffectPollInterval, QffectPriorityStarvationThreshold } from '../policy'
 import type { ClaimedJobRecord, QffectStorageService, QueueClaimPolicy } from '../storage'
-import { releaseClaims, runExecutionUnit, type ExecutionUnit } from './execution'
+import { executionUnitStartedEvents, releaseClaims, runExecutionUnit, type ExecutionUnit } from './execution'
 import { runDueMaintenance } from './maintenance'
 import type { Registry } from './registry'
 import { resolveWorkerConcurrency, validateWorkerHandlers, validateWorkerTiming } from './validate'
@@ -50,8 +50,9 @@ export const processJobs = (
       // The worker claims whenever it has free slots, not when the previous
       // claim set settles (ADR-0022): one long-lived callback stream per
       // worker carries every event until teardown or failure. The stream's
-      // queue is bounded by the worker concurrency with the `suspend`
-      // strategy, and a unit's slots free only once its events have been
+      // queue is bounded by two events per worker slot with the `suspend`
+      // strategy: `job.claimed`/`job.started` can be observed before the
+      // handler settles, and a unit's slots free only once its terminal events have been
       // accepted — so a consumer that stops pulling stops the worker from
       // claiming within one buffer of undelivered events.
       return Stream.callback<WorkerEvent, QffectWorkerError>(
@@ -78,7 +79,11 @@ export const processJobs = (
             const forkUnit = (unit: ExecutionUnit): void => {
               const records = unit._tag === 'BatchCall' ? unit.records : [unit.record]
               const fiber = runFork(
-                runExecutionUnit(storage, unit).pipe(
+                Effect.gen(function* () {
+                  const startedAt = yield* DateTime.now
+                  yield* Queue.offerAll(queue, executionUnitStartedEvents(unit))
+                  return yield* runExecutionUnit(storage, unit, startedAt)
+                }).pipe(
                   Effect.matchCauseEffect({
                     onFailure: (cause) => Queue.failCause(queue, cause).pipe(Effect.asVoid),
                     onSuccess: (events) =>
@@ -90,9 +95,9 @@ export const processJobs = (
                             activeClaims.delete(record.jobId)
                           }
                         })
-                        // Refill is gated on event delivery: this offer
-                        // suspends while the consumer is not pulling, and the
-                        // unit's slots stay held until it completes.
+                        // Refill is gated on terminal event delivery: this
+                        // offer suspends while the consumer is not pulling,
+                        // and the unit's slots stay held until it completes.
                         yield* Queue.offerAll(queue, events)
                         yield* Effect.sync(() => {
                           heldSlots -= records.length
@@ -228,7 +233,7 @@ export const processJobs = (
               }
             })
           }),
-        { bufferSize: concurrency, strategy: 'suspend' },
+        { bufferSize: concurrency * 2, strategy: 'suspend' },
       )
     }),
   )

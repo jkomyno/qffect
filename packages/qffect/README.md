@@ -16,7 +16,7 @@
 - Batch handlers: `defineBatchHandler` binds the same job contract to a `run` that receives a whole group of claimed records, for [side effects that are naturally batch-shaped](#batch-handlers) — one embedding request, one bulk insert. Durability stays per record: each job keeps its own lease, retry policy, attempt counter, idempotency key, and events.
 - Failures keep their types. A job's typed error channel drives retries; a defect fails the job immediately; an interruption releases the claim without consuming an attempt; an expected error marked as a [permanent failure](#permanent-failures) opts out of its remaining retries.
 - [Execution timeouts](#execution-timeouts): a handler that exceeds its declared `timeout` is interrupted and the attempt fails with a typed `JobTimeoutError` that retries under the record's snapshot, bounding how long one run holds its slot. Declared on the handler, never persisted, no default.
-- Workers are `Stream`s of lifecycle events, so tests, CLIs, and dashboards observe the exact same events the managed worker drains.
+- Workers are `Stream`s of lifecycle events, and storage-backed queue snapshots expose cross-worker queue progress without having to consume worker events.
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
 - Idempotent enqueue: a key scoped per job name dedupes work while the original record is retained, and re-enqueueing reports the existing job instead of creating a twin.
 - [Batch enqueue](#batch-enqueue): `enqueueAll` writes a whole batch for one contract in one atomic transaction, behaving exactly as enqueueing the entries one at a time — same validation, same per-name dedup — with one positional result per entry.
@@ -177,7 +177,7 @@ The contract:
 - Concurrency is counted in records, not handler calls: a batch of 20 jobs consumes 20 queue slots and 20 worker slots. `maxSize` is an execution shape, not a way around durable capacity.
 - Heartbeats cover every record in a running call. If any of them reports a stale claim, the whole call is treated as lost: the handler is interrupted, still-owned records are released, and every record surfaces as `job.lost` — a worker that lost part of a batch must not keep applying side effects for the rest.
 
-Batch handlers emit the same per-record lifecycle events as individual handlers, so the worker stream stays the single inspection surface.
+Batch handlers emit the same per-record lifecycle events as individual handlers, and storage-backed snapshots expose their records through the same queue/job groups as individual handlers.
 
 ### Producers and workers
 
@@ -193,7 +193,7 @@ Enqueueing is typed against the contract alone, so an enqueue-only process regis
 
 ## Worker events
 
-`processJobs` returns the worker as a `Stream` of lifecycle events; `runWorker` drains that same stream until interrupted. Every job the worker runs surfaces as `job.claimed`, then `job.started`, then exactly one settlement event:
+`processJobs` returns the worker as a `Stream` of lifecycle events; `runWorker` drains that same stream until interrupted. Every job the worker runs surfaces as `job.claimed`, then `job.started`, then exactly one settlement event. `job.claimed` and `job.started` are emitted before the handler runs, so long-running jobs are visible while they are still active:
 
 | Event           | Meaning                                                                                                                                                                    |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -207,6 +207,31 @@ Enqueueing is typed against the contract alone, so an enqueue-only process regis
 The worker claims whenever it has free slots: a slot frees as soon as its record settles, and the next claim refills however many slots are free at that moment, so utilization tracks job completion instead of waiting out the slowest job of a claim set. Records in flight never exceed the worker's concurrency, a job's events surface as soon as that job settles, and a consumer that stops pulling events stops the worker from claiming more work. `unknown-job` means the worker claimed a job name outside its registry and released the claim, so a better-matched worker can pick it up; such a claim surfaces as a single `job.lost` event with no `job.claimed` or `job.started` before it.
 
 Interrupting a worker never strands claims: the running job is interruptible, but the storage write that settles it is not, and interrupted claims are released back to `queued` without consuming an attempt.
+
+## Queue inspection and progress
+
+`inspectQueues` reads a storage-backed snapshot, grouped by queue and job name. It reports queued counts split into `due` and `delayed`, running counts split into `activeRunning` and `expiredRunning`, terminal counts, `backlog`, `nextRunAt`, `oldestQueuedAt`, and the running records' latest progress payloads. Because it reads storage, the counts are cross-worker; `runWorker` may keep draining events while a separate fiber samples snapshots:
+
+```ts
+const snapshot = yield * qffect.inspectQueues()
+
+const snapshots = qffect.streamQueueSnapshots({
+  interval: '5 seconds',
+  queueNames: ['email'],
+})
+```
+
+Handlers can persist their latest progress through `ctx.updateProgress`. The update is conditional on the current claim token and is intentionally non-failing for the handler: a storage failure is logged by qffect instead of turning monitoring loss into job failure.
+
+```ts
+const SendEmailHandler = defineHandler(SendEmail, ({ ctx }) =>
+  Effect.gen(function* () {
+    yield* ctx.updateProgress({ message: 'rendered template', percent: 25 })
+    // send the email...
+    yield* ctx.updateProgress({ message: 'sent', percent: 100 })
+  }),
+)
+```
 
 ## Retries
 

@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { DateTime, Effect, Schema } from 'effect'
 import { QffectStorageError } from '../errors'
-import type { JobFailure } from '../model'
+import type { JobFailure, JobProgressUpdate } from '../model'
 import { ResolvedRetryPolicy } from '../retry'
 import type { ClaimedJobRecord, StoredJobRecord } from '../storage'
 import { toStorageError } from './errors'
@@ -24,6 +24,13 @@ const PersistedFailure = Schema.Union([
   }),
 ])
 
+const PersistedProgress = Schema.Struct({
+  message: Schema.optionalKey(Schema.String),
+  current: Schema.optionalKey(Schema.Number),
+  total: Schema.optionalKey(Schema.Number),
+  percent: Schema.optionalKey(Schema.Number),
+})
+
 const JobRow = Schema.Struct({
   jobId: Schema.String,
   jobName: Schema.String,
@@ -43,6 +50,8 @@ const JobRow = Schema.Struct({
   failedAt: Schema.NullOr(Schema.DateTimeUtcFromDate),
   idempotencyKey: Schema.NullOr(Schema.String),
   failure: Schema.NullOr(PersistedFailure),
+  progress: Schema.NullOr(PersistedProgress),
+  progressUpdatedAt: Schema.NullOr(Schema.DateTimeUtcFromDate),
   workerId: Schema.NullOr(Schema.String),
   leaseToken: Schema.NullOr(Schema.String),
   leaseExpiresAt: Schema.NullOr(Schema.DateTimeUtcFromDate),
@@ -52,6 +61,7 @@ const JobRow = Schema.Struct({
 const decodeRow = Schema.decodeUnknownEffect(JobRow)
 const decodeJson = Schema.decodeUnknownEffect(Schema.Json)
 const decodePersistedFailure = Schema.decodeUnknownEffect(PersistedFailure)
+const decodePersistedProgress = Schema.decodeUnknownEffect(PersistedProgress)
 const decodeRetryPolicy = Schema.decodeUnknownEffect(ResolvedRetryPolicy)
 
 export const toDbDate = DateTime.toDateUtc
@@ -99,6 +109,9 @@ const normalizeRow = (row: typeof JobRow.Type): StoredJobRecord => ({
   ...(row.failure !== null ? { failure: row.failure as JobFailure } : undefined),
   ...(row.completedAt !== null ? { completedAt: row.completedAt } : undefined),
   ...(row.failedAt !== null ? { failedAt: row.failedAt } : undefined),
+  ...(row.progress !== null && row.progressUpdatedAt !== null
+    ? { progress: { ...(row.progress as JobProgressUpdate), updatedAt: row.progressUpdatedAt } }
+    : undefined),
   ...(row.workerId !== null ? { workerId: row.workerId } : undefined),
   ...(row.leaseToken !== null ? { leaseToken: row.leaseToken } : undefined),
   ...(row.leaseExpiresAt !== null ? { leaseExpiresAt: row.leaseExpiresAt } : undefined),
@@ -126,7 +139,17 @@ export const toInsert = Effect.fn('QffectStoragePostgres.toInsert')(function* (r
     enqueuedAt: toDbDate(record.enqueuedAt),
     runAt: toDbDate(record.runAt),
     idempotencyKey: record.idempotencyKey ?? null,
+    progress: record.progress === undefined ? null : yield* toStoredProgress(record.progress),
+    progressUpdatedAt: record.progress === undefined ? null : toDbDate(record.progress.updatedAt),
   }
+})
+
+export const toStoredProgress = Effect.fn('QffectStoragePostgres.toStoredProgress')(function* (
+  progress: JobProgressUpdate,
+) {
+  return yield* decodePersistedProgress(progress).pipe(
+    Effect.mapError((cause) => toStorageError('encode progress', cause)),
+  )
 })
 
 export const toStoredFailure = Effect.fn('QffectStoragePostgres.toStoredFailure')(function* (failure: JobFailure) {

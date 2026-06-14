@@ -1,0 +1,131 @@
+import { assert, describe, it } from '@effect/vitest'
+import { assertDefined } from '@effect/vitest/utils'
+import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Metric, Ref, Schema, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
+import { Qffect, QffectSnapshotJobsGauge, defineHandler, defineJob, defineQueue } from 'src'
+import type { WorkerEvent } from 'src'
+import { QffectStorageMemory } from 'src/memory'
+
+const InspectQueue = defineQueue({
+  name: 'inspect',
+  concurrency: 1,
+})
+
+const Input = Schema.Struct({
+  value: Schema.String,
+})
+
+const RunningJob = defineJob({
+  name: 'inspect.running',
+  queue: InspectQueue,
+  input: Input,
+})
+
+const DueJob = defineJob({
+  name: 'inspect.due',
+  queue: InspectQueue,
+  input: Input,
+})
+
+const DelayedJob = defineJob({
+  name: 'inspect.delayed',
+  queue: InspectQueue,
+  input: Input,
+})
+
+const DueHandler = defineHandler(DueJob, () => Effect.void)
+const DelayedHandler = defineHandler(DelayedJob, () => Effect.void)
+
+const layer = Qffect.layer({ jobs: [RunningJob, DueJob, DelayedJob], queues: [InspectQueue] }).pipe(
+  Layer.provide(QffectStorageMemory),
+)
+
+const base = DateTime.makeUnsafe('2026-06-14T00:00:00.000Z')
+
+describe('Qffect queue inspection', () => {
+  it.effect('returns storage-backed counts and the latest running-job progress', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(base))
+      const releaseRunning = yield* Deferred.make<void>()
+      const progressWritten = yield* Deferred.make<void>()
+      const RunningHandler = defineHandler(RunningJob, ({ ctx }) =>
+        ctx
+          .updateProgress({ message: 'halfway', current: 1, total: 2, percent: 50 })
+          .pipe(
+            Effect.andThen(Deferred.succeed(progressWritten, void 0)),
+            Effect.andThen(Deferred.await(releaseRunning)),
+          ),
+      )
+
+      const qffect = yield* Qffect
+      yield* qffect.enqueue(RunningJob, { value: 'running' }, { priority: -1 })
+      yield* qffect.enqueue(DueJob, { value: 'due' })
+      yield* qffect.enqueue(DelayedJob, { value: 'delayed' }, { delay: Duration.hours(1) })
+
+      const seen = yield* Ref.make<readonly WorkerEvent[]>([])
+      const consumer = yield* qffect
+        .processJobs({
+          concurrency: 1,
+          workerId: 'inspect-worker',
+          handlers: [RunningHandler, DueHandler, DelayedHandler],
+        })
+        .pipe(
+          Stream.runForEach((event) => Ref.update(seen, (events) => [...events, event])),
+          Effect.forkChild,
+        )
+      yield* Deferred.await(progressWritten)
+
+      const snapshot = yield* qffect.inspectQueues()
+      const running = snapshot.groups.find((group) => group.jobName === RunningJob.name)
+      const due = snapshot.groups.find((group) => group.jobName === DueJob.name)
+      const delayed = snapshot.groups.find((group) => group.jobName === DelayedJob.name)
+      assertDefined(running)
+      assertDefined(due)
+      assertDefined(delayed)
+
+      assert.strictEqual(snapshot.totals.backlog, 2)
+      assert.strictEqual(snapshot.totals.activeRunning, 1)
+      assert.strictEqual(running.counts.running, 1)
+      assert.strictEqual(running.counts.activeRunning, 1)
+      assert.strictEqual(due.counts.due, 1)
+      assert.strictEqual(delayed.counts.delayed, 1)
+
+      const [runningJob] = running.runningJobs
+      assertDefined(runningJob)
+      assert.strictEqual(runningJob.workerId, 'inspect-worker')
+      assert.strictEqual(runningJob.progress?.message, 'halfway')
+      assert.strictEqual(runningJob.progress?.percent, 50)
+
+      const backlogGauge = yield* Metric.value(
+        Metric.withAttributes(QffectSnapshotJobsGauge, {
+          'qffect.queue.name': InspectQueue.name,
+          'qffect.job.name': DueJob.name,
+          'qffect.snapshot.state': 'backlog',
+        }),
+      )
+      assert.strictEqual(backlogGauge.value, 1)
+
+      yield* Deferred.succeed(releaseRunning, void 0)
+      yield* Fiber.interrupt(consumer)
+    }).pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map())),
+  )
+
+  it.effect('streams scheduled queue snapshots without consuming worker events', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(base))
+      const qffect = yield* Qffect
+      const consumer = yield* qffect
+        .streamQueueSnapshots({ interval: Duration.seconds(1) })
+        .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild)
+      yield* TestClock.adjust(Duration.seconds(1))
+      const snapshots = yield* Fiber.join(consumer)
+
+      assert.lengthOf(snapshots, 2)
+      assert.strictEqual(snapshots[0]?.totals.total, 0)
+      assert.deepStrictEqual(
+        snapshots[0]?.groups.map((group) => group.jobName).toSorted(),
+        [DelayedJob.name, DueJob.name, RunningJob.name].toSorted(),
+      )
+    }).pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map())),
+  )
+})

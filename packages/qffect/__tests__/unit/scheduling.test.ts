@@ -12,6 +12,7 @@ import {
   defineHandler,
   defineJob,
   defineQueue,
+  makeQueueSnapshot,
 } from 'src'
 import type { TerminalRetentionPolicy, WorkerEvent } from 'src'
 import { QffectStorageMemory } from 'src/memory'
@@ -92,14 +93,15 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
         // freed slot after each fast settlement, with no clock advance.
         const events = yield* qffect
           .processJobs({ concurrency: 2, handlers: [SlowHandler, FastHandler] })
-          .pipe(Stream.take(9), Stream.runCollect)
+          .pipe(Stream.take(11), Stream.runCollect)
 
-        // Every event belongs to a fast job: the slow job has not settled,
-        // so it has contributed nothing to the stream.
-        assert.deepStrictEqual(
-          events.map((event) => ('jobName' in event ? event.jobName : event.type)),
-          Array.from({ length: 9 }, () => FastJob.name),
+        // The slow job is visible as claimed/started while it runs, but it has
+        // not settled; continuous claiming still drains the fast jobs.
+        assert.lengthOf(
+          events.filter((event) => 'jobName' in event && event.jobName === SlowJob.name),
+          2,
         )
+        assert.isUndefined(events.find((event) => event.type === 'job.completed' && event.jobName === SlowJob.name))
         const completed = eventsOfType(events, 'job.completed')
         assert.deepStrictEqual(
           completed.map((event) => event.jobId).toSorted(),
@@ -193,10 +195,11 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
         // change nothing because undelivered events keep the slots held.
         yield* TestClock.adjust(Duration.seconds(10))
 
-        // Two slots in flight plus at most one unit whose events drained
-        // into the buffer before it filled: far below the 20 due records.
+        // Two slots in flight plus a small bounded number of units whose live
+        // start events drained into the buffer before it filled: far below the
+        // 20 due records.
         assert.isAtLeast(counting.claimedRecords(), 2)
-        assert.isAtMost(counting.claimedRecords(), 4)
+        assert.isAtMost(counting.claimedRecords(), 6)
         yield* Fiber.interrupt(consumer)
       }).pipe(Effect.provide(layer))
     }),
@@ -357,7 +360,7 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
 
         const consumer = yield* qffect
           .processJobs({ concurrency: 2, handlers: [SlowHandler, FastHandler] })
-          .pipe(Stream.take(3), Stream.runCollect, Effect.forkChild)
+          .pipe(Stream.take(5), Stream.runCollect, Effect.forkChild)
         yield* Deferred.await(slowStarted)
         // The worker has one free slot and storage has nothing due: the
         // empty claim emits nothing, because the worker is busy, not idle.
@@ -371,8 +374,9 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
         const events = yield* Fiber.join(consumer)
         assert.deepStrictEqual(
           events.map((event) => event.type),
-          ['job.claimed', 'job.started', 'job.completed'],
+          ['job.claimed', 'job.started', 'job.claimed', 'job.started', 'job.completed'],
         )
+        assert.isUndefined(events.find((event) => event.type === 'worker.idle'))
         const completed = eventsOfType(events, 'job.completed')
         assert.deepStrictEqual(
           completed.map((event) => event.jobId),
@@ -558,12 +562,16 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
           Effect.fail(new QffectStorageError({ operation: 'claimBatch', message: 'claim storage failed' })),
         ),
         heartbeat: Effect.fn('FailingClaimStorage.heartbeat')(() => Effect.succeed('stale' as const)),
+        updateProgress: Effect.fn('FailingClaimStorage.updateProgress')(() => Effect.succeed('stale' as const)),
         complete: Effect.fn('FailingClaimStorage.complete')(() => Effect.succeed('stale' as const)),
         retry: Effect.fn('FailingClaimStorage.retry')(() => Effect.succeed('stale' as const)),
         fail: Effect.fn('FailingClaimStorage.fail')(() => Effect.succeed('stale' as const)),
         release: Effect.fn('FailingClaimStorage.release')(() => Effect.succeed('stale' as const)),
         pruneTerminalRecords: Effect.fn('FailingClaimStorage.pruneTerminalRecords')(() =>
           Effect.succeed({ deletedCompleted: 0, deletedFailed: 0 }),
+        ),
+        inspectQueues: Effect.fn('FailingClaimStorage.inspectQueues')((request) =>
+          Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
       })
       const layer = Qffect.layer({ jobs: [ClaimJob], queues: [SchedulingQueue] }).pipe(

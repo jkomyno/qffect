@@ -1,6 +1,6 @@
 import { Array as Arr, Context, DateTime, Effect } from 'effect'
 import type { QffectStorageError } from './errors'
-import type { EnqueueResult, JobFailure, JobId } from './model'
+import type { EnqueueResult, JobFailure, JobId, JobProgress, JobProgressUpdate } from './model'
 import type { ResolvedRetryPolicy } from './retry'
 
 /**
@@ -49,6 +49,7 @@ export interface StoredJobRecord {
   readonly failure?: JobFailure
   readonly completedAt?: DateTime.Utc
   readonly failedAt?: DateTime.Utc
+  readonly progress?: JobProgress
   readonly workerId?: string
   readonly leaseToken?: string
   readonly leaseExpiresAt?: DateTime.Utc
@@ -122,6 +123,11 @@ export interface HeartbeatStorageRequest extends JobClaim {
   readonly leaseExpiresAt: DateTime.Utc
 }
 
+export interface UpdateJobProgressStorageRequest extends JobClaim {
+  readonly updatedAt: DateTime.Utc
+  readonly progress: JobProgressUpdate
+}
+
 /**
  * Retention bounds for one terminal state, already resolved by the runtime —
  * adapters never read configuration or call database-local time functions to
@@ -147,6 +153,111 @@ export interface PruneStorageRequest {
 export interface PruneStorageResult {
   readonly deletedCompleted: number
   readonly deletedFailed: number
+}
+
+export interface QueueSnapshotSelector {
+  readonly queueNames?: readonly string[]
+  readonly jobNames?: readonly string[]
+}
+
+export interface QueueSnapshotRequest extends QueueSnapshotSelector {
+  readonly now: DateTime.Utc
+}
+
+export interface QueueSnapshotCounts {
+  /**
+   * Outstanding work not currently held by a live worker: queued rows plus
+   * expired running rows that a later claim can recover.
+   */
+  readonly backlog: number
+  readonly queued: number
+  readonly due: number
+  readonly delayed: number
+  readonly running: number
+  readonly activeRunning: number
+  readonly expiredRunning: number
+  readonly completed: number
+  readonly failed: number
+  readonly terminal: number
+  readonly total: number
+}
+
+export interface RunningJobSnapshot {
+  readonly jobId: JobId
+  readonly queueName: string
+  readonly jobName: string
+  readonly attempt: number
+  readonly workerId?: string
+  readonly leaseExpiresAt?: DateTime.Utc
+  readonly lastHeartbeatAt?: DateTime.Utc
+  readonly active: boolean
+  readonly progress?: JobProgress
+}
+
+export interface QueueJobSnapshot {
+  readonly queueName: string
+  readonly jobName: string
+  readonly counts: QueueSnapshotCounts
+  /** Earliest `runAt` among queued records in this queue/job group. */
+  readonly nextRunAt?: DateTime.Utc
+  /** Oldest enqueue time among queued records in this queue/job group. */
+  readonly oldestQueuedAt?: DateTime.Utc
+  /** Running records in this group, including their active/expired lease status and latest progress payload. */
+  readonly runningJobs: readonly RunningJobSnapshot[]
+}
+
+export interface QueueSnapshot {
+  readonly inspectedAt: DateTime.Utc
+  readonly groups: readonly QueueJobSnapshot[]
+  readonly totals: QueueSnapshotCounts
+}
+
+type MutableQueueSnapshotCounts = {
+  -readonly [Key in keyof QueueSnapshotCounts]: QueueSnapshotCounts[Key]
+}
+
+const emptyMutableQueueSnapshotCounts = (): MutableQueueSnapshotCounts => ({
+  backlog: 0,
+  queued: 0,
+  due: 0,
+  delayed: 0,
+  running: 0,
+  activeRunning: 0,
+  expiredRunning: 0,
+  completed: 0,
+  failed: 0,
+  terminal: 0,
+  total: 0,
+})
+
+export const emptyQueueSnapshotCounts = (): QueueSnapshotCounts => emptyMutableQueueSnapshotCounts()
+
+export const makeQueueSnapshot = (inspectedAt: DateTime.Utc, groups: readonly QueueJobSnapshot[]): QueueSnapshot => {
+  const totals = emptyMutableQueueSnapshotCounts()
+  for (const group of groups) {
+    addCounts(totals, group.counts)
+  }
+  return {
+    inspectedAt,
+    groups: [...groups].toSorted(
+      (left, right) => left.queueName.localeCompare(right.queueName) || left.jobName.localeCompare(right.jobName),
+    ),
+    totals,
+  }
+}
+
+const addCounts = (target: MutableQueueSnapshotCounts, counts: QueueSnapshotCounts): void => {
+  target.backlog += counts.backlog
+  target.queued += counts.queued
+  target.due += counts.due
+  target.delayed += counts.delayed
+  target.running += counts.running
+  target.activeRunning += counts.activeRunning
+  target.expiredRunning += counts.expiredRunning
+  target.completed += counts.completed
+  target.failed += counts.failed
+  target.terminal += counts.terminal
+  target.total += counts.total
 }
 
 /**
@@ -193,6 +304,10 @@ export interface QffectStorageService {
   ) => Effect.Effect<readonly ClaimedJobRecord[], QffectStorageError>
   /** Extends a `running` record's lease, conditional on the current lease token. */
   readonly heartbeat: (request: HeartbeatStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
+  /** Stores the latest progress payload for a `running` record, conditional on the current lease token. */
+  readonly updateProgress: (
+    request: UpdateJobProgressStorageRequest,
+  ) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
   /** Transitions a `running` record to `completed`, conditional on the current lease token. */
   readonly complete: (request: CompleteStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
   /**
@@ -223,6 +338,13 @@ export interface QffectStorageService {
    * terminal record releases any idempotency key it held.
    */
   readonly pruneTerminalRecords: (request: PruneStorageRequest) => Effect.Effect<PruneStorageResult, QffectStorageError>
+  /**
+   * Reads a storage-backed queue progress snapshot across workers. Adapters
+   * group records by queue and job name, split queued work into due vs delayed,
+   * split running work into active vs expired leases relative to `now`, and
+   * return terminal counts plus the running records' latest progress payloads.
+   */
+  readonly inspectQueues: (request: QueueSnapshotRequest) => Effect.Effect<QueueSnapshot, QffectStorageError>
 }
 
 /**

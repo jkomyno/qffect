@@ -28,7 +28,7 @@ The name comes from `q` already sounding like "queue" in English; spelling out `
 - Expected failures stay in typed Effect error channels; defects fail immediately; interruptions release claims without consuming an attempt; errors marked as permanent failures opt out of their remaining retries.
 - Per-handler execution timeouts: a handler that exceeds its declared `timeout` is interrupted and the attempt fails with a typed `JobTimeoutError` that retries under the record's snapshot — bounding how long one run may hold its slot, with no default.
 - Retry timing is data, not code: fixed or jittered exponential backoff declared on jobs and queues, resolved into a serializable snapshot at enqueue time, and persisted with each record — so a redeploy never changes the retries of jobs already stored.
-- Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`).
+- Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`), with storage-backed queue snapshots for cross-worker monitoring.
 - Storage behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, and versioned migrations for durability.
 - Idempotent enqueue with keys scoped per job name (deduplicating while the original record is retained), plus delayed jobs.
 - Job priorities: a signed integer per record where smaller claims earlier (default `0`), declared on the job contract or per enqueue and persisted at enqueue time, with a starvation threshold (default five minutes) that bounds how long priority can hold a record back.

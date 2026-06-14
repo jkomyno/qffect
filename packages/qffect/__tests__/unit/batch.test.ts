@@ -11,6 +11,7 @@ import {
   defineHandler,
   defineJob,
   defineQueue,
+  makeQueueSnapshot,
 } from 'src'
 import type { BatchJobResult, ClaimedJobRecord, ReleaseStorageRequest, StoredJobRecord, WorkerEvent } from 'src'
 import { QffectStorageMemory } from 'src/memory'
@@ -502,6 +503,7 @@ describe('Qffect batch handlers', () => {
           }),
         ),
         heartbeat: Effect.fn('StaleBatchStorage.heartbeat')(() => Effect.succeed('stale' as const)),
+        updateProgress: Effect.fn('StaleBatchStorage.updateProgress')(() => Effect.succeed('stale' as const)),
         complete: Effect.fn('StaleBatchStorage.complete')(() => Effect.die('a lost batch must not complete')),
         retry: Effect.fn('StaleBatchStorage.retry')(() => Effect.die('a lost batch must not retry')),
         fail: Effect.fn('StaleBatchStorage.fail')(() => Effect.die('a lost batch must not fail records')),
@@ -513,6 +515,9 @@ describe('Qffect batch handlers', () => {
         ),
         pruneTerminalRecords: Effect.fn('StaleBatchStorage.pruneTerminalRecords')(() =>
           Effect.succeed({ deletedCompleted: 0, deletedFailed: 0 }),
+        ),
+        inspectQueues: Effect.fn('StaleBatchStorage.inspectQueues')((request) =>
+          Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
       })
 

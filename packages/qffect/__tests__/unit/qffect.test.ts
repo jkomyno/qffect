@@ -42,6 +42,7 @@ import {
   defineJob,
   defineQueue,
   isPermanentFailure,
+  makeQueueSnapshot,
 } from 'src'
 import type { ClaimedJobRecord, RetryBackoff, StoredJobRecord } from 'src'
 import type { ReleaseStorageRequest } from 'src'
@@ -739,12 +740,16 @@ describe('Qffect memory runtime', () => {
           }),
         ),
         heartbeat: Effect.fn('ObservingWorkerStorage.heartbeat')(() => Effect.succeed('stale' as const)),
+        updateProgress: Effect.fn('ObservingWorkerStorage.updateProgress')(() => Effect.succeed('stale' as const)),
         complete: Effect.fn('ObservingWorkerStorage.complete')(() => Effect.succeed('stale' as const)),
         retry: Effect.fn('ObservingWorkerStorage.retry')(() => Effect.succeed('stale' as const)),
         fail: Effect.fn('ObservingWorkerStorage.fail')(() => Effect.succeed('stale' as const)),
         release: Effect.fn('ObservingWorkerStorage.release')(() => Effect.succeed('stale' as const)),
         pruneTerminalRecords: Effect.fn('ObservingWorkerStorage.pruneTerminalRecords')(() =>
           Effect.succeed({ deletedCompleted: 0, deletedFailed: 0 }),
+        ),
+        inspectQueues: Effect.fn('ObservingWorkerStorage.inspectQueues')((request) =>
+          Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
       })
       const layer = Qffect.layer({
@@ -993,12 +998,16 @@ describe('Qffect memory runtime', () => {
           }),
         ),
         heartbeat: Effect.fn('StaleSettlementStorage.heartbeat')(() => Effect.succeed('applied' as const)),
+        updateProgress: Effect.fn('StaleSettlementStorage.updateProgress')(() => Effect.succeed('stale' as const)),
         complete: Effect.fn('StaleSettlementStorage.complete')(() => Effect.succeed('stale' as const)),
         retry: Effect.fn('StaleSettlementStorage.retry')(() => Effect.succeed('stale' as const)),
         fail: Effect.fn('StaleSettlementStorage.fail')(() => Effect.succeed('stale' as const)),
         release: Effect.fn('StaleSettlementStorage.release')(() => Effect.succeed('stale' as const)),
         pruneTerminalRecords: Effect.fn('StaleSettlementStorage.pruneTerminalRecords')(() =>
           Effect.succeed({ deletedCompleted: 0, deletedFailed: 0 }),
+        ),
+        inspectQueues: Effect.fn('StaleSettlementStorage.inspectQueues')((request) =>
+          Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
       })
 
@@ -1062,6 +1071,7 @@ describe('Qffect memory runtime', () => {
           }),
         ),
         heartbeat: Effect.fn('PartialRegistryStorage.heartbeat')(() => Effect.succeed('applied' as const)),
+        updateProgress: Effect.fn('PartialRegistryStorage.updateProgress')(() => Effect.succeed('stale' as const)),
         complete: Effect.fn('PartialRegistryStorage.complete')(() => Effect.die('unknown job should not complete')),
         retry: Effect.fn('PartialRegistryStorage.retry')(() => Effect.die('unknown job should not retry')),
         fail: Effect.fn('PartialRegistryStorage.fail')(() => Effect.die('unknown job should not fail')),
@@ -1073,6 +1083,9 @@ describe('Qffect memory runtime', () => {
         ),
         pruneTerminalRecords: Effect.fn('PartialRegistryStorage.pruneTerminalRecords')(() =>
           Effect.succeed({ deletedCompleted: 0, deletedFailed: 0 }),
+        ),
+        inspectQueues: Effect.fn('PartialRegistryStorage.inspectQueues')((request) =>
+          Effect.succeed(makeQueueSnapshot(request.now, [])),
         ),
       })
       const layer = Qffect.layer({

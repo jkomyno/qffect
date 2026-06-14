@@ -1,5 +1,6 @@
 import * as Pg from '@effect/sql-pg/PgClient'
 import { assert, beforeEach, describe, it } from '@effect/vitest'
+import { assertDefined } from '@effect/vitest/utils'
 import { DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect'
 import {
   Qffect,
@@ -135,7 +136,14 @@ describe('QffectStoragePostgres', () => {
         order by version
       `
 
-      assert.deepStrictEqual(versions, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }])
+      assert.deepStrictEqual(versions, [
+        { version: 1 },
+        { version: 2 },
+        { version: 3 },
+        { version: 4 },
+        { version: 5 },
+        { version: 6 },
+      ])
     }).pipe(Effect.provide(PgLayer)),
   )
 
@@ -477,6 +485,72 @@ describe('QffectStoragePostgres', () => {
         maxCount: 1,
       })
       assert.strictEqual(reclaimed?.attempt, 2)
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('inspects queue counts and latest progress across persisted records', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const claimOne = (jobId: string, workerId: string, leaseToken: string) =>
+        storage
+          .claimBatch({
+            queues: [{ name: TestQueue.name, concurrency: 4 }],
+            now: fixed,
+            workerId,
+            leaseToken,
+            leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+            maxCount: 1,
+          })
+          .pipe(Effect.map(([record]) => record))
+
+      yield* storage.enqueueBatch({ records: [makeRecord('snapshot-running')] })
+      const running = yield* claimOne('snapshot-running', 'snapshot-worker', 'snapshot-lease')
+      assertDefined(running)
+      yield* storage.updateProgress({
+        jobId: running.jobId,
+        workerId: running.workerId,
+        leaseToken: running.leaseToken,
+        updatedAt: fixed,
+        progress: { message: 'postgres progress', current: 1, total: 4, percent: 25 },
+      })
+
+      yield* storage.enqueueBatch({ records: [{ ...makeRecord('snapshot-delayed'), runAt: later }] })
+
+      yield* storage.enqueueBatch({ records: [makeRecord('snapshot-completed')] })
+      const completed = yield* claimOne('snapshot-completed', 'snapshot-worker', 'snapshot-complete-lease')
+      assertDefined(completed)
+      yield* storage.complete({
+        jobId: completed.jobId,
+        workerId: completed.workerId,
+        leaseToken: completed.leaseToken,
+        completedAt: fixed,
+      })
+
+      yield* storage.enqueueBatch({ records: [makeRecord('snapshot-failed')] })
+      const failed = yield* claimOne('snapshot-failed', 'snapshot-worker', 'snapshot-fail-lease')
+      assertDefined(failed)
+      yield* storage.fail({
+        jobId: failed.jobId,
+        workerId: failed.workerId,
+        leaseToken: failed.leaseToken,
+        failedAt: fixed,
+        failure: { kind: 'expected', message: 'snapshot failed', error: { _tag: 'SnapshotFailure' } },
+      })
+
+      const snapshot = yield* storage.inspectQueues({ now: fixed, queueNames: [TestQueue.name] })
+      const group = snapshot.groups.find((entry) => entry.jobName === SucceedJob.name)
+      assertDefined(group)
+      assert.strictEqual(group.counts.total, 4)
+      assert.strictEqual(group.counts.backlog, 1)
+      assert.strictEqual(group.counts.delayed, 1)
+      assert.strictEqual(group.counts.activeRunning, 1)
+      assert.strictEqual(group.counts.completed, 1)
+      assert.strictEqual(group.counts.failed, 1)
+      assert.strictEqual(group.counts.terminal, 2)
+      const [runningJob] = group.runningJobs
+      assertDefined(runningJob)
+      assert.strictEqual(runningJob.progress?.message, 'postgres progress')
+      assert.strictEqual(runningJob.progress?.percent, 25)
     }).pipe(Effect.provide(StorageLayer)),
   )
 

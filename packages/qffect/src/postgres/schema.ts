@@ -27,6 +27,8 @@ export const qffectJobs = pgTable(
     failedAt: timestamp('failed_at', { withTimezone: true }),
     idempotencyKey: text('idempotency_key'),
     failure: jsonb('failure'),
+    progress: jsonb('progress'),
+    progressUpdatedAt: timestamp('progress_updated_at', { withTimezone: true }),
     workerId: text('worker_id'),
     leaseToken: text('lease_token'),
     leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
@@ -221,6 +223,14 @@ $qffect$`,
       // a different query.
       `create index if not exists qffect_jobs_claim_queue_age_idx
   on qffect_jobs (queue_name, state, run_at, enqueued_at)`,
+    ],
+  },
+  {
+    version: 6,
+    description: 'add running job progress columns',
+    statements: [
+      `alter table qffect_jobs add column if not exists progress jsonb`,
+      `alter table qffect_jobs add column if not exists progress_updated_at timestamp with time zone`,
     ],
   },
 ]

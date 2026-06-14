@@ -13,10 +13,16 @@ import {
   type JobClaim,
   type PruneStorageRequest,
   type PruneStorageResult,
+  type QueueSnapshotCounts,
+  type QueueSnapshotRequest,
+  type RunningJobSnapshot,
   type ReleaseStorageRequest,
   type RetryStorageRequest,
   type StoredJobRecord,
   type TerminalStatePruneRequest,
+  type UpdateJobProgressStorageRequest,
+  emptyQueueSnapshotCounts,
+  makeQueueSnapshot,
 } from './storage'
 import { BucketedMinHeap } from './util/bucket-heap'
 import { BinaryHeap, minBinaryHeap } from './util/heap'
@@ -34,6 +40,9 @@ const clearClaim = (record: StoredJobRecord): StoredJobRecord => {
 
 const hasActiveLease = (record: StoredJobRecord, now: DateTime.Utc): boolean =>
   record.leaseExpiresAt !== undefined && DateTime.Order(record.leaseExpiresAt, now) > 0
+
+const minDateTime = (left: DateTime.Utc | undefined, right: DateTime.Utc): DateTime.Utc =>
+  left === undefined || DateTime.Order(right, left) < 0 ? right : left
 
 const expiredLeaseFailure: JobFailure = {
   kind: 'interrupted',
@@ -350,6 +359,15 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           lastHeartbeatAt: request.now,
         })),
       ),
+      updateProgress: Effect.fn('QffectStorageMemory.updateProgress')((request: UpdateJobProgressStorageRequest) =>
+        transition('updateProgress', request, request.updatedAt, (record) => ({
+          ...record,
+          progress: {
+            ...request.progress,
+            updatedAt: request.updatedAt,
+          },
+        })),
+      ),
       complete: Effect.fn('QffectStorageMemory.complete')((request: CompleteStorageRequest) =>
         transition('complete', request, request.completedAt, (record) => ({
           ...clearClaim(record),
@@ -426,6 +444,104 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           }
         }),
       ),
+      inspectQueues: Effect.fn('QffectStorageMemory.inspectQueues')((request: QueueSnapshotRequest) =>
+        Effect.sync(() => {
+          const queueNames = request.queueNames === undefined ? undefined : new Set(request.queueNames)
+          const jobNames = request.jobNames === undefined ? undefined : new Set(request.jobNames)
+          const groups = new Map<string, MutableQueueJobSnapshot>()
+
+          const groupFor = (record: StoredJobRecord): MutableQueueJobSnapshot => {
+            const key = `${record.queueName}\0${record.jobName}`
+            const existing = groups.get(key)
+            if (existing !== undefined) {
+              return existing
+            }
+            const group: MutableQueueJobSnapshot = {
+              queueName: record.queueName,
+              jobName: record.jobName,
+              counts: { ...emptyQueueSnapshotCounts() },
+              runningJobs: [],
+            }
+            groups.set(key, group)
+            return group
+          }
+
+          for (const record of records.values()) {
+            if (queueNames !== undefined && !queueNames.has(record.queueName)) {
+              continue
+            }
+            if (jobNames !== undefined && !jobNames.has(record.jobName)) {
+              continue
+            }
+
+            const group = groupFor(record)
+            group.counts.total += 1
+            switch (record.state) {
+              case 'queued': {
+                group.counts.queued += 1
+                group.counts.backlog += 1
+                if (DateTime.Order(record.runAt, request.now) <= 0) {
+                  group.counts.due += 1
+                } else {
+                  group.counts.delayed += 1
+                }
+                group.nextRunAt = minDateTime(group.nextRunAt, record.runAt)
+                group.oldestQueuedAt = minDateTime(group.oldestQueuedAt, record.enqueuedAt)
+                break
+              }
+              case 'running': {
+                const active = hasActiveLease(record, request.now)
+                group.counts.running += 1
+                if (active) {
+                  group.counts.activeRunning += 1
+                } else {
+                  group.counts.expiredRunning += 1
+                  group.counts.backlog += 1
+                }
+                group.runningJobs.push(runningJobSnapshot(record, active))
+                break
+              }
+              case 'completed':
+                group.counts.completed += 1
+                group.counts.terminal += 1
+                break
+              case 'failed':
+                group.counts.failed += 1
+                group.counts.terminal += 1
+                break
+            }
+          }
+
+          return makeQueueSnapshot(
+            request.now,
+            [...groups.values()].map((group) => ({
+              ...group,
+              runningJobs: group.runningJobs.toSorted((left, right) => left.jobId.localeCompare(right.jobId)),
+            })),
+          )
+        }),
+      ),
     })
   }),
 )
+
+interface MutableQueueJobSnapshot {
+  readonly queueName: string
+  readonly jobName: string
+  readonly counts: { -readonly [Key in keyof QueueSnapshotCounts]: QueueSnapshotCounts[Key] }
+  nextRunAt?: DateTime.Utc
+  oldestQueuedAt?: DateTime.Utc
+  readonly runningJobs: RunningJobSnapshot[]
+}
+
+const runningJobSnapshot = (record: StoredJobRecord, active: boolean): RunningJobSnapshot => ({
+  jobId: record.jobId,
+  queueName: record.queueName,
+  jobName: record.jobName,
+  attempt: record.attempt,
+  ...(record.workerId !== undefined ? { workerId: record.workerId } : undefined),
+  ...(record.leaseExpiresAt !== undefined ? { leaseExpiresAt: record.leaseExpiresAt } : undefined),
+  ...(record.lastHeartbeatAt !== undefined ? { lastHeartbeatAt: record.lastHeartbeatAt } : undefined),
+  active,
+  ...(record.progress !== undefined ? { progress: record.progress } : undefined),
+})

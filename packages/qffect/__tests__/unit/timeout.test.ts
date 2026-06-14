@@ -238,9 +238,13 @@ describe('Qffect handler execution timeouts', () => {
         yield* Deferred.await(masked)
         yield* TestClock.adjust(Duration.seconds(5))
 
-        // Cooperative interruption: nothing settles while the mask holds, so no
-        // record becomes claimable elsewhere with the handler still running.
-        assert.deepStrictEqual(yield* Ref.get(seen), [])
+        // Cooperative interruption: the claim/start events are live, but
+        // nothing settles while the mask holds, so no record becomes claimable
+        // elsewhere with the handler still running.
+        assert.deepStrictEqual(
+          (yield* Ref.get(seen)).map((event) => event.type),
+          ['job.claimed', 'job.started'],
+        )
 
         // The mask ends; the record settles exactly once, as a timeout.
         yield* Deferred.succeed(release, void 0)

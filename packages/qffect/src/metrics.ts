@@ -1,6 +1,6 @@
 import { DateTime, Duration, Effect, Metric } from 'effect'
 import type { EnqueueResult, JobFailure } from './model'
-import type { ClaimedJobRecord, PruneStorageResult } from './storage'
+import type { ClaimedJobRecord, PruneStorageResult, QueueSnapshot, QueueSnapshotCounts } from './storage'
 
 type JobMetricRecord = Pick<ClaimedJobRecord, 'enqueuedAt' | 'jobName' | 'queueName'>
 type JobMetricTarget = Pick<ClaimedJobRecord, 'jobName' | 'queueName'>
@@ -69,6 +69,10 @@ export const QffectRunDuration = Metric.timer('qffect_job_run_duration', {
 
 export const QffectClaimDuration = Metric.timer('qffect_claim_duration', {
   description: 'Duration of qffect storage claim attempts.',
+})
+
+export const QffectSnapshotJobsGauge = Metric.gauge('qffect_queue_snapshot_jobs', {
+  description: 'Storage-backed qffect queue snapshot counts by queue, job, and state.',
 })
 
 export const recordEnqueueMetrics = Effect.fn('Qffect.recordEnqueueMetrics')(function* (
@@ -215,4 +219,41 @@ export const recordPrunedMetrics = Effect.fn('Qffect.recordPrunedMetrics')(funct
       result.deletedFailed,
     )
   }
+})
+
+const snapshotCountStates = [
+  'backlog',
+  'queued',
+  'due',
+  'delayed',
+  'running',
+  'activeRunning',
+  'expiredRunning',
+  'completed',
+  'failed',
+  'terminal',
+  'total',
+] as const satisfies readonly (keyof QueueSnapshotCounts)[]
+
+export const recordQueueSnapshotMetrics = Effect.fn('Qffect.recordQueueSnapshotMetrics')(function* (
+  snapshot: QueueSnapshot,
+) {
+  yield* Effect.forEach(
+    snapshot.groups,
+    (group) =>
+      Effect.forEach(
+        snapshotCountStates,
+        (state) =>
+          Metric.update(
+            Metric.withAttributes(QffectSnapshotJobsGauge, {
+              'qffect.queue.name': group.queueName,
+              'qffect.job.name': group.jobName,
+              'qffect.snapshot.state': state,
+            }),
+            group.counts[state],
+          ),
+        { discard: true },
+      ),
+    { discard: true },
+  )
 })

@@ -25,6 +25,7 @@ export {
   QffectRetryingJobsTotal,
   QffectRunDuration,
   QffectRunningJobsGauge,
+  QffectSnapshotJobsGauge,
 } from './metrics'
 export {
   defineBatchHandler,
@@ -51,6 +52,8 @@ export {
   type JobDefinition,
   type JobFailure,
   type JobHandler,
+  type JobProgress,
+  type JobProgressUpdate,
   type JobRunArgs,
   type PermanentFailure,
   type QueueDefinition,
@@ -59,7 +62,13 @@ export {
   type WorkerEvent,
   type WorkerOptions,
 } from './model'
-export { Qffect, type QffectOptions, type QffectService } from './runtime'
+export {
+  Qffect,
+  type InspectQueuesOptions,
+  type QffectOptions,
+  type QffectService,
+  type QueueSnapshotStreamOptions,
+} from './runtime'
 export {
   makeStorageTransientRetrySchedule,
   QffectDefaultJobRetryPolicy,
@@ -91,9 +100,18 @@ export {
   type PruneStorageResult,
   type QffectStorageService,
   type QueueClaimPolicy,
+  type QueueJobSnapshot,
+  type QueueSnapshot,
+  type QueueSnapshotCounts,
+  type QueueSnapshotRequest,
+  type QueueSnapshotSelector,
+  type RunningJobSnapshot,
   type ReleaseStorageRequest,
   type RetryStorageRequest,
   type StoredJobRecord,
   type StoredJobState,
   type TerminalStatePruneRequest,
+  type UpdateJobProgressStorageRequest,
+  emptyQueueSnapshotCounts,
+  makeQueueSnapshot,
 } from './storage'
