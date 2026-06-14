@@ -1,7 +1,8 @@
-import { Array as Arr, Config, Context, Effect, Layer, Schedule, Stream } from 'effect'
+import { Array as Arr, Config, Context, Effect, Layer, Stream } from 'effect'
 import type {
   InvalidDefinitionError,
   InvalidRuntimePolicyError,
+  QffectInspectionError,
   QffectEnqueueError,
   QffectStorageError,
   QffectWorkerError,
@@ -23,7 +24,12 @@ import { QffectRuntimePolicies } from '../policy'
 import { QffectStorage } from '../storage'
 import type { PruneStorageResult, QueueSnapshot } from '../storage'
 import { enqueue, enqueueAll } from './enqueue'
-import { inspectQueues, type InspectQueuesOptions, type QueueSnapshotStreamOptions } from './inspection'
+import {
+  inspectQueues,
+  streamQueueSnapshots,
+  type InspectQueuesOptions,
+  type QueueSnapshotStreamOptions,
+} from './inspection'
 import { pruneTerminalRecords } from './maintenance'
 import { makeRegistry } from './registry'
 import { validateDefinitions } from './validate'
@@ -94,7 +100,7 @@ export interface QffectService {
   /** Repeats `inspectQueues` on the provided interval and emits each storage-backed snapshot. */
   readonly streamQueueSnapshots: (
     options: QueueSnapshotStreamOptions,
-  ) => Stream.Stream<QueueSnapshot, QffectStorageError>
+  ) => Stream.Stream<QueueSnapshot, QffectInspectionError>
 }
 
 /**
@@ -123,10 +129,7 @@ export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qff
         ),
         inspectQueues: (inspectOptions?: InspectQueuesOptions) => inspectQueues(registry, storage, inspectOptions),
         streamQueueSnapshots: (snapshotOptions: QueueSnapshotStreamOptions) =>
-          Stream.fromEffectSchedule(
-            inspectQueues(registry, storage, snapshotOptions),
-            Schedule.spaced(snapshotOptions.interval),
-          ),
+          streamQueueSnapshots(registry, storage, snapshotOptions),
       }
     }),
 }) {

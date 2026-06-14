@@ -91,6 +91,19 @@ export class InvalidEnqueueOptionsError extends Schema.TaggedErrorClass<InvalidE
   }
 }
 
+/** Raised when queue inspection is called with invalid options. */
+export class InvalidInspectionOptionsError extends Schema.TaggedErrorClass<InvalidInspectionOptionsError>()(
+  'InvalidInspectionOptionsError',
+  {
+    subject: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Invalid inspection ${this.subject}: ${this.reason}`
+  }
+}
+
 /** Raised when worker runtime configuration would violate durable queue invariants. */
 export class InvalidWorkerOptionsError extends Schema.TaggedErrorClass<InvalidWorkerOptionsError>()(
   'InvalidWorkerOptionsError',
@@ -119,6 +132,9 @@ export class InvalidRuntimePolicyError extends Schema.TaggedErrorClass<InvalidRu
 
 /** Union of all typed errors that can surface from `Qffect.enqueue`. */
 export type QffectEnqueueError = EnqueueInputError | InvalidEnqueueOptionsError | QffectStorageError | UnknownJobError
+
+/** Union of all typed errors that can surface from queue inspection streams. */
+export type QffectInspectionError = InvalidInspectionOptionsError | QffectStorageError
 
 /** Union of all typed errors that can surface from the job worker. */
 export type QffectWorkerError =

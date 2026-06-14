@@ -2,6 +2,7 @@ export {
   EnqueueInputError,
   InvalidDefinitionError,
   InvalidEnqueueOptionsError,
+  InvalidInspectionOptionsError,
   InvalidRuntimePolicyError,
   InvalidWorkerOptionsError,
   JobTimeoutError,
@@ -9,6 +10,7 @@ export {
   UnknownJobError,
   UnknownQueueError,
   type QffectEnqueueError,
+  type QffectInspectionError,
   type QffectWorkerError,
 } from './errors'
 export { QffectIdGenerator, type JobId, type MakeJobId } from './id-generator'

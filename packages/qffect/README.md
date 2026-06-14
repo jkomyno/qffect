@@ -221,6 +221,10 @@ const snapshots = qffect.streamQueueSnapshots({
 })
 ```
 
+The snapshot stream interval must be a valid, finite duration greater than zero.
+Invalid intervals fail the stream with `InvalidInspectionOptionsError` before
+the first storage read.
+
 Handlers can persist their latest progress through `ctx.updateProgress`. The update is conditional on the current claim token and is intentionally non-failing for the handler: a storage failure is logged by qffect instead of turning monitoring loss into job failure.
 
 ```ts
@@ -483,11 +487,14 @@ All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 - `InvalidDefinitionError`: `Qffect.layer` was built with an invalid definition (duplicate names, non-positive `concurrency` or `attempts`, a retry backoff that violates its strategy's invariants, a job on an unregistered queue), or a worker started with a handler list that does not line up with the registered contracts (a handler for an unregistered job, a duplicate handler, a job on a polled queue with no handler). Surfaces in the layer's error channel at startup, or on the worker stream before the first claim.
 - `InvalidRuntimePolicyError`: resolved runtime policy values break a cross-policy invariant. Surfaces in the policy layer's error channel at startup.
 - `InvalidWorkerOptionsError`: worker configuration would violate a durable queue invariant, such as a heartbeat interval at or above the lease duration. Surfaces when the worker starts.
+- `InvalidInspectionOptionsError`: queue inspection stream options are malformed, such as a non-positive or invalid snapshot interval. Surfaces before the first snapshot read.
 - `EnqueueInputError`: enqueue input failed Schema validation; `issues` lists every field-level issue.
 - `UnknownJobError` / `UnknownQueueError`: a name with no registered definition.
 - `QffectStorageError`: a storage adapter operation failed; `operation` names the failed method.
 
-`Qffect.enqueue` fails with `QffectEnqueueError`; the worker stream fails with `QffectWorkerError`. Both are exported unions of the classes above.
+`Qffect.enqueue` fails with `QffectEnqueueError`; `Qffect.streamQueueSnapshots`
+fails with `QffectInspectionError`; the worker stream fails with
+`QffectWorkerError`. Each union is exported alongside the classes above.
 
 ## Storage adapters
 

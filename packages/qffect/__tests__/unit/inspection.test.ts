@@ -1,8 +1,15 @@
 import { assert, describe, it } from '@effect/vitest'
-import { assertDefined } from '@effect/vitest/utils'
+import { assertDefined, assertInstanceOf } from '@effect/vitest/utils'
 import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Metric, Ref, Schema, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
-import { Qffect, QffectSnapshotJobsGauge, defineHandler, defineJob, defineQueue } from 'src'
+import {
+  InvalidInspectionOptionsError,
+  Qffect,
+  QffectSnapshotJobsGauge,
+  defineHandler,
+  defineJob,
+  defineQueue,
+} from 'src'
 import type { WorkerEvent } from 'src'
 import { QffectStorageMemory } from 'src/memory'
 
@@ -126,6 +133,26 @@ describe('Qffect queue inspection', () => {
         snapshots[0]?.groups.map((group) => group.jobName).toSorted(),
         [DelayedJob.name, DueJob.name, RunningJob.name].toSorted(),
       )
+    }).pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map())),
+  )
+
+  it.effect('rejects invalid snapshot stream intervals through the typed error channel', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+      const malformedInterval = 'not-a-duration' as unknown as Duration.Input
+      const malformed = yield* qffect
+        .streamQueueSnapshots({ interval: malformedInterval })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.flip)
+      assertInstanceOf(malformed, InvalidInspectionOptionsError)
+      assert.strictEqual(malformed.subject, 'interval')
+      assert.strictEqual(malformed.reason, 'must be a valid duration, got not-a-duration')
+
+      const zero = yield* qffect
+        .streamQueueSnapshots({ interval: Duration.zero })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.flip)
+      assertInstanceOf(zero, InvalidInspectionOptionsError)
+      assert.strictEqual(zero.subject, 'interval')
+      assert.strictEqual(zero.reason, 'must be greater than zero')
     }).pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map())),
   )
 })
