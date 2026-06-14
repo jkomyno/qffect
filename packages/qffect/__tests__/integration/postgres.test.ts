@@ -1,6 +1,10 @@
+import { spawn } from 'node:child_process'
+import type { ChildProcessByStdio } from 'node:child_process'
+import type { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 import * as Pg from '@effect/sql-pg/PgClient'
 import { assert, beforeEach, describe, it } from '@effect/vitest'
-import { assertDefined } from '@effect/vitest/utils'
+import { assertDefined, assertTrue } from '@effect/vitest/utils'
 import { DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect'
 import {
   Qffect,
@@ -28,6 +32,8 @@ const databaseUrl =
 const PgLayer = Pg.layer({
   url: Redacted.make(databaseUrl),
 })
+
+type CrashChildProcess = ChildProcessByStdio<null, Readable, Readable>
 
 const StorageLayer = QffectStoragePostgres.layerUrl(Redacted.make(databaseUrl))
 
@@ -119,6 +125,104 @@ const makeRecord = (jobId: string, maxAttempts = 1): StoredJobRecord => ({
   enqueuedAt: fixed,
   runAt: fixed,
 })
+
+const CrashClaimed = Schema.Struct({
+  type: Schema.Literal('claimed'),
+  leaseExpiresAt: Schema.String,
+})
+
+const crashClaimerPath = fileURLToPath(new URL('./fixtures/postgres-crash-claimer.mjs', import.meta.url))
+
+const acquireCrashClaimer = (request: {
+  readonly jobId: string
+  readonly workerId: string
+  readonly leaseToken: string
+}) =>
+  Effect.tryPromise({
+    try: () =>
+      new Promise<{ readonly child: CrashChildProcess; readonly leaseExpiresAt: DateTime.Utc }>((resolve, reject) => {
+        const child = spawn(process.execPath, [crashClaimerPath], {
+          env: {
+            ...process.env,
+            QFFECT_CRASH_DATABASE_URL: databaseUrl,
+            QFFECT_CRASH_JOB_ID: request.jobId,
+            QFFECT_CRASH_WORKER_ID: request.workerId,
+            QFFECT_CRASH_LEASE_TOKEN: request.leaseToken,
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        let stdout = ''
+        let stderr = ''
+        let settled = false
+        const timeout = setTimeout(() => {
+          fail(new Error(`crash claimer timed out waiting for claim; stderr: ${stderr}`))
+        }, 5_000)
+        const finish = (result: { readonly child: CrashChildProcess; readonly leaseExpiresAt: DateTime.Utc }) => {
+          if (settled) {
+            return
+          }
+          settled = true
+          clearTimeout(timeout)
+          resolve(result)
+        }
+        const fail = (error: Error) => {
+          if (settled) {
+            return
+          }
+          settled = true
+          clearTimeout(timeout)
+          child.kill('SIGKILL')
+          reject(error)
+        }
+
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', (chunk: string) => {
+          stdout += chunk
+          const line = stdout
+            .split(/\r?\n/)
+            .map((candidate) => candidate.trim())
+            .find((candidate) => candidate.length > 0)
+          if (line === undefined) {
+            return
+          }
+          try {
+            const payload = Schema.decodeUnknownSync(CrashClaimed)(JSON.parse(line))
+            finish({ child, leaseExpiresAt: DateTime.makeUnsafe(payload.leaseExpiresAt) })
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error(String(error)))
+          }
+        })
+        child.stderr.on('data', (chunk: string) => {
+          stderr += chunk
+        })
+        child.once('error', (error) => fail(error))
+        child.once('exit', (code, signal) => {
+          if (!settled) {
+            fail(
+              new Error(
+                `crash claimer exited before claim: code=${code ?? 'null'} signal=${signal ?? 'null'} ${stderr}`,
+              ),
+            )
+          }
+        })
+      }),
+    catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+  })
+
+const killCrashClaimer = (child: CrashChildProcess) =>
+  Effect.tryPromise({
+    try: () =>
+      new Promise<void>((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          resolve()
+          return
+        }
+        child.once('exit', () => resolve())
+        child.kill('SIGKILL')
+      }),
+    catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+  })
 
 describe('QffectStoragePostgres', () => {
   beforeEach(() => Effect.runPromise(resetStorage.pipe(Effect.provide(PgLayer))))
@@ -274,7 +378,7 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(first)
+      assertDefined(first)
 
       const [second] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -301,7 +405,7 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(first)
+      assertDefined(first)
 
       const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -311,7 +415,7 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(reclaimed)
+      assertDefined(reclaimed)
 
       const staleResult = yield* storage.complete({
         jobId: 'job-stale',
@@ -344,7 +448,7 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(first)
+      assertDefined(first)
 
       const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -354,7 +458,7 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(reclaimed)
+      assertDefined(reclaimed)
 
       const failure = {
         kind: 'expected' as const,
@@ -409,7 +513,7 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(first)
+      assertDefined(first)
 
       const release = yield* storage.release({
         jobId: 'job-release-deferred',
@@ -438,7 +542,8 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '4 minutes'),
         maxCount: 1,
       })
-      assert.strictEqual(afterDue?.jobId, 'job-release-deferred')
+      assertDefined(afterDue)
+      assert.strictEqual(afterDue.jobId, 'job-release-deferred')
     }).pipe(Effect.provide(StorageLayer)),
   )
 
@@ -455,7 +560,7 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(first)
+      assertDefined(first)
 
       const heartbeatAt = DateTime.addDuration(fixed, '30 seconds')
       const heartbeat = yield* storage.heartbeat({
@@ -485,7 +590,8 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '4 minutes'),
         maxCount: 1,
       })
-      assert.strictEqual(reclaimed?.attempt, 2)
+      assertDefined(reclaimed)
+      assert.strictEqual(reclaimed.attempt, 2)
     }).pipe(Effect.provide(StorageLayer)),
   )
 
@@ -550,8 +656,9 @@ describe('QffectStoragePostgres', () => {
       assert.strictEqual(group.counts.terminal, 2)
       const [runningJob] = group.runningJobs
       assertDefined(runningJob)
-      assert.strictEqual(runningJob.progress?.message, 'postgres progress')
-      assert.strictEqual(runningJob.progress?.percent, 25)
+      assertDefined(runningJob.progress)
+      assert.strictEqual(runningJob.progress.message, 'postgres progress')
+      assert.strictEqual(runningJob.progress.percent, 25)
     }).pipe(Effect.provide(StorageLayer)),
   )
 
@@ -586,7 +693,7 @@ describe('QffectStoragePostgres', () => {
       assert.strictEqual(error.operation, 'enqueueBatch')
 
       // cause is preserved at runtime, but the public encoded shape omits adapter internals.
-      assert.isDefined(error.cause)
+      assertDefined(error.cause)
       const encoded = Schema.encodeSync(QffectStorageError)(error)
       assert.notProperty(encoded, 'cause')
       assert.notInclude(JSON.stringify(encoded), 'secret')
@@ -606,8 +713,8 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(first)
-      assert.strictEqual(first?.attempt, 1)
+      assertDefined(first)
+      assert.strictEqual(first.attempt, 1)
 
       const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -617,8 +724,8 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(reclaimed)
-      assert.strictEqual(reclaimed?.attempt, 2)
+      assertDefined(reclaimed)
+      assert.strictEqual(reclaimed.attempt, 2)
 
       const [exhausted] = yield* storage.claimBatch({
         queues: [{ name: TestQueue.name, concurrency: 1 }],
@@ -630,6 +737,55 @@ describe('QffectStoragePostgres', () => {
       })
       assert.isUndefined(exhausted)
     }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('recovers a job leased by a killed OS process after the lease expires', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const storage = yield* QffectStorage
+        yield* storage.enqueueBatch({ records: [makeRecord('job-process-crash', 2)] })
+
+        const crash = yield* Effect.acquireRelease(
+          acquireCrashClaimer({
+            jobId: 'job-process-crash',
+            workerId: 'process-crash-worker',
+            leaseToken: 'lease-process-crash',
+          }),
+          ({ child }) => killCrashClaimer(child).pipe(Effect.catch(() => Effect.void)),
+        )
+
+        yield* killCrashClaimer(crash.child)
+
+        const reclaimAt = DateTime.addDuration(crash.leaseExpiresAt, '1 second')
+        const [reclaimed] = yield* storage.claimBatch({
+          queues: [{ name: TestQueue.name, concurrency: 1 }],
+          now: reclaimAt,
+          workerId: 'process-recovery-worker',
+          leaseToken: 'lease-process-recovered',
+          leaseExpiresAt: DateTime.addDuration(reclaimAt, '1 minute'),
+          maxCount: 1,
+        })
+        assertDefined(reclaimed)
+        assert.strictEqual(reclaimed.jobId, 'job-process-crash')
+        assert.strictEqual(reclaimed.attempt, 2)
+
+        const staleCrashSettlement = yield* storage.complete({
+          jobId: 'job-process-crash',
+          workerId: 'process-crash-worker',
+          leaseToken: 'lease-process-crash',
+          completedAt: reclaimAt,
+        })
+        assert.strictEqual(staleCrashSettlement, 'stale')
+
+        const completed = yield* storage.complete({
+          jobId: reclaimed.jobId,
+          workerId: reclaimed.workerId,
+          leaseToken: reclaimed.leaseToken,
+          completedAt: reclaimAt,
+        })
+        assert.strictEqual(completed, 'applied')
+      }),
+    ).pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('prunes terminal records by age and count without touching live records', () =>
@@ -650,7 +806,8 @@ describe('QffectStoragePostgres', () => {
         Effect.gen(function* () {
           yield* storage.enqueueBatch({ records: [makeRecord(jobId)] })
           const claimed = yield* claim(jobId, `lease-${jobId}`)
-          assert.strictEqual(claimed?.jobId, jobId)
+          assertDefined(claimed)
+          assert.strictEqual(claimed.jobId, jobId)
           const settlement = { jobId, workerId: 'prune-worker', leaseToken: `lease-${jobId}` }
           const outcome = yield* state === 'completed'
             ? storage.complete({ ...settlement, completedAt: terminalAt })
@@ -670,7 +827,8 @@ describe('QffectStoragePostgres', () => {
       yield* addTerminal('prune-failed-c', 'failed', minute(3))
       yield* storage.enqueueBatch({ records: [makeRecord('prune-queued')] })
       const running = yield* claim('prune-queued', 'lease-running')
-      assert.strictEqual(running?.jobId, 'prune-queued')
+      assertDefined(running)
+      assert.strictEqual(running.jobId, 'prune-queued')
 
       // Age prunes the old completed record (the cutoff is strictly-before,
       // so minute(5) keeps minute(10)); the count backstop keeps the single
@@ -715,7 +873,8 @@ describe('QffectStoragePostgres', () => {
           leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
           maxCount: 1,
         })
-        assert.strictEqual(claimed?.jobId, jobId)
+        assertDefined(claimed)
+        assert.strictEqual(claimed.jobId, jobId)
         yield* storage.complete({
           jobId,
           workerId: 'prune-worker',
@@ -751,7 +910,8 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
         maxCount: 1,
       })
-      assert.strictEqual(claimed?.jobId, 'prune-idem')
+      assertDefined(claimed)
+      assert.strictEqual(claimed.jobId, 'prune-idem')
       yield* storage.complete({
         jobId: 'prune-idem',
         workerId: 'prune-worker',
@@ -805,7 +965,8 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
         maxCount: 1,
       })
-      assert.deepStrictEqual(claimed?.retryPolicy, retryPolicy)
+      assertDefined(claimed)
+      assert.deepStrictEqual(claimed.retryPolicy, retryPolicy)
 
       // A retry transition persists the runtime-computed due time, and the
       // snapshot survives for the attempts that follow.
@@ -828,8 +989,9 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(nextRunAt, '1 minute'),
         maxCount: 1,
       })
-      assert.strictEqual(reclaimed?.attempt, 2)
-      assert.deepStrictEqual(reclaimed?.retryPolicy, retryPolicy)
+      assertDefined(reclaimed)
+      assert.strictEqual(reclaimed.attempt, 2)
+      assert.deepStrictEqual(reclaimed.retryPolicy, retryPolicy)
     }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
   )
 
@@ -842,7 +1004,9 @@ describe('QffectStoragePostgres', () => {
       const events = yield* qffect
         .processJobs({ concurrency: 1, workerId: 'failure-test', handlers })
         .pipe(Stream.take(3), Stream.runCollect)
-      assert.strictEqual(events[2]?.type, 'job.failed')
+      const failedEvent = events[2]
+      assertDefined(failedEvent)
+      assert.strictEqual(failedEvent.type, 'job.failed')
 
       const rows = yield* pg<{ failure: { kind: string; message: string; error: { _tag?: string; reason?: string } } }>`
         select failure
@@ -850,10 +1014,12 @@ describe('QffectStoragePostgres', () => {
         where job_name = ${FailingJob.name}
       `
 
-      assert.strictEqual(rows[0]?.failure.kind, 'expected')
-      assert.include(rows[0]?.failure.message, 'PostgresJobFailed')
-      assert.strictEqual(rows[0]?.failure.error._tag, 'PostgresJobFailed')
-      assert.strictEqual(rows[0]?.failure.error.reason, 'stored failure')
+      const [row] = rows
+      assertDefined(row)
+      assert.strictEqual(row.failure.kind, 'expected')
+      assert.include(row.failure.message, 'PostgresJobFailed')
+      assert.strictEqual(row.failure.error._tag, 'PostgresJobFailed')
+      assert.strictEqual(row.failure.error.reason, 'stored failure')
     }).pipe(Effect.provide(Layer.mergeAll(appLayer, PgLayer))),
   )
 
@@ -866,7 +1032,9 @@ describe('QffectStoragePostgres', () => {
       const events = yield* qffect
         .processJobs({ concurrency: 1, workerId: 'shared-failure-test', handlers })
         .pipe(Stream.take(3), Stream.runCollect)
-      assert.strictEqual(events[2]?.type, 'job.failed')
+      const failedEvent = events[2]
+      assertDefined(failedEvent)
+      assert.strictEqual(failedEvent.type, 'job.failed')
 
       const rows = yield* pg<{
         failure: {
@@ -879,9 +1047,11 @@ describe('QffectStoragePostgres', () => {
         where job_name = ${SharedFailureJob.name}
       `
 
-      assert.strictEqual(rows[0]?.failure.kind, 'expected')
-      assert.deepStrictEqual(rows[0]?.failure.error.left, { token: 'same-reference' })
-      assert.deepStrictEqual(rows[0]?.failure.error.right, { token: 'same-reference' })
+      const [row] = rows
+      assertDefined(row)
+      assert.strictEqual(row.failure.kind, 'expected')
+      assert.deepStrictEqual(row.failure.error.left, { token: 'same-reference' })
+      assert.deepStrictEqual(row.failure.error.right, { token: 'same-reference' })
     }).pipe(Effect.provide(Layer.mergeAll(appLayer, PgLayer))),
   )
 
@@ -967,7 +1137,8 @@ describe('QffectStoragePostgres', () => {
         leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
         maxCount: 1,
       })
-      assert.strictEqual(first?.jobId, 'exhausted-job')
+      assertDefined(first)
+      assert.strictEqual(first.jobId, 'exhausted-job')
 
       // After the lease expires, the spent record fails inside the claim
       // transaction (its one attempt is gone) while the fresh record is
@@ -989,8 +1160,12 @@ describe('QffectStoragePostgres', () => {
       const rows = yield* pg<{ state: string; failure: { kind: string } | null }>`
         select state, failure from qffect_jobs where job_id = 'exhausted-job'
       `
-      assert.strictEqual(rows[0]?.state, 'failed')
-      assert.strictEqual(rows[0]?.failure?.kind, 'interrupted')
+      const [row] = rows
+      assertDefined(row)
+      const failure = row.failure
+      assertTrue(failure !== null)
+      assert.strictEqual(row.state, 'failed')
+      assert.strictEqual(failure.kind, 'interrupted')
     }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
   )
 

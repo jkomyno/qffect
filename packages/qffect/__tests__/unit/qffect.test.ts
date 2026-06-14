@@ -829,7 +829,7 @@ describe('Qffect memory runtime', () => {
         leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
         maxCount: 1,
       })
-      assert.isDefined(first)
+      assertDefined(first)
 
       const release = yield* storage.release({
         jobId: 'memory-release-deferred',
@@ -858,7 +858,8 @@ describe('Qffect memory runtime', () => {
         leaseExpiresAt: DateTime.addDuration(now, '7 minutes'),
         maxCount: 1,
       })
-      assert.strictEqual(afterDue?.jobId, 'memory-release-deferred')
+      assertDefined(afterDue)
+      assert.strictEqual(afterDue.jobId, 'memory-release-deferred')
     }).pipe(Effect.provide(QffectStorageMemory)),
   )
 
@@ -877,7 +878,8 @@ describe('Qffect memory runtime', () => {
         leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
         maxCount: 1,
       })
-      assert.strictEqual(first?.attempt, 1)
+      assertDefined(first)
+      assert.strictEqual(first.attempt, 1)
 
       const [reclaimed] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],
@@ -887,7 +889,8 @@ describe('Qffect memory runtime', () => {
         leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
         maxCount: 1,
       })
-      assert.strictEqual(reclaimed?.attempt, 2)
+      assertDefined(reclaimed)
+      assert.strictEqual(reclaimed.attempt, 2)
 
       const [exhausted] = yield* storage.claimBatch({
         queues: [{ name: PdfQueue.name, concurrency: 1 }],

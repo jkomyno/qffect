@@ -1,6 +1,7 @@
 import { assert, describe, it } from '@effect/vitest'
+import { assertDefined } from '@effect/vitest/utils'
 import { DateTime, Duration, Effect, Layer, Result, Schema, Stream } from 'effect'
-import { TestClock } from 'effect/testing'
+import { FastCheck, TestClock } from 'effect/testing'
 import {
   InvalidDefinitionError,
   InvalidEnqueueOptionsError,
@@ -74,6 +75,11 @@ const settlement = (jobId: string, leaseToken: string) => ({
   jobId,
   workerId: 'priority-test-worker',
   leaseToken,
+})
+
+const interleavingStep = FastCheck.record({
+  index: FastCheck.integer({ min: 0, max: 5 }),
+  action: FastCheck.constantFrom('release', 'retry', 'complete', 'fail'),
 })
 
 describe('Qffect job priorities (ADR-0023)', () => {
@@ -231,7 +237,8 @@ describe('Qffect job priorities (ADR-0023)', () => {
 
       yield* storage.enqueueBatch({ records: [makeStoredRecord('retried', now, { priority: 5, maxAttempts: 2 })] })
       const [retriedClaim] = yield* storage.claimBatch(claimRequest(now, 'lease-first', 1))
-      assert.strictEqual(retriedClaim?.jobId, 'retried')
+      assertDefined(retriedClaim)
+      assert.strictEqual(retriedClaim.jobId, 'retried')
       yield* storage.retry({
         jobId: 'retried',
         workerId: 'priority-test-worker',
@@ -245,7 +252,8 @@ describe('Qffect job priorities (ADR-0023)', () => {
       // The fresh negative priority claims ahead of the retried record even
       // though the retried record re-entered `queued` first.
       const [releasedClaim] = yield* storage.claimBatch(claimRequest(now, 'lease-second', 1))
-      assert.strictEqual(releasedClaim?.jobId, 'released')
+      assertDefined(releasedClaim)
+      assert.strictEqual(releasedClaim.jobId, 'released')
       yield* storage.release({
         jobId: 'released',
         workerId: 'priority-test-worker',
@@ -301,7 +309,8 @@ describe('Qffect job priorities (ADR-0023)', () => {
 
       // claim + release: a leaves and re-enters again.
       const [reclaimed] = yield* storage.claimBatch(claimRequest(now, 'lease-membership-2', 1))
-      assert.strictEqual(reclaimed?.jobId, 'a')
+      assertDefined(reclaimed)
+      assert.strictEqual(reclaimed.jobId, 'a')
       yield* storage.release({
         jobId: 'a',
         workerId: 'priority-test-worker',
@@ -334,6 +343,93 @@ describe('Qffect job priorities (ADR-0023)', () => {
       const drained = yield* storage.claimBatch(claimRequest(now, 'lease-membership-4', 10))
       assert.deepStrictEqual(drained, [])
     }).pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect.prop(
+    'keeps claimable membership stable under randomized stale-settlement interleavings',
+    { steps: FastCheck.array(interleavingStep, { minLength: 1, maxLength: 40 }) },
+    ({ steps }) =>
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe('2026-06-13T00:00:00.000Z')
+        const storage = yield* QffectStorage
+        const jobIds = ['prop-a', 'prop-b', 'prop-c', 'prop-d', 'prop-e', 'prop-f'] as const
+        const state = new Map<string, 'running' | 'queued' | 'terminal'>()
+
+        for (const jobId of jobIds) {
+          yield* storage.enqueueBatch({ records: [makeStoredRecord(jobId, now, { maxAttempts: 4 })] })
+        }
+
+        const claimed = yield* storage.claimBatch(claimRequest(now, 'lease-prop-initial', jobIds.length))
+        assert.deepStrictEqual(
+          claimed.map((record) => record.jobId),
+          [...jobIds],
+        )
+
+        for (const record of claimed) {
+          state.set(record.jobId, 'running')
+        }
+
+        for (const step of steps) {
+          const record = claimed[step.index % claimed.length]
+          assertDefined(record)
+          const current = state.get(record.jobId)
+          assertDefined(current)
+          const expected = current === 'running' ? 'applied' : 'stale'
+          const request = settlement(record.jobId, 'lease-prop-initial')
+          const actual = yield* (() => {
+            switch (step.action) {
+              case 'release':
+                return storage.release({ ...request, releasedAt: now, runAt: now })
+              case 'retry':
+                return storage.retry({ ...request, retriedAt: now, attempt: record.attempt + 1, runAt: now })
+              case 'complete':
+                return storage.complete({ ...request, completedAt: now })
+              case 'fail':
+                return storage.fail({
+                  ...request,
+                  failedAt: now,
+                  failure: {
+                    kind: 'expected',
+                    message: 'property interleaving failure',
+                    error: { _tag: 'PropertyInterleavingFailure' },
+                  },
+                })
+            }
+          })()
+
+          assert.strictEqual(actual, expected)
+          if (expected === 'applied') {
+            state.set(record.jobId, step.action === 'complete' || step.action === 'fail' ? 'terminal' : 'queued')
+          }
+        }
+
+        for (const record of claimed) {
+          const current = state.get(record.jobId)
+          assertDefined(current)
+          if (current === 'running') {
+            const released = yield* storage.release({
+              ...settlement(record.jobId, 'lease-prop-initial'),
+              releasedAt: now,
+              runAt: now,
+            })
+            assert.strictEqual(released, 'applied')
+            state.set(record.jobId, 'queued')
+          }
+        }
+
+        const expectedQueued = [...state.entries()]
+          .filter(([, current]) => current === 'queued')
+          .map(([jobId]) => jobId)
+          .toSorted()
+        const remaining = yield* storage.claimBatch(claimRequest(now, 'lease-prop-final', jobIds.length))
+        const remainingIds = remaining.map((record) => record.jobId)
+        assert.deepStrictEqual(remainingIds.toSorted(), expectedQueued)
+        assert.strictEqual(new Set(remainingIds).size, remainingIds.length)
+
+        const drained = yield* storage.claimBatch(claimRequest(now, 'lease-prop-drained', jobIds.length))
+        assert.deepStrictEqual(drained, [])
+      }).pipe(Effect.provide(QffectStorageMemory)),
+    { fastCheck: { numRuns: 75 } },
   )
 
   it.effect('hands a batch call its records in priority order, mixed priorities sharing one call', () =>

@@ -5,6 +5,7 @@ import type { SqlClient } from 'effect/unstable/sql/SqlClient'
 import { QffectStorage, type QueueDefinition } from 'src'
 import { QffectStoragePostgres } from 'src/postgres'
 import { benchOptions, claimRequest, fixedNow, leaseExpiresAt } from './fixtures'
+import { withBenchThreshold } from './thresholds'
 
 const viteEnv = (import.meta as ImportMeta & { readonly env?: Record<string, string | undefined> }).env ?? {}
 const databaseUrl =
@@ -18,6 +19,7 @@ const queueCount = 12
 const backlogPerQueue = 10_000
 const claimCount = 64
 const queueConcurrency = 256
+const postgresClaimBatchThresholdMillis = 1_000
 
 const postgresBenchOptions = {
   ...benchOptions,
@@ -102,10 +104,14 @@ describe('QffectStoragePostgres', () => {
           const leaseToken = `bench-postgres-lease-${nextQueueIndex}`
           nextQueueIndex += 1
 
-          const claimed = yield* storage.claimBatch({
-            ...claimRequest(queue, claimCount, 'bench-postgres-worker', leaseToken),
-            leaseExpiresAt,
-          })
+          const claimed = yield* withBenchThreshold(
+            'postgres claimBatch 10k queued / claim 64',
+            postgresClaimBatchThresholdMillis,
+            storage.claimBatch({
+              ...claimRequest(queue, claimCount, 'bench-postgres-worker', leaseToken),
+              leaseExpiresAt,
+            }),
+          )
           if (claimed.length !== claimCount) {
             throw new Error(`Expected ${claimCount} claimed jobs, got ${claimed.length}`)
           }
