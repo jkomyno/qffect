@@ -1,6 +1,7 @@
 import { Array as Arr, DateTime, Effect, Schema, SchemaIssue } from 'effect'
 import { EnqueueInputError, InvalidEnqueueOptionsError } from '../errors'
 import { QffectIdGenerator } from '../id-generator'
+import { recordEnqueueMetrics } from '../metrics'
 import type { AnyJobDefinition, EnqueueAllEntry, EnqueueOptions } from '../model'
 import { QffectDefaultJobRetryPolicy } from '../policy'
 import { findDurationIssue, resolveRetryPolicy as resolveRetryPolicySnapshot } from '../retry'
@@ -23,6 +24,7 @@ export const enqueue = Effect.fn('Qffect.enqueue')(function* (
   // The single-record path is the batch port with one record (ADR-0024):
   // there is one insert operation, so the two paths cannot drift.
   const [result] = yield* storage.enqueueBatch({ records: [record] })
+  yield* recordEnqueueMetrics({ jobName: definition.name, queueName: definition.queue.name }, [result])
 
   yield* Effect.annotateCurrentSpan({
     ...jobSpanAttributes({
@@ -57,6 +59,7 @@ export const enqueueAll = Effect.fn('Qffect.enqueueAll')(function* (
     prepareEnqueueRecord(definition, entry.input, entry.options, `entries[${index}]`),
   )
   const results = yield* storage.enqueueBatch({ records })
+  yield* recordEnqueueMetrics({ jobName: definition.name, queueName: definition.queue.name }, results)
 
   const enqueuedCount = results.reduce((count, result) => count + (result.outcome === 'enqueued' ? 1 : 0), 0)
   yield* Effect.annotateCurrentSpan({

@@ -13,6 +13,20 @@ export {
 } from './errors'
 export { QffectIdGenerator, type JobId, type MakeJobId } from './id-generator'
 export {
+  QffectClaimDuration,
+  QffectClaimedJobsTotal,
+  QffectCompletedJobsTotal,
+  QffectEnqueueResultsTotal,
+  QffectEnqueuedJobsTotal,
+  QffectFailedJobsTotal,
+  QffectLostJobsTotal,
+  QffectPrunedJobsTotal,
+  QffectQueueLatency,
+  QffectRetryingJobsTotal,
+  QffectRunDuration,
+  QffectRunningJobsGauge,
+} from './metrics'
+export {
   defineBatchHandler,
   defineHandler,
   defineJob,

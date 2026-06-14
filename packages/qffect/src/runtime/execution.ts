@@ -1,6 +1,15 @@
 import { Array as Arr, Cause, DateTime, Duration, Effect, Result, Schedule, Schema } from 'effect'
 import { JobTimeoutError } from '../errors'
 import type { QffectWorkerError } from '../errors'
+import {
+  recordCompletedMetrics,
+  recordFailedMetrics,
+  recordJobStartedMetrics,
+  recordLostMetrics,
+  recordReleasedMetrics,
+  recordRetryingMetrics,
+  trackJobRunDuration,
+} from '../metrics'
 import { isPermanentFailure } from '../model'
 import type {
   AnyBatchJobHandler,
@@ -99,6 +108,7 @@ const runUnknownJob = Effect.fn('Qffect.runUnknownJob')((storage: QffectStorageS
         releasedAt,
         runAt: DateTime.addDuration(releasedAt, pollInterval),
       })
+      yield* recordLostMetrics(record, outcome === 'stale' ? 'stale-claim' : 'unknown-job')
       return [outcome === 'stale' ? lostEvent(record) : lostEvent(record, 'unknown-job')]
     }),
   ),
@@ -116,11 +126,16 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const startedAt = yield* DateTime.now
+        yield* recordJobStartedMetrics(record, startedAt)
         const ctx = jobContextFor(record, startedAt)
 
         const outcome = yield* restore(
           Effect.raceFirst(
-            withExecutionTimeout(restore(decodeAndRunJob(handler, record, ctx)), handler.timeout, record.jobName).pipe(
+            trackJobRunDuration(
+              withExecutionTimeout(restore(decodeAndRunJob(handler, record, ctx)), handler.timeout, record.jobName),
+              record,
+              'single',
+            ).pipe(
               Effect.withSpan(`qffect run ${record.jobName}`, { attributes: jobSpanAttributes(record) }),
               Effect.matchCauseEffect({
                 onFailure: (cause) => Effect.succeed({ _tag: 'JobFailed' as const, cause }),
@@ -149,6 +164,7 @@ const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const startedAt = yield* DateTime.now
+        yield* Effect.forEach(records, (record) => recordJobStartedMetrics(record, startedAt), { discard: true })
         const events: WorkerEvent[] = records.flatMap((record) => [claimedEvent(record), startedEvent(record)])
 
         // Decode every record before the handler runs. A record whose payload
@@ -184,7 +200,11 @@ const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
         const run = handler.run({ items }) as Effect.Effect<readonly BatchJobResult<unknown>[], unknown>
         const outcome: BatchRunOutcome = yield* restore(
           Effect.raceFirst(
-            withExecutionTimeout(restore(run), handler.batch.timeout, handler.job.name).pipe(
+            trackJobRunDuration(
+              withExecutionTimeout(restore(run), handler.batch.timeout, handler.job.name),
+              { jobName: handler.job.name, queueName: handler.job.queue.name },
+              'batch',
+            ).pipe(
               Effect.withSpan(`qffect run-batch ${handler.job.name}`, {
                 attributes: {
                   'qffect.job.name': handler.job.name,
@@ -245,8 +265,9 @@ const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
             // of the group must not keep applying side effects for the rest.
             // Releases are token-conditional, so releasing genuinely stale
             // records is a safe no-op, and every record reports `job.lost`.
-            yield* releaseClaims(storage, decodedRecords)
+            yield* releaseClaims(storage, decodedRecords, { recordReleaseMetrics: false })
             for (const record of decodedRecords) {
+              yield* recordLostMetrics(record, 'claim-lost')
               events.push(lostEvent(record))
             }
             return events
@@ -317,6 +338,7 @@ const handleRunOutcome = Effect.fn('Qffect.handleRunOutcome')(function* (
         ? releaseClaim(storage, record)
         : recordFailure(storage, record, outcome.cause)
     case 'ClaimLost':
+      yield* recordLostMetrics(record, 'claim-lost')
       return lostEvent(record)
   }
 })
@@ -403,13 +425,18 @@ const releaseClaim = Effect.fn('Qffect.releaseClaim')(function* (
 export const releaseClaims = Effect.fn('Qffect.releaseClaims')(function* (
   storage: QffectStorageService,
   records: readonly ClaimedJobRecord[],
+  options?: { readonly recordReleaseMetrics?: boolean },
 ): Effect.fn.Return<void, QffectWorkerError> {
   yield* Effect.uninterruptible(
     Effect.gen(function* () {
       const releasedAt = yield* DateTime.now
+      const shouldRecordReleaseMetrics = options?.recordReleaseMetrics ?? true
       yield* Effect.forEach(
         records,
-        (record) => storage.release({ ...claimFor(record), releasedAt, runAt: releasedAt }),
+        (record) =>
+          storage
+            .release({ ...claimFor(record), releasedAt, runAt: releasedAt })
+            .pipe(Effect.andThen(shouldRecordReleaseMetrics ? recordReleasedMetrics(record) : Effect.void)),
         { concurrency: 'unbounded', discard: true },
       )
     }),
@@ -423,8 +450,10 @@ const recordCompletion = Effect.fn('Qffect.recordCompletion')(function* (
   const completedAt = yield* DateTime.now
   const outcome = yield* storage.complete({ ...claimFor(record), completedAt })
   if (outcome === 'stale') {
+    yield* recordLostMetrics(record, 'stale-claim')
     return lostEvent(record)
   }
+  yield* recordCompletedMetrics(record)
   return {
     type: 'job.completed',
     jobId: record.jobId,
@@ -451,8 +480,10 @@ const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
     const failedAt = yield* DateTime.now
     const outcome = yield* storage.fail({ ...claimFor(record), failedAt, failure })
     if (outcome === 'stale') {
+      yield* recordLostMetrics(record, 'stale-claim')
       return lostEvent(record)
     }
+    yield* recordFailedMetrics(record, failure)
     return failedEvent(record, failure)
   }
 
@@ -471,8 +502,10 @@ const recordFailure = Effect.fn('Qffect.recordFailure')(function* (
     runAt: nextRunAt,
   })
   if (outcome === 'stale') {
+    yield* recordLostMetrics(record, 'stale-claim')
     return lostEvent(record)
   }
+  yield* recordRetryingMetrics(record)
   return {
     type: 'job.retrying',
     jobId: record.jobId,

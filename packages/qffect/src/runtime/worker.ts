@@ -2,6 +2,7 @@ import { Array as Arr, Cause, DateTime, Effect, Fiber, Latch, Queue, Ref, Stream
 import { ulid } from 'uniku/ulid'
 import { UnknownQueueError } from '../errors'
 import type { QffectWorkerError } from '../errors'
+import { recordClaimMetrics, trackClaimDuration } from '../metrics'
 import { isBatchHandler } from '../model'
 import type { AnyBatchJobHandler, AnyWorkerHandler, JobId, WorkerEvent, WorkerOptions } from '../model'
 import { QffectLeaseDuration, QffectPollInterval, QffectPriorityStarvationThreshold } from '../policy'
@@ -253,15 +254,19 @@ const claimDueJobs = Effect.fn('Qffect.claimDueJobs')(function* (
   const starvationThreshold = yield* QffectPriorityStarvationThreshold
   const agedBefore =
     starvationThreshold === 'unbounded' ? undefined : DateTime.subtractDuration(now, starvationThreshold)
-  return yield* storage.claimBatch({
-    queues,
-    now,
-    workerId,
-    leaseToken,
-    leaseExpiresAt: DateTime.addDuration(now, leaseDuration),
-    maxCount: limit,
-    ...(agedBefore !== undefined ? { agedBefore } : undefined),
-  })
+  const claimed = yield* trackClaimDuration(
+    storage.claimBatch({
+      queues,
+      now,
+      workerId,
+      leaseToken,
+      leaseExpiresAt: DateTime.addDuration(now, leaseDuration),
+      maxCount: limit,
+      ...(agedBefore !== undefined ? { agedBefore } : undefined),
+    }),
+  )
+  yield* recordClaimMetrics(claimed)
+  return claimed
 })
 
 /**

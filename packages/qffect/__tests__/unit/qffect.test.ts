@@ -11,6 +11,7 @@ import {
   Effect,
   Fiber,
   Layer,
+  Metric,
   Option,
   Random,
   Schema,
@@ -28,8 +29,10 @@ import {
   QffectHeartbeatInterval,
   QffectIdGenerator,
   QffectLeaseDuration,
+  QffectLostJobsTotal,
   QffectPollInterval,
   QffectPriorityStarvationThreshold,
+  QffectRunningJobsGauge,
   QffectRuntimePolicies,
   QffectStorageError,
   QffectStorage,
@@ -1091,7 +1094,22 @@ describe('Qffect memory runtime', () => {
       assertDefined(releaseRequest)
       assert.strictEqual(DateTime.toEpochMillis(releaseRequest.releasedAt), fixedEpochMillis)
       assert.strictEqual(DateTime.toEpochMillis(releaseRequest.runAt), fixedEpochMillis + 3_000)
-    }),
+      const lostMetric = yield* Metric.value(
+        Metric.withAttributes(QffectLostJobsTotal, {
+          'qffect.job.name': 'test.unknown',
+          'qffect.queue.name': PdfQueue.name,
+          'qffect.lost.reason': 'unknown-job',
+        }),
+      )
+      const runningMetric = yield* Metric.value(
+        Metric.withAttributes(QffectRunningJobsGauge, {
+          'qffect.job.name': 'test.unknown',
+          'qffect.queue.name': PdfQueue.name,
+        }),
+      )
+      assert.strictEqual(lostMetric.count, 1)
+      assert.strictEqual(runningMetric.value, 0)
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
   )
 
   it.effect('emits typed failure events without failing the stream', () =>

@@ -1,5 +1,6 @@
 import { DateTime, Effect, Ref } from 'effect'
 import type { QffectStorageError } from '../errors'
+import { recordPrunedMetrics } from '../metrics'
 import type { WorkerEvent } from '../model'
 import { QffectRetentionMaintenanceInterval, QffectTerminalRetentionPolicy } from '../policy'
 import type { TerminalRetentionBounds } from '../policy'
@@ -39,6 +40,7 @@ export const pruneTerminalRecords = Effect.fn('Qffect.pruneTerminalRecords')(fun
     'qffect.prune.deleted_completed': result.deletedCompleted,
     'qffect.prune.deleted_failed': result.deletedFailed,
   })
+  yield* recordPrunedMetrics(result)
   return result
 })
 
