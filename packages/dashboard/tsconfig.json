@@ -9,9 +9,5 @@
     "types": ["node", "vite/client"],
     "verbatimModuleSyntax": false
   },
-  "references": [
-    {
-      "path": "../qffect"
-    }
-  ]
+  "references": []
 }

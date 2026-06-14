@@ -14,7 +14,7 @@ function JobDetailPage() {
   const { jobId } = Route.useParams()
   const initialSnapshot = Route.useLoaderData()
   const { snapshot, refresh, refreshing } = useDashboardSnapshot(initialSnapshot)
-  const controls = useDashboardControls()
+  const controls = useDashboardControls(snapshot.ops)
   const job = snapshot.jobs.find((candidate) => candidate.jobId === jobId)
 
   return (

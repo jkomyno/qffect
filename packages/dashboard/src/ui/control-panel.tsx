@@ -19,8 +19,11 @@ interface ControlPanelProps {
   readonly queueName?: string
 }
 
-export const isControlDisabled = (controls: Pick<DashboardControls, 'pending' | 'readOnly'>, key: string): boolean =>
-  controls.readOnly || (controls.pending !== undefined && controls.pending !== key)
+export const isControlDisabled = (
+  controls: Pick<DashboardControls, 'pending' | 'readOnly'>,
+  key: string,
+  enabled = true,
+): boolean => !enabled || controls.readOnly || (controls.pending !== undefined && controls.pending !== key)
 
 export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlPanelProps) {
   const terminal = selectedJob?.state === 'completed' || selectedJob?.state === 'failed'
@@ -45,7 +48,7 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
             <button
               className="button"
               type="button"
-              disabled={isControlDisabled(controls, `pause:${selectedQueue}`)}
+              disabled={isControlDisabled(controls, `pause:${selectedQueue}`, controls.capabilities.pauseResume)}
               title="Pause new claims for this queue"
               onClick={() => void controls.pauseQueue(selectedQueue)}
             >
@@ -55,7 +58,7 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
             <button
               className="button"
               type="button"
-              disabled={isControlDisabled(controls, `resume:${selectedQueue}`)}
+              disabled={isControlDisabled(controls, `resume:${selectedQueue}`, controls.capabilities.pauseResume)}
               title="Resume new claims for this queue"
               onClick={() => void controls.resumeQueue(selectedQueue)}
             >
@@ -69,7 +72,9 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
             <button
               className="button"
               type="button"
-              disabled={!terminal || isControlDisabled(controls, `replay:${selectedJob.jobId}`)}
+              disabled={
+                !terminal || isControlDisabled(controls, `replay:${selectedJob.jobId}`, controls.capabilities.replay)
+              }
               title="Replay as a new queued job"
               onClick={() => void controls.replayJob(selectedJob.jobId)}
             >
@@ -79,7 +84,10 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
             <button
               className="button danger"
               type="button"
-              disabled={!terminal || isControlDisabled(controls, `delete:${selectedJob.jobId}`)}
+              disabled={
+                !terminal ||
+                isControlDisabled(controls, `delete:${selectedJob.jobId}`, controls.capabilities.deleteTerminal)
+              }
               title="Delete this terminal record"
               onClick={() => {
                 if (globalThis.confirm(`Delete terminal job ${selectedJob.jobId}?`)) {
@@ -95,7 +103,7 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
         <button
           className="button"
           type="button"
-          disabled={isControlDisabled(controls, 'prune')}
+          disabled={isControlDisabled(controls, 'prune', controls.capabilities.prune)}
           title="Prune terminal demo records"
           onClick={() => void controls.pruneTerminalRecords()}
         >
@@ -105,7 +113,7 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
         <button
           className="button"
           type="button"
-          disabled={isControlDisabled(controls, `burst:${selectedQueue ?? 'all'}`)}
+          disabled={isControlDisabled(controls, `burst:${selectedQueue ?? 'all'}`, controls.capabilities.enqueueBurst)}
           title="Enqueue a demo burst"
           onClick={() => void controls.enqueueBurst(selectedQueue)}
         >
@@ -115,7 +123,7 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
         <button
           className="button"
           type="button"
-          disabled={isControlDisabled(controls, 'inject-failures')}
+          disabled={isControlDisabled(controls, 'inject-failures', controls.capabilities.injectFailures)}
           title="Inject demo failures"
           onClick={() => void controls.injectFailures()}
         >
@@ -125,7 +133,7 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
         <button
           className="button"
           type="button"
-          disabled={isControlDisabled(controls, 'long-running')}
+          disabled={isControlDisabled(controls, 'long-running', controls.capabilities.longRunningJob)}
           title="Start a long-running demo job"
           onClick={() => void controls.startLongRunningJob()}
         >
@@ -135,7 +143,11 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
         <button
           className="button"
           type="button"
-          disabled={isControlDisabled(controls, `worker:${ops.workerRunning ? 'stop' : 'start'}`)}
+          disabled={isControlDisabled(
+            controls,
+            `worker:${ops.workerRunning ? 'stop' : 'start'}`,
+            controls.capabilities.workerToggle,
+          )}
           title={ops.workerRunning ? 'Stop demo workers' : 'Start demo workers'}
           onClick={() => void controls.setWorkerRunning(!ops.workerRunning)}
         >
@@ -145,7 +157,7 @@ export function ControlPanel({ controls, ops, selectedJob, queueName }: ControlP
         <button
           className="button danger"
           type="button"
-          disabled={isControlDisabled(controls, 'reset')}
+          disabled={isControlDisabled(controls, 'reset', controls.capabilities.reset)}
           title="Reset demo data"
           onClick={() => {
             if (globalThis.confirm('Reset dashboard demo data?')) {

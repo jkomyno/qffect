@@ -15,4 +15,8 @@ describe('control pending state', () => {
   it('keeps controls enabled when no operation is pending', () => {
     expect(isControlDisabled({ readOnly: false, pending: undefined }, 'prune')).toBe(false)
   })
+
+  it('disables unavailable source capabilities', () => {
+    expect(isControlDisabled({ readOnly: false, pending: undefined }, 'prune', false)).toBe(true)
+  })
 })

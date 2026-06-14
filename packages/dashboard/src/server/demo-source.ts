@@ -352,10 +352,22 @@ export const readDemoSnapshot = (): DashboardSnapshot => {
     workers: makeWorkers(jobs, inspectedAt),
     ops: {
       mode: 'demo',
+      readOnly: false,
       schemaStatus: 'ok',
       migrationVersion: 8,
       latestKnownMigrationVersion: 8,
       workerRunning: demoState.workerRunning,
+      capabilities: {
+        pauseResume: true,
+        replay: true,
+        deleteTerminal: true,
+        prune: true,
+        enqueueBurst: true,
+        injectFailures: true,
+        longRunningJob: true,
+        workerToggle: true,
+        reset: true,
+      },
       lastPrune: demoState.lastPrune,
       notes: [
         'Demo data is deterministic and sized to exercise large tables.',

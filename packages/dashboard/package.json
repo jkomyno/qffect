@@ -1,5 +1,5 @@
 {
-  "private": false,
+  "private": true,
   "type": "module",
   "name": "@qffect/dashboard",
   "version": "0.1.0",
@@ -36,24 +36,23 @@
     "UI_FEATURES.md"
   ],
   "scripts": {
-    "clean": "rimraf .output .vinxi build .turbo src/routeTree.gen.ts",
+    "clean": "rimraf .output .vinxi build .turbo",
     "dev": "vite dev --host localhost",
     "build": "vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
-    "@tanstack/query-db-collection": "catalog:",
+    "@effect/sql-pg": "catalog:",
     "@tanstack/react-db": "catalog:",
-    "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
     "@tanstack/react-start": "catalog:",
     "@tanstack/react-table": "catalog:",
     "effect": "catalog:",
     "lucide-react": "catalog:",
+    "qffect": "workspace:*",
     "react": "catalog:",
-    "react-dom": "catalog:",
-    "recharts": "catalog:"
+    "react-dom": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

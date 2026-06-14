@@ -11,6 +11,8 @@
       loading/empty/error states.
 - [x] Dashboard DTOs that stay independent from Drizzle, PostgreSQL row shapes,
       and private qffect adapter internals.
+- [x] Source boundary that can run against deterministic demo data or qffect
+      PostgreSQL snapshots without reaching into adapter internals.
 
 ## Read-Only Observability
 
@@ -42,6 +44,8 @@
 - [x] Delete terminal-record controls guarded by confirmation and state checks.
 - [x] Run-retention-prune-now control with returned deleted counts.
 - [x] Read-only mode that hides or disables all mutating controls.
+- [x] Server-side read-only guard so mutating server functions cannot bypass the
+      browser UI state.
 
 ## Demo And Stress Harness
 
@@ -56,8 +60,8 @@
 
 ## Review And Polish
 
-- [ ] Adversarial subagent review of architecture, UI behavior, tests, and
+- [x] Adversarial subagent review of architecture, UI behavior, tests, and
       qffect contract adherence.
-- [ ] shadcn/improve-style UI review against current shadcn dashboard, sidebar,
+- [x] shadcn/improve-style UI review against current shadcn dashboard, sidebar,
       table, and chart guidance, with resulting fixes applied.
-- [ ] Final responsive/a11y pass over dashboard pages and controls.
+- [x] Final responsive/a11y pass over dashboard pages and controls.

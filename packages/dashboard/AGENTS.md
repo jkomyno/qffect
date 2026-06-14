@@ -44,6 +44,8 @@ dashboard build artifacts when intentionally refreshed.
   bounded timers, and explicit scenario controls rather than ambient randomness.
 - Commit `src/routeTree.gen.ts` when routes change. TanStack Start refreshes it
   during build, and dashboard typecheck depends on the generated route types.
+  It is excluded from root formatter traversal because TanStack Router emits
+  code with generated import placement that `oxfmt --write` cannot normalize.
 
 ## Verification
 

@@ -83,10 +83,32 @@ export interface FileRoutesById {
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/failures' | '/jobs' | '/ops' | '/queues' | '/workers' | '/jobs/$jobId'
+  fullPaths:
+    | '/'
+    | '/failures'
+    | '/jobs'
+    | '/ops'
+    | '/queues'
+    | '/workers'
+    | '/jobs/$jobId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/failures' | '/jobs' | '/ops' | '/queues' | '/workers' | '/jobs/$jobId'
-  id: '__root__' | '/' | '/failures' | '/jobs' | '/ops' | '/queues' | '/workers' | '/jobs/$jobId'
+  to:
+    | '/'
+    | '/failures'
+    | '/jobs'
+    | '/ops'
+    | '/queues'
+    | '/workers'
+    | '/jobs/$jobId'
+  id:
+    | '__root__'
+    | '/'
+    | '/failures'
+    | '/jobs'
+    | '/ops'
+    | '/queues'
+    | '/workers'
+    | '/jobs/$jobId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -170,7 +192,9 @@ const rootRouteChildren: RootRouteChildren = {
   QueuesRoute: QueuesRoute,
   WorkersRoute: WorkersRoute,
 }
-export const routeTree = rootRouteImport._addFileChildren(rootRouteChildren)._addFileTypes<FileRouteTypes>()
+export const routeTree = rootRouteImport
+  ._addFileChildren(rootRouteChildren)
+  ._addFileTypes<FileRouteTypes>()
 
 import type { getRouter } from './router.tsx'
 import type { createStart } from '@tanstack/react-start'

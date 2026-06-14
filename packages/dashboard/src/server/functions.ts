@@ -1,51 +1,94 @@
 import { createServerFn } from '@tanstack/react-start'
-import {
-  deleteDemoTerminalJob,
-  enqueueDemoBurst,
-  injectDemoFailures,
-  pruneDemoTerminalRecords,
-  readDemoSnapshot,
-  replayDemoJob,
-  resetDemoSource,
-  setDemoQueuePaused,
-  setDemoWorkerRunning,
-  startDemoLongRunningJob,
-} from './demo-source'
+import { dashboardSource } from './source'
 
-export const getDashboardSnapshot = createServerFn({ method: 'GET' }).handler(() => readDemoSnapshot())
+const asRecord = (data: unknown): Record<string, unknown> =>
+  typeof data === 'object' && data !== null && !Array.isArray(data) ? (data as Record<string, unknown>) : {}
+
+const stringField = (data: unknown, field: string): string => {
+  const value = asRecord(data)[field]
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`${field} must be a non-empty string`)
+  }
+  return value
+}
+
+const optionalStringField = (data: unknown, field: string): string | undefined => {
+  const value = asRecord(data)[field]
+  if (value === undefined) {
+    return undefined
+  }
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`${field} must be omitted or a non-empty string`)
+  }
+  return value
+}
+
+const optionalBoundedIntegerField = (
+  data: unknown,
+  field: string,
+  options: { readonly defaultValue: number; readonly min: number; readonly max: number },
+): number => {
+  const value = asRecord(data)[field]
+  if (value === undefined) {
+    return options.defaultValue
+  }
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < options.min || value > options.max) {
+    throw new Error(`${field} must be an integer from ${options.min} to ${options.max}`)
+  }
+  return value
+}
+
+const booleanField = (data: unknown, field: string): boolean => {
+  const value = asRecord(data)[field]
+  if (typeof value !== 'boolean') {
+    throw new Error(`${field} must be a boolean`)
+  }
+  return value
+}
+
+export const getDashboardSnapshot = createServerFn({ method: 'GET' }).handler(() => dashboardSource().readSnapshot())
 
 export const pauseDashboardQueue = createServerFn({ method: 'POST' })
-  .validator((data: { queueName: string }) => data)
-  .handler(({ data }) => setDemoQueuePaused(data.queueName, true))
+  .validator((data: unknown) => ({ queueName: stringField(data, 'queueName') }))
+  .handler(({ data }) => dashboardSource().pauseQueue(data.queueName))
 
 export const resumeDashboardQueue = createServerFn({ method: 'POST' })
-  .validator((data: { queueName: string }) => data)
-  .handler(({ data }) => setDemoQueuePaused(data.queueName, false))
+  .validator((data: unknown) => ({ queueName: stringField(data, 'queueName') }))
+  .handler(({ data }) => dashboardSource().resumeQueue(data.queueName))
 
 export const replayDashboardJob = createServerFn({ method: 'POST' })
-  .validator((data: { jobId: string }) => data)
-  .handler(({ data }) => replayDemoJob(data.jobId))
+  .validator((data: unknown) => ({ jobId: stringField(data, 'jobId') }))
+  .handler(({ data }) => dashboardSource().replayJob(data.jobId))
 
 export const deleteDashboardTerminalJob = createServerFn({ method: 'POST' })
-  .validator((data: { jobId: string }) => data)
-  .handler(({ data }) => deleteDemoTerminalJob(data.jobId))
+  .validator((data: unknown) => ({ jobId: stringField(data, 'jobId') }))
+  .handler(({ data }) => dashboardSource().deleteTerminalJob(data.jobId))
 
 export const pruneDashboardTerminalRecords = createServerFn({ method: 'POST' })
-  .validator((data: { limit?: number }) => data)
-  .handler(({ data }) => pruneDemoTerminalRecords(data.limit))
+  .validator((data: unknown) => ({
+    limit: optionalBoundedIntegerField(data, 'limit', { defaultValue: 300, min: 1, max: 1_000 }),
+  }))
+  .handler(({ data }) => dashboardSource().pruneTerminalRecords(data.limit))
 
 export const enqueueDashboardBurst = createServerFn({ method: 'POST' })
-  .validator((data: { count?: number; queueName?: string }) => data)
-  .handler(({ data }) => enqueueDemoBurst(data.count, data.queueName))
+  .validator((data: unknown) => ({
+    count: optionalBoundedIntegerField(data, 'count', { defaultValue: 250, min: 1, max: 2_000 }),
+    queueName: optionalStringField(data, 'queueName'),
+  }))
+  .handler(({ data }) => dashboardSource().enqueueBurst(data.count, data.queueName))
 
 export const injectDashboardFailures = createServerFn({ method: 'POST' })
-  .validator((data: { count?: number }) => data)
-  .handler(({ data }) => injectDemoFailures(data.count))
+  .validator((data: unknown) => ({
+    count: optionalBoundedIntegerField(data, 'count', { defaultValue: 24, min: 1, max: 500 }),
+  }))
+  .handler(({ data }) => dashboardSource().injectFailures(data.count))
 
-export const startDashboardLongRunningJob = createServerFn({ method: 'POST' }).handler(() => startDemoLongRunningJob())
+export const startDashboardLongRunningJob = createServerFn({ method: 'POST' }).handler(() =>
+  dashboardSource().startLongRunningJob(),
+)
 
 export const setDashboardWorkerRunning = createServerFn({ method: 'POST' })
-  .validator((data: { workerRunning: boolean }) => data)
-  .handler(({ data }) => setDemoWorkerRunning(data.workerRunning))
+  .validator((data: unknown) => ({ workerRunning: booleanField(data, 'workerRunning') }))
+  .handler(({ data }) => dashboardSource().setWorkerRunning(data.workerRunning))
 
-export const resetDashboardDemoData = createServerFn({ method: 'POST' }).handler(() => resetDemoSource())
+export const resetDashboardDemoData = createServerFn({ method: 'POST' }).handler(() => dashboardSource().reset())

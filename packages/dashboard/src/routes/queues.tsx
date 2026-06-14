@@ -14,7 +14,7 @@ export const Route = createFileRoute('/queues')({
 function QueuesPage() {
   const initialSnapshot = Route.useLoaderData()
   const { snapshot, refresh, refreshing } = useDashboardSnapshot(initialSnapshot)
-  const controls = useDashboardControls()
+  const controls = useDashboardControls(snapshot.ops)
   const queueNames = [...new Set(snapshot.queueGroups.map((group) => group.queueName))].toSorted()
 
   return (
@@ -49,7 +49,7 @@ function QueuesPage() {
                   <button
                     className="icon-button"
                     type="button"
-                    disabled={controls.readOnly || controls.pending !== undefined}
+                    disabled={controls.readOnly || !controls.capabilities.pauseResume || controls.pending !== undefined}
                     title={paused ? `Resume ${queueName}` : `Pause ${queueName}`}
                     onClick={() => void (paused ? controls.resumeQueue(queueName) : controls.pauseQueue(queueName))}
                   >

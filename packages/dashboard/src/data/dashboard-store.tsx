@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   createCollection,
   localOnlyCollectionOptions,
-  useLiveQuery,
   type Collection,
   type LocalOnlyCollectionUtils,
 } from '@tanstack/react-db'
@@ -112,6 +111,26 @@ const replaceCollectionRows = <T extends object, TKey extends string | number>(
   }
 }
 
+const useCollectionRows = <T extends object, TKey extends string | number>(
+  collection: LocalDashboardCollection<T, TKey>,
+  fallbackRows: readonly T[],
+): readonly T[] => {
+  const [rows, setRows] = useState<readonly T[]>(fallbackRows)
+
+  useEffect(() => {
+    setRows(collection.toArray)
+    const subscription = collection.subscribeChanges(
+      () => {
+        setRows(collection.toArray)
+      },
+      { includeInitialState: true },
+    )
+    return () => subscription.unsubscribe()
+  }, [collection, fallbackRows])
+
+  return rows
+}
+
 export const applyDashboardSnapshot = (snapshot: DashboardSnapshot): void => {
   replaceCollectionRows(dashboardMetaCollection, [metaFromSnapshot(snapshot)], (row) => row.id)
   replaceCollectionRows(dashboardQueueCollection, snapshot.queueGroups, (row) => row.id)
@@ -119,8 +138,6 @@ export const applyDashboardSnapshot = (snapshot: DashboardSnapshot): void => {
   replaceCollectionRows(dashboardFailureCollection, snapshot.failureGroups, (row) => row.id)
   replaceCollectionRows(dashboardWorkerCollection, snapshot.workers, (row) => row.workerId)
 }
-
-export const isDashboardReadOnly = (): boolean => import.meta.env.VITE_QFFECT_DASHBOARD_READONLY === 'true'
 
 const snapshotFromCollections = (
   fallback: DashboardSnapshot,
@@ -164,23 +181,15 @@ export const useDashboardSnapshot = (initialSnapshot: DashboardSnapshot): Dashbo
     setFallbackSnapshot(initialSnapshot)
   }, [initialSnapshot])
 
-  const metaQuery = useLiveQuery(() => dashboardMetaCollection)
-  const queueQuery = useLiveQuery(() => dashboardQueueCollection)
-  const jobQuery = useLiveQuery(() => dashboardJobCollection)
-  const failureQuery = useLiveQuery(() => dashboardFailureCollection)
-  const workerQuery = useLiveQuery(() => dashboardWorkerCollection)
+  const metaRows = useCollectionRows(dashboardMetaCollection, [metaFromSnapshot(fallbackSnapshot)])
+  const queueRows = useCollectionRows(dashboardQueueCollection, fallbackSnapshot.queueGroups)
+  const jobRows = useCollectionRows(dashboardJobCollection, fallbackSnapshot.jobs)
+  const failureRows = useCollectionRows(dashboardFailureCollection, fallbackSnapshot.failureGroups)
+  const workerRows = useCollectionRows(dashboardWorkerCollection, fallbackSnapshot.workers)
 
   const snapshot = useMemo(
-    () =>
-      snapshotFromCollections(
-        fallbackSnapshot,
-        metaQuery.data?.[0],
-        queueQuery.data,
-        jobQuery.data,
-        failureQuery.data,
-        workerQuery.data,
-      ),
-    [failureQuery.data, fallbackSnapshot, jobQuery.data, metaQuery.data, queueQuery.data, workerQuery.data],
+    () => snapshotFromCollections(fallbackSnapshot, metaRows[0], queueRows, jobRows, failureRows, workerRows),
+    [failureRows, fallbackSnapshot, jobRows, metaRows, queueRows, workerRows],
   )
 
   const refresh = useCallback(async () => {
@@ -211,6 +220,7 @@ export interface DashboardControls {
   readonly pending: string | undefined
   readonly message: string | undefined
   readonly readOnly: boolean
+  readonly capabilities: DashboardOpsStatus['capabilities']
   readonly pauseQueue: (queueName: string) => Promise<DashboardControlResult | undefined>
   readonly resumeQueue: (queueName: string) => Promise<DashboardControlResult | undefined>
   readonly replayJob: (jobId: string) => Promise<DashboardControlResult | undefined>
@@ -223,7 +233,7 @@ export interface DashboardControls {
   readonly resetDemoData: () => Promise<DashboardControlResult | undefined>
 }
 
-export const useDashboardControls = (): DashboardControls => {
+export const useDashboardControls = (ops: DashboardOpsStatus): DashboardControls => {
   const pause = useServerFn(pauseDashboardQueue)
   const resume = useServerFn(resumeDashboardQueue)
   const replay = useServerFn(replayDashboardJob)
@@ -236,15 +246,18 @@ export const useDashboardControls = (): DashboardControls => {
   const reset = useServerFn(resetDashboardDemoData)
   const [pending, setPending] = useState<string | undefined>()
   const [message, setMessage] = useState<string | undefined>()
-  const readOnly = isDashboardReadOnly()
+  const readOnly = ops.readOnly
 
   const run = useCallback(
     async (
       pendingKey: string,
+      enabled: boolean,
       action: () => Promise<DashboardControlResult>,
     ): Promise<DashboardControlResult | undefined> => {
-      if (readOnly) {
-        setMessage('Dashboard is running in read-only mode.')
+      if (!enabled) {
+        setMessage(
+          readOnly ? 'Dashboard is running in read-only mode.' : 'This control is not available for this source.',
+        )
         return undefined
       }
 
@@ -265,16 +278,26 @@ export const useDashboardControls = (): DashboardControls => {
     pending,
     message,
     readOnly,
-    pauseQueue: (queueName) => run(`pause:${queueName}`, () => pause({ data: { queueName } })),
-    resumeQueue: (queueName) => run(`resume:${queueName}`, () => resume({ data: { queueName } })),
-    replayJob: (jobId) => run(`replay:${jobId}`, () => replay({ data: { jobId } })),
-    deleteTerminalJob: (jobId) => run(`delete:${jobId}`, () => deleteTerminal({ data: { jobId } })),
-    pruneTerminalRecords: () => run('prune', () => prune({ data: { limit: 300 } })),
-    enqueueBurst: (queueName) => run(`burst:${queueName ?? 'all'}`, () => enqueue({ data: { count: 250, queueName } })),
-    injectFailures: () => run('inject-failures', () => injectFailures({ data: { count: 24 } })),
-    startLongRunningJob: () => run('long-running', () => startLongRunning()),
+    capabilities: ops.capabilities,
+    pauseQueue: (queueName) =>
+      run(`pause:${queueName}`, ops.capabilities.pauseResume, () => pause({ data: { queueName } })),
+    resumeQueue: (queueName) =>
+      run(`resume:${queueName}`, ops.capabilities.pauseResume, () => resume({ data: { queueName } })),
+    replayJob: (jobId) => run(`replay:${jobId}`, ops.capabilities.replay, () => replay({ data: { jobId } })),
+    deleteTerminalJob: (jobId) =>
+      run(`delete:${jobId}`, ops.capabilities.deleteTerminal, () => deleteTerminal({ data: { jobId } })),
+    pruneTerminalRecords: () => run('prune', ops.capabilities.prune, () => prune({ data: { limit: 300 } })),
+    enqueueBurst: (queueName) =>
+      run(`burst:${queueName ?? 'all'}`, ops.capabilities.enqueueBurst, () =>
+        enqueue({ data: { count: 250, queueName } }),
+      ),
+    injectFailures: () =>
+      run('inject-failures', ops.capabilities.injectFailures, () => injectFailures({ data: { count: 24 } })),
+    startLongRunningJob: () => run('long-running', ops.capabilities.longRunningJob, () => startLongRunning()),
     setWorkerRunning: (workerRunning) =>
-      run(`worker:${workerRunning ? 'start' : 'stop'}`, () => setWorkerRunning({ data: { workerRunning } })),
-    resetDemoData: () => run('reset', () => reset()),
+      run(`worker:${workerRunning ? 'start' : 'stop'}`, ops.capabilities.workerToggle, () =>
+        setWorkerRunning({ data: { workerRunning } }),
+      ),
+    resetDemoData: () => run('reset', ops.capabilities.reset, () => reset()),
   }
 }

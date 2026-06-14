@@ -13,7 +13,7 @@ export const Route = createFileRoute('/jobs')({
 function JobsPage() {
   const initialSnapshot = Route.useLoaderData()
   const { snapshot, refresh, refreshing, error } = useDashboardSnapshot(initialSnapshot)
-  const controls = useDashboardControls()
+  const controls = useDashboardControls(snapshot.ops)
 
   return (
     <>

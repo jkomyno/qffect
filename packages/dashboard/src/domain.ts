@@ -104,16 +104,30 @@ export interface DashboardWorkerSummary {
 
 export interface DashboardOpsStatus {
   readonly mode: 'demo' | 'postgres'
+  readonly readOnly: boolean
   readonly schemaStatus: 'ok' | 'warning' | 'unknown'
   readonly migrationVersion: number
   readonly latestKnownMigrationVersion: number
   readonly workerRunning: boolean
+  readonly capabilities: DashboardControlCapabilities
   readonly lastPrune?: {
     readonly completed: number
     readonly failed: number
     readonly prunedAt: string
   }
   readonly notes: readonly string[]
+}
+
+export interface DashboardControlCapabilities {
+  readonly pauseResume: boolean
+  readonly replay: boolean
+  readonly deleteTerminal: boolean
+  readonly prune: boolean
+  readonly enqueueBurst: boolean
+  readonly injectFailures: boolean
+  readonly longRunningJob: boolean
+  readonly workerToggle: boolean
+  readonly reset: boolean
 }
 
 export interface DashboardControlResult {
