@@ -28,12 +28,13 @@ their history.
 The root guidance owns everything not covered by a child file. Current child
 guidance:
 
-| Path                                                         | Scope                                                                  |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| [`.agents/skills/AGENTS.md`](.agents/skills/AGENTS.md)       | Repository-local agent skills, references, scripts, and metadata       |
-| [`docs/adrs/AGENTS.md`](docs/adrs/AGENTS.md)                 | Architecture decision records and the ADR index                        |
-| [`packages/qffect/AGENTS.md`](packages/qffect/AGENTS.md)     | Published `qffect` package source, tests, benchmarks, and package docs |
-| [`packages/examples/AGENTS.md`](packages/examples/AGENTS.md) | Private examples package, demos, example tests, and runtime artifacts  |
+| Path                                                           | Scope                                                                                      |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [`.agents/skills/AGENTS.md`](.agents/skills/AGENTS.md)         | Repository-local agent skills, references, scripts, and metadata                           |
+| [`docs/adrs/AGENTS.md`](docs/adrs/AGENTS.md)                   | Architecture decision records and the ADR index                                            |
+| [`packages/dashboard/AGENTS.md`](packages/dashboard/AGENTS.md) | Published `@qffect/dashboard` package, control panel UI, demo harness, and dashboard tests |
+| [`packages/qffect/AGENTS.md`](packages/qffect/AGENTS.md)       | Published `qffect` package source, tests, benchmarks, and package docs                     |
+| [`packages/examples/AGENTS.md`](packages/examples/AGENTS.md)   | Private examples package, demos, example tests, and runtime artifacts                      |
 
 ## Project Identity
 
