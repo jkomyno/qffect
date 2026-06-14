@@ -1,0 +1,72 @@
+{
+  "private": false,
+  "type": "module",
+  "name": "@qffect/dashboard",
+  "version": "0.1.0",
+  "description": "Self-hosted qffect observability dashboard and queue control panel",
+  "keywords": [
+    "qffect",
+    "dashboard",
+    "queue",
+    "observability",
+    "postgres",
+    "tanstack-start"
+  ],
+  "homepage": "https://github.com/jkomyno/qffect#readme",
+  "bugs": "https://github.com/jkomyno/qffect/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jkomyno/qffect.git",
+    "directory": "packages/dashboard"
+  },
+  "author": {
+    "name": "Alberto Schiabel",
+    "email": "alberto.schiabel@gmail.com"
+  },
+  "license": "MIT",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "build",
+    "src",
+    "UI_FEATURES.md"
+  ],
+  "scripts": {
+    "clean": "rimraf .output .vinxi build .turbo src/routeTree.gen.ts",
+    "dev": "vite dev --host localhost",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tanstack/query-db-collection": "catalog:",
+    "@tanstack/react-db": "catalog:",
+    "@tanstack/react-query": "catalog:",
+    "@tanstack/react-router": "catalog:",
+    "@tanstack/react-start": "catalog:",
+    "@tanstack/react-table": "catalog:",
+    "effect": "catalog:",
+    "lucide-react": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "recharts": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  },
+  "peerDependencies": {
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
+  }
+}

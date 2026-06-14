@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.src.json",
+  "include": ["src", "__tests__", "vite.config.ts", "vitest.config.ts"],
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "noEmit": true,
+    "composite": false,
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node", "vite/client"],
+    "verbatimModuleSyntax": false
+  },
+  "references": [
+    {
+      "path": "../qffect"
+    }
+  ]
+}

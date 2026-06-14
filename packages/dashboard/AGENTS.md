@@ -42,8 +42,8 @@ dashboard build artifacts when intentionally refreshed.
   adapter internals from UI code.
 - Keep the stress/demo harness deterministic enough for tests: seeded outcomes,
   bounded timers, and explicit scenario controls rather than ambient randomness.
-- Avoid committing generated route trees unless the package build requires them
-  and they are intentionally refreshed.
+- Commit `src/routeTree.gen.ts` when routes change. TanStack Start refreshes it
+  during build, and dashboard typecheck depends on the generated route types.
 
 ## Verification
 
