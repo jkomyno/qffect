@@ -1,7 +1,7 @@
 # ADR-0016: Split job contracts from handlers so handlers can require services
 
 - Date: 2026-06-12
-- Status: Accepted, amended by [ADR-0020](./ADR-0020-add-durable-batch-handlers.md) (batch handlers bind the same job contracts to grouped execution)
+- Status: Accepted, amended by [ADR-0020](./ADR-0020-add-durable-batch-handlers.md) (batch handlers bind the same job contracts to grouped execution) and [ADR-0030](./ADR-0030-expose-handler-execution-identity.md) (handler contexts expose an opaque execution identity for external fencing)
 - Amends: [ADR-0007](./ADR-0007-define-high-level-effect-api.md), [ADR-0008](./ADR-0008-design-minimal-in-memory-queue.md)
 
 ## Context

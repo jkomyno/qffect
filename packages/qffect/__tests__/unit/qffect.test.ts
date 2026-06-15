@@ -419,6 +419,56 @@ describe('Qffect memory runtime', () => {
     }).pipe(Effect.provide(layerFor(SucceedJob))),
   )
 
+  it.effect('exposes an opaque execution id that changes when a job is claimed again', () =>
+    Effect.gen(function* () {
+      const observed: { readonly attempt: number; readonly executionId: string; readonly jobId: string }[] = []
+      const ExecutionJob = defineJob({
+        name: 'test.execution-id',
+        queue: PdfQueue,
+        input: Input,
+        retry: { attempts: 2 },
+      })
+      const ExecutionHandler = defineHandler(ExecutionJob, ({ ctx }) =>
+        Effect.gen(function* () {
+          observed.push({ attempt: ctx.attempt, executionId: ctx.executionId, jobId: ctx.jobId })
+          if (ctx.attempt === 1) {
+            return yield* new UnitJobFailed({ reason: 'retry once' })
+          }
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const enqueued = yield* qffect.enqueue(ExecutionJob, { value: 'record' })
+
+        const firstRun = yield* qffect
+          .processJobs({ concurrency: 1, workerId: 'worker-execution-id', handlers: [ExecutionHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
+        assertTrue(firstRun[2]?.type === 'job.retrying')
+
+        const secondRun = yield* qffect
+          .processJobs({ concurrency: 1, workerId: 'worker-execution-id', handlers: [ExecutionHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
+        assertTrue(secondRun[2]?.type === 'job.completed')
+        assert.lengthOf(observed, 2)
+
+        const first = observed[0]
+        const second = observed[1]
+        assertDefined(first)
+        assertDefined(second)
+        assert.strictEqual(first.jobId, enqueued.jobId)
+        assert.strictEqual(second.jobId, enqueued.jobId)
+        assert.deepStrictEqual(
+          observed.map((entry) => entry.attempt),
+          [1, 2],
+        )
+        assert.notStrictEqual(first.executionId, second.executionId)
+        assert.isNotEmpty(first.executionId)
+        assert.isNotEmpty(second.executionId)
+      }).pipe(Effect.provide(layerFor(ExecutionJob)))
+    }),
+  )
+
   it.effect('rejects heartbeat intervals that are not shorter than the lease duration', () =>
     Effect.gen(function* () {
       const qffect = yield* Qffect

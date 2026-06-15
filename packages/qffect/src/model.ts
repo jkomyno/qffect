@@ -63,9 +63,17 @@ export interface QueueDefinition<Name extends string = string> {
   readonly retry?: RetryPolicy
 }
 
+/**
+ * Opaque identifier for one claimed execution of a job record. It is stable for
+ * the duration of the handler call and changes when the same record is claimed
+ * again under a new lease. Treat it as an opaque fencing value; do not parse it.
+ */
+export type ExecutionId = string
+
 /** Read-only execution context handed to a job's `run` alongside the decoded input. */
 export interface JobContext {
   readonly jobId: JobId
+  readonly executionId: ExecutionId
   readonly jobName: string
   readonly queueName: string
   readonly attempt: number

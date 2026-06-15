@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { assertTrue } from '@effect/vitest/utils'
+import { assertDefined, assertTrue } from '@effect/vitest/utils'
 import { Context, DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Result, Schema, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import {
@@ -89,6 +89,38 @@ describe('Qffect batch handlers', () => {
           [1, 1, 1],
         )
       }).pipe(Effect.provide(layerFor(EmbedJob)))
+    }),
+  )
+
+  it.effect('gives every item in one batch call its own execution id', () =>
+    Effect.gen(function* () {
+      const executionIds: string[] = []
+      const ExecutionJob = defineJob({ name: 'batch.execution-id', queue: BatchQueue, input: Input })
+      const ExecutionHandler = defineBatchHandler(ExecutionJob, { maxSize: 2 }, ({ items }) =>
+        Effect.sync(() => {
+          executionIds.push(...items.map((item) => item.ctx.executionId))
+          return completeAll(items)
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(ExecutionJob, { value: 'a' })
+        yield* qffect.enqueue(ExecutionJob, { value: 'b' })
+
+        yield* qffect
+          .processJobs({ concurrency: 2, handlers: [ExecutionHandler] })
+          .pipe(Stream.take(6), Stream.runDrain)
+
+        assert.lengthOf(executionIds, 2)
+        const first = executionIds[0]
+        const second = executionIds[1]
+        assertDefined(first)
+        assertDefined(second)
+        assert.notStrictEqual(first, second)
+        assert.isNotEmpty(first)
+        assert.isNotEmpty(second)
+      }).pipe(Effect.provide(layerFor(ExecutionJob)))
     }),
   )
 

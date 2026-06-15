@@ -16,6 +16,7 @@
 - Batch handlers: `defineBatchHandler` binds the same job contract to a `run` that receives a whole group of claimed records, for [side effects that are naturally batch-shaped](#batch-handlers) — one embedding request, one bulk insert. Durability stays per record: each job keeps its own lease, retry policy, attempt counter, idempotency key, and events.
 - Failures keep their types. A job's typed error channel drives retries; a defect fails the job immediately; an interruption releases the claim without consuming an attempt; an expected error marked as a [permanent failure](#permanent-failures) opts out of its remaining retries.
 - [Execution timeouts](#execution-timeouts): a handler that exceeds its declared `timeout` is interrupted and the attempt fails with a typed `JobTimeoutError` that retries under the record's snapshot, bounding how long one run holds its slot. Declared on the handler, never persisted, no default.
+- Handler contexts expose an opaque execution id for the current claimed run, so application code can fence external writes without reaching into qffect's storage lease fields.
 - Workers are `Stream`s of lifecycle events, and storage-backed queue snapshots expose cross-worker queue progress without having to consume worker events.
 - Storage sits behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, `FOR UPDATE SKIP LOCKED` claims, and versioned migrations for durability.
 - Idempotent enqueue: a key scoped per job name dedupes work while the original record is retained, and re-enqueueing reports the existing job instead of creating a twin.
@@ -133,6 +134,28 @@ const SendEmailHandler = defineHandler(SendEmail, ({ input }) =>
 ```
 
 Services resolve from the consuming fiber at call time, so `Context.Reference` overrides applied around a worker keep their precedence inside handlers.
+
+### Execution identity for external fences
+
+Every handler context includes `ctx.executionId`, an opaque identifier for this
+claimed execution of the job record. It is stable for one handler call and
+changes when the same record is claimed again under a fresh lease, such as after
+a retry or expired-lease recovery. Use it with `ctx.jobId` when an external
+store needs a fencing value for writes started by a qffect handler.
+
+```ts
+const IndexDocumentHandler = defineHandler(IndexDocument, ({ input, ctx }) =>
+  SearchIndex.upsert(input.documentId, {
+    content: input.content,
+    qffectJobId: ctx.jobId,
+    qffectExecutionId: ctx.executionId,
+  }),
+)
+```
+
+Do not parse the string or depend on its format. qffect enforces the same
+ownership rule for its own storage transitions; external systems must still
+store and compare whatever fencing value their own consistency model requires.
 
 ### Batch handlers
 

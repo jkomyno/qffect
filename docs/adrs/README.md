@@ -40,7 +40,7 @@ today.
 | [ADR-0013](./ADR-0013-schema-migration-ownership-and-validation.md)        | Accepted | Schema migration ownership and validation                          |                                          |
 | [ADR-0014](./ADR-0014-adapter-config-ownership-and-shared-clients.md)      | Accepted | Adapter config ownership and shared clients                        |                                          |
 | [ADR-0015](./ADR-0015-effect-as-peer-with-version-floors.md)               | Accepted | Declare effect as a peer dependency with version floors            |                                          |
-| [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md)                | Accepted | Split job contracts from handlers so handlers can require services | 0020                                     |
+| [ADR-0016](./ADR-0016-split-job-contracts-from-handlers.md)                | Accepted | Split job contracts from handlers so handlers can require services | 0020, 0030                               |
 | [ADR-0017](./ADR-0017-mark-permanent-failures-on-error-values.md)          | Accepted | Mark permanent failures on error values                            |                                          |
 | [ADR-0018](./ADR-0018-bound-terminal-record-retention.md)                  | Accepted | Bound terminal record retention                                    | 0029                                     |
 | [ADR-0019](./ADR-0019-use-data-shaped-retry-backoff-strategies.md)         | Accepted | Use data-shaped retry backoff strategies                           |                                          |
@@ -54,3 +54,4 @@ today.
 | [ADR-0027](./ADR-0027-bound-priority-starvation.md)                        | Accepted | Bound priority starvation with a max-wait override                 |                                          |
 | [ADR-0028](./ADR-0028-pause-and-resume-queues.md)                          | Accepted | Pause and resume queues                                            |                                          |
 | [ADR-0029](./ADR-0029-add-postgres-admin-inspection-effects.md)            | Accepted | Add PostgreSQL admin inspection effects                            |                                          |
+| [ADR-0030](./ADR-0030-expose-handler-execution-identity.md)                | Accepted | Expose handler execution identity                                  |                                          |

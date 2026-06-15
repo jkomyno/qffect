@@ -50,6 +50,7 @@ export {
   type EnqueueAllEntry,
   type EnqueueOptions,
   type EnqueueResult,
+  type ExecutionId,
   type HandlerOptions,
   type JobContext,
   type JobDefinition,

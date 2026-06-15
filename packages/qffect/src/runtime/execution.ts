@@ -16,6 +16,7 @@ import type {
   AnyJobHandler,
   BatchJobItem,
   BatchJobResult,
+  ExecutionId,
   JobContext,
   JobId,
   JobProgressUpdate,
@@ -368,6 +369,9 @@ const claimFor = (record: ClaimedJobRecord) => ({
   leaseToken: record.leaseToken,
 })
 
+const executionIdFor = (record: ClaimedJobRecord): ExecutionId =>
+  `qffect-execution:${record.jobId}:${record.leaseToken}`
+
 /**
  * Heartbeats every supplied claim on the heartbeat cadence and returns when
  * any of them comes back `stale`. For a batch, partial loss is whole loss:
@@ -541,6 +545,7 @@ const jobContextFor = (
   startedAt: DateTime.Utc,
 ): JobContext => ({
   jobId: record.jobId,
+  executionId: executionIdFor(record),
   jobName: record.jobName,
   queueName: record.queueName,
   attempt: record.attempt,

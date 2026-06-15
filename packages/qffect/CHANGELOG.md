@@ -13,6 +13,7 @@ qffect models queue behavior as data: jobs and queues are plain definitions, pay
 - **Batch handlers** — `defineBatchHandler` groups claimed records into one handler call for batch-shaped side effects (one embedding request, one bulk insert), while each record keeps its own lease, retries, idempotency key, and events.
 - **Typed failure model** — expected errors drive retries; defects fail the job immediately; interruptions release the claim without consuming an attempt; errors marked with `PermanentFailureTypeId` opt out of their remaining retries.
 - **Execution timeouts** — a handler that exceeds its declared `timeout` is interrupted and the attempt fails with a typed `JobTimeoutError` that retries under the record's persisted snapshot.
+- **Execution identity** — `JobContext` carries an opaque `executionId` for the current claimed run, useful as an application-level fencing value for external writes.
 - **Data-shaped retries** — fixed or jittered exponential backoff declared on jobs and queues, resolved into a serializable snapshot at enqueue time and persisted per record, so a redeploy never changes the retries of jobs already stored.
 - **Idempotent enqueue** — keys scoped per job name dedupe work while the original record is retained; `enqueueAll` writes a whole batch in one atomic transaction with one positional result per entry.
 - **Job priorities** — a signed integer per record (smaller claims earlier), declared on the contract or overridden per enqueue, with a starvation threshold that bounds how long priority can hold a record back.
