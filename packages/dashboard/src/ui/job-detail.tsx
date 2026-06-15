@@ -1,5 +1,6 @@
 import type { DashboardJobSummary } from '../domain'
 import { formatDateTime, stateTone } from './format'
+import { InfoTooltip } from './info-tooltip'
 
 interface JobDetailProps {
   readonly job: DashboardJobSummary
@@ -35,7 +36,12 @@ export function JobDetail({ job }: JobDetailProps) {
             <dd>{formatDateTime(job.runAt)}</dd>
           </div>
           <div>
-            <dt>Idempotency</dt>
+            <dt>
+              <span className="title-row">
+                Idempotency
+                <InfoTooltip concept="idempotencyKey" label="an idempotency key" />
+              </span>
+            </dt>
             <dd className="mono">{job.idempotencyKey ?? 'n/a'}</dd>
           </div>
         </dl>
@@ -54,11 +60,21 @@ export function JobDetail({ job }: JobDetailProps) {
             <dd>{job.workerId ?? 'n/a'}</dd>
           </div>
           <div>
-            <dt>Lease expires</dt>
+            <dt>
+              <span className="title-row">
+                Lease expires
+                <InfoTooltip concept="lease" label="a lease" />
+              </span>
+            </dt>
             <dd>{formatDateTime(job.leaseExpiresAt)}</dd>
           </div>
           <div>
-            <dt>Heartbeat</dt>
+            <dt>
+              <span className="title-row">
+                Heartbeat
+                <InfoTooltip concept="heartbeat" label="a heartbeat" />
+              </span>
+            </dt>
             <dd>{formatDateTime(job.lastHeartbeatAt)}</dd>
           </div>
           <div>
@@ -66,7 +82,12 @@ export function JobDetail({ job }: JobDetailProps) {
             <dd>{job.progressPercent === undefined ? 'n/a' : `${job.progressPercent}%`}</dd>
           </div>
           <div>
-            <dt>Retry delay</dt>
+            <dt>
+              <span className="title-row">
+                Retry delay
+                <InfoTooltip concept="retryPolicy" label="the retry policy" />
+              </span>
+            </dt>
             <dd>{job.retryPolicy.delayMs} ms</dd>
           </div>
           <div>

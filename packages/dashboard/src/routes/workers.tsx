@@ -1,10 +1,12 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { RefreshCw } from 'lucide-react'
-import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-store'
+import { useDashboardSnapshot } from '../data/dashboard-store'
 import { getDashboardSnapshot } from '../server/functions'
-import { ControlPanel } from '../ui/control-panel'
 import { formatCount, formatDateTime } from '../ui/format'
+import { InfoTooltip } from '../ui/info-tooltip'
 import { defaultJobsSearch } from '../ui/jobs-search'
+
+const WORKER_JOB_LIMIT = 8
 
 export const Route = createFileRoute('/workers')({
   loader: () => getDashboardSnapshot(),
@@ -14,13 +16,15 @@ export const Route = createFileRoute('/workers')({
 function WorkersPage() {
   const initialSnapshot = Route.useLoaderData()
   const { snapshot, refresh, refreshing } = useDashboardSnapshot(initialSnapshot)
-  const controls = useDashboardControls(snapshot.ops)
 
   return (
     <>
       <header className="topbar">
         <div>
-          <h1>Workers</h1>
+          <div className="title-row">
+            <h1>Workers</h1>
+            <InfoTooltip concept="worker" label="a worker" />
+          </div>
           <p>Active workers inferred from running jobs, heartbeats, leases, and progress.</p>
         </div>
         <div className="toolbar">
@@ -32,7 +36,6 @@ function WorkersPage() {
       </header>
 
       <div className="grid">
-        <ControlPanel controls={controls} ops={snapshot.ops} />
         {snapshot.workers.length === 0 ? (
           <div className="panel">
             <div className="empty-state">No running jobs are currently associated with workers.</div>
@@ -58,11 +61,21 @@ function WorkersPage() {
                         <dd>{formatCount(worker.activeJobs)}</dd>
                       </div>
                       <div>
-                        <dt>Expired claims</dt>
+                        <dt>
+                          <span className="title-row">
+                            Expired claims
+                            <InfoTooltip concept="expiredClaims" label="an expired claim" />
+                          </span>
+                        </dt>
                         <dd>{formatCount(worker.expiredClaims)}</dd>
                       </div>
                       <div>
-                        <dt>Heartbeat</dt>
+                        <dt>
+                          <span className="title-row">
+                            Heartbeat
+                            <InfoTooltip concept="heartbeat" label="a heartbeat" />
+                          </span>
+                        </dt>
                         <dd>{formatDateTime(worker.lastHeartbeatAt)}</dd>
                       </div>
                       <div>
@@ -70,25 +83,44 @@ function WorkersPage() {
                         <dd>{worker.averageProgress === undefined ? 'n/a' : `${worker.averageProgress}%`}</dd>
                       </div>
                     </dl>
-                    <div className="queue-tags">
-                      {worker.queueNames.map((queueName) => (
-                        <span className="status-pill info" key={queueName}>
-                          {queueName}
-                        </span>
-                      ))}
+                    <div className="chip-group">
+                      <span className="chip-group-label">Queues</span>
+                      <div className="chip-row">
+                        {worker.queueNames.length === 0 ? (
+                          <span className="chip-empty">None</span>
+                        ) : (
+                          worker.queueNames.map((queueName) => (
+                            <span className="status-pill info" key={queueName}>
+                              {queueName}
+                            </span>
+                          ))
+                        )}
+                      </div>
                     </div>
-                    <div className="job-link-list">
-                      {workerJobs.slice(0, 8).map((job) => (
-                        <Link
-                          key={job.jobId}
-                          className="mono table-link"
-                          to="/jobs/$jobId"
-                          params={{ jobId: job.jobId }}
-                          search={defaultJobsSearch}
-                        >
-                          {job.jobId}
-                        </Link>
-                      ))}
+                    <div className="chip-group">
+                      <span className="chip-group-label">Running jobs</span>
+                      <div className="chip-row">
+                        {workerJobs.length === 0 ? (
+                          <span className="chip-empty">None</span>
+                        ) : (
+                          <>
+                            {workerJobs.slice(0, WORKER_JOB_LIMIT).map((job) => (
+                              <Link
+                                key={job.jobId}
+                                className="chip mono"
+                                to="/jobs/$jobId"
+                                params={{ jobId: job.jobId }}
+                                search={defaultJobsSearch}
+                              >
+                                {job.jobId}
+                              </Link>
+                            ))}
+                            {workerJobs.length > WORKER_JOB_LIMIT ? (
+                              <span className="chip-more">+{workerJobs.length - WORKER_JOB_LIMIT} more</span>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </article>

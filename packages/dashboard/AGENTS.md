@@ -24,8 +24,19 @@ dashboard build artifacts when intentionally refreshed.
 - Prefer read-only surfaces by default. Mutating controls must be explicit,
   reversible when the underlying qffect contract allows it, and visibly pending
   while the server confirms them.
+- Scope mutating controls to the page that owns their target: pause/resume with
+  the queues they affect, replay/delete on job detail, retention and the
+  demo/stress harness on the Postgres Ops page. Keep overview, jobs list,
+  failures, and workers read-only. Surface failed control actions rather than
+  clearing pending state silently.
 - Keep UI state URL-addressable where it affects navigation, filters, selected
   views, or drill-downs. Ephemeral visual state may stay client-local.
+- Read environment variables only through `src/env.ts`. It defines every var as
+  an Effect `Config` validated with `Schema`, reading against a fresh
+  `ConfigProvider.fromEnv()` per call so server reads and stubbed-env tests stay
+  live. `QFFECT_DASHBOARD_POSTGRES_URL` is validated as a redacted Postgres URL
+  and flows into the pg client; do not reach into `process.env` from other
+  modules.
 - Use restrained product UI patterns: dense tables, clear state vocabulary,
   predictable navigation, accessible controls, and no decorative effects that
   compete with operational data.

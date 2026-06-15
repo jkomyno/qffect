@@ -2,7 +2,7 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { RefreshCw } from 'lucide-react'
 import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-store'
 import { getDashboardSnapshot } from '../server/functions'
-import { ControlPanel } from '../ui/control-panel'
+import { JobControls } from '../ui/control-panel'
 import { JobDetail } from '../ui/job-detail'
 import { defaultJobsSearch } from '../ui/jobs-search'
 
@@ -47,7 +47,7 @@ function JobDetailPage() {
         </div>
       ) : (
         <div className="grid">
-          <ControlPanel controls={controls} ops={snapshot.ops} selectedJob={job} />
+          <JobControls controls={controls} job={job} />
           <JobDetail job={job} />
         </div>
       )}

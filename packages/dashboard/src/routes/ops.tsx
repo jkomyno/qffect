@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { Database, RefreshCw } from 'lucide-react'
 import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-store'
 import { getDashboardSnapshot } from '../server/functions'
-import { ControlPanel } from '../ui/control-panel'
+import { OpsControls } from '../ui/control-panel'
 import { formatCount, formatDateTime } from '../ui/format'
 
 export const Route = createFileRoute('/ops')({
@@ -52,7 +52,7 @@ function OpsPage() {
           </div>
         </section>
 
-        <ControlPanel controls={controls} ops={snapshot.ops} />
+        <OpsControls controls={controls} ops={snapshot.ops} />
 
         <section className="panel">
           <div className="panel-header">

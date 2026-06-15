@@ -16,7 +16,7 @@
   --success-weak: oklch(0.92 0.05 150);
   --info: oklch(0.56 0.12 245);
   --info-weak: oklch(0.92 0.045 245);
-  --shadow: 0 1px 2px oklch(0.25 0.03 248 / 0.08), 0 16px 32px oklch(0.25 0.03 248 / 0.06);
+  --shadow: 0 1px 2px oklch(0.25 0.03 248 / 0.05), 0 4px 12px oklch(0.25 0.03 248 / 0.04);
   font-family:
     ui-sans-serif,
     system-ui,
@@ -136,6 +136,93 @@ button:disabled {
   font-size: 0.92rem;
 }
 
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.info-tip {
+  position: relative;
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.info-tip-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+}
+
+.info-tip-trigger svg {
+  width: 15px;
+  height: 15px;
+}
+
+.info-tip-trigger:hover,
+.info-tip-trigger:focus-visible {
+  color: var(--accent);
+  outline: 0;
+}
+
+.info-tip-bubble {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 8px);
+  left: 50%;
+  width: max-content;
+  max-width: 260px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 9px 11px;
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+  box-shadow: var(--shadow);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-50%) translateY(-2px);
+  transition:
+    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 160ms;
+  pointer-events: none;
+}
+
+.info-tip:hover .info-tip-bubble,
+.info-tip:focus-within .info-tip-bubble {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .info-tip-bubble {
+    transition:
+      opacity 160ms,
+      visibility 160ms;
+    transform: translateX(-50%);
+  }
+
+  .info-tip:hover .info-tip-bubble,
+  .info-tip:focus-within .info-tip-bubble {
+    transform: translateX(-50%);
+  }
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -185,8 +272,11 @@ button:disabled {
   gap: 14px;
 }
 
+/* Cap card rows at three. `(100% - 2 * gap) / 3` floors each track at a third of
+   the row, so auto-fit never packs a fourth card in, and drops to two then one
+   as the row narrows. Gap here is the 14px from `.grid`. */
 .metric-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(max(200px, (100% - 28px) / 3), 1fr));
 }
 
 .metric {
@@ -198,13 +288,25 @@ button:disabled {
   box-shadow: var(--shadow);
 }
 
-.metric span {
-  display: block;
+/* Direct child only: the label sits beside the value. Scoping to `> span` keeps
+   this off nested spans like status pills in queue cards and info-tooltip
+   bubbles, which carry their own typography. */
+.metric > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--muted);
   font-size: 0.78rem;
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+
+/* Child combinator: only the metric's own leading icon, never the nested
+   info-tooltip icon. */
+.metric > span > svg {
+  width: 15px;
+  height: 15px;
 }
 
 .metric strong {
@@ -273,12 +375,17 @@ button:disabled {
 }
 
 .queue-summary-grid {
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(max(200px, (100% - 28px) / 3), 1fr));
 }
 
-.ops-grid,
 .worker-grid {
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(max(260px, (100% - 28px) / 3), 1fr));
+}
+
+/* Ops shows exactly four status fields; cap at two so it reads as a balanced
+   2x2 block instead of a ragged 3 + 1. */
+.ops-grid {
+  grid-template-columns: repeat(auto-fit, minmax(max(200px, (100% - 14px) / 2), 1fr));
 }
 
 .control-panel {
@@ -290,6 +397,51 @@ button:disabled {
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 8px;
   padding: 14px;
+}
+
+.control-section {
+  padding: 12px 14px;
+}
+
+.control-section + .control-section {
+  border-top: 1px solid var(--line);
+}
+
+.control-section .control-grid {
+  padding: 0;
+}
+
+.control-section-label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.confirm-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid oklch(0.78 0.09 25);
+  border-radius: 7px;
+  background: var(--danger-weak);
+  padding: 8px 10px;
+}
+
+.confirm-bar > span {
+  color: oklch(0.4 0.13 25);
+  font-size: 0.85rem;
+}
+
+.confirm-bar-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .control-message,
@@ -418,6 +570,7 @@ th {
 .sort-button {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   min-height: 24px;
   border: 0;
   background: transparent;
@@ -427,6 +580,16 @@ th {
   font-weight: inherit;
   letter-spacing: inherit;
   text-transform: inherit;
+}
+
+.sort-button:not(:disabled) {
+  cursor: pointer;
+}
+
+.sort-button svg {
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
 }
 
 .table-link {
@@ -533,11 +696,61 @@ tr:last-child td {
   min-width: 0;
 }
 
-.queue-tags,
-.job-link-list {
+.chip-group {
+  display: grid;
+  gap: 7px;
+}
+
+.chip-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.chip-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-muted);
+  padding: 0 9px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+a.chip {
+  color: oklch(0.38 0.12 245);
+  text-decoration: none;
+}
+
+a.chip:hover {
+  border-color: var(--info);
+  background: var(--info-weak);
+}
+
+.chip-more {
+  align-self: center;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.chip-empty {
+  color: var(--muted);
+  font-size: 0.8rem;
 }
 
 .note-list {
@@ -574,7 +787,6 @@ tr:last-child td {
     min-width: 0;
   }
 
-  .metric-grid,
   .two-column,
   .detail-grid {
     grid-template-columns: 1fr;

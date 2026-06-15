@@ -1,9 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { RefreshCw } from 'lucide-react'
-import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-store'
+import { useDashboardSnapshot } from '../data/dashboard-store'
 import { getDashboardSnapshot } from '../server/functions'
 import { FailureChart, QueueBacklogChart } from '../ui/charts'
-import { ControlPanel } from '../ui/control-panel'
+import { InfoTooltip } from '../ui/info-tooltip'
 import { MetricGrid } from '../ui/metric-grid'
 import { QueueTable } from '../ui/queue-table'
 
@@ -15,13 +15,15 @@ export const Route = createFileRoute('/')({
 function OverviewPage() {
   const initialSnapshot = Route.useLoaderData()
   const { snapshot, refresh, refreshing, error } = useDashboardSnapshot(initialSnapshot)
-  const controls = useDashboardControls(snapshot.ops)
 
   return (
     <>
       <header className="topbar">
         <div>
-          <h1>Overview</h1>
+          <div className="title-row">
+            <h1>Overview</h1>
+            <InfoTooltip concept="overview" label="the overview" />
+          </div>
           <p>Queue health, pause state, and failure pressure from the dashboard source.</p>
         </div>
         <div className="toolbar">
@@ -56,8 +58,6 @@ function OverviewPage() {
             </div>
           </div>
         </section>
-
-        <ControlPanel controls={controls} ops={snapshot.ops} />
 
         <div className="panel">
           <div className="panel-header">

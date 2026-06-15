@@ -267,6 +267,9 @@ export const useDashboardControls = (ops: DashboardOpsStatus): DashboardControls
         applyDashboardSnapshot(result.snapshot)
         setMessage(result.message)
         return result
+      } catch (cause) {
+        setMessage(cause instanceof Error ? cause.message : 'Control action failed.')
+        return undefined
       } finally {
         setPending(undefined)
       }

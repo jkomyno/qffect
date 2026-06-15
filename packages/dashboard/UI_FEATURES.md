@@ -45,12 +45,19 @@
 - [x] Replay-as-new-job flow for terminal jobs, never mutating terminal records
       in place; PostgreSQL mode uses qffect-owned admin effects over retained
       encoded payloads.
-- [x] Delete terminal-record controls guarded by confirmation and state checks.
+- [x] Delete terminal-record controls guarded by an inline two-step confirm and
+      state checks.
 - [x] Run-retention-prune-now control with returned deleted counts; PostgreSQL
       mode runs qffect retention pruning so configured policy is honored.
 - [x] Read-only mode that hides or disables all mutating controls.
 - [x] Server-side read-only guard so mutating server functions cannot bypass the
       browser UI state.
+- [x] Controls scoped to the page that owns their target: pause/resume on the
+      Queues cards, replay/delete on Job detail, retention plus the demo/stress
+      harness on Postgres Ops. Overview, Jobs list, Failures, and Workers stay
+      read-only.
+- [x] Failed control actions surface the error in the panel message instead of
+      clearing the pending state silently.
 
 ## Demo And Stress Harness
 
@@ -64,6 +71,22 @@
       large job lists, URL search state, Postgres admin inspection/replay/delete,
       dashboard Postgres snapshot/status mapping and control wiring, drained
       paused queues, and pending control states.
+
+## Concept Guidance
+
+- [x] Accessible concept info tooltips (queues, workers, jobs, failures, and the
+      ambiguous queue-health metrics, leases, heartbeats, idempotency, retry
+      policy) that reveal on hover and keyboard focus and stay wired to their
+      trigger through `aria-describedby`.
+
+## Layout Constraints
+
+- [x] Card grids (queue-health metrics, queue summaries, worker cards, ops
+      status) capped at three per row, dropping to two then one as the row
+      narrows.
+- [x] Labeled chip groups for worker queues and running jobs, plus shared chip
+      styling for failure job links, with an overflow indicator when a worker
+      runs more jobs than are shown.
 
 ## Review And Polish
 
