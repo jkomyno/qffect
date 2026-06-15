@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import {
-  createCollection,
-  localOnlyCollectionOptions,
-  type Collection,
-  type LocalOnlyCollectionUtils,
-} from '@tanstack/react-db'
+import { createCollection, localOnlyCollectionOptions } from '@tanstack/react-db'
 import { useServerFn } from '@tanstack/react-start'
+import { replaceCollectionRows, type LocalDashboardCollection } from './collection-sync'
 import type {
   DashboardControlResult,
   DashboardFailureGroup,
@@ -36,14 +32,6 @@ interface DashboardMetaRow {
   readonly pausedQueues: readonly string[]
   readonly ops: DashboardOpsStatus
 }
-
-type LocalDashboardCollection<T extends object, TKey extends string | number> = Collection<
-  T,
-  TKey,
-  LocalOnlyCollectionUtils,
-  never,
-  T
->
 
 const dashboardMetaCollection = createCollection(
   localOnlyCollectionOptions<DashboardMetaRow, string>({
@@ -87,29 +75,6 @@ const metaFromSnapshot = (snapshot: DashboardSnapshot): DashboardMetaRow => ({
   pausedQueues: snapshot.pausedQueues,
   ops: snapshot.ops,
 })
-
-const replaceCollectionRows = <T extends object, TKey extends string | number>(
-  collection: LocalDashboardCollection<T, TKey>,
-  rows: readonly T[],
-  getKey: (row: T) => TKey,
-): void => {
-  const nextKeys = new Set(rows.map(getKey))
-  const deleteKeys = [...collection.keys()].filter((key) => !nextKeys.has(key))
-  if (deleteKeys.length > 0) {
-    collection.delete(deleteKeys)
-  }
-
-  for (const row of rows) {
-    const key = getKey(row)
-    if (collection.has(key)) {
-      collection.update(key, (draft) => {
-        Object.assign(draft, row)
-      })
-    } else {
-      collection.insert(row)
-    }
-  }
-}
 
 const useCollectionRows = <T extends object, TKey extends string | number>(
   collection: LocalDashboardCollection<T, TKey>,
