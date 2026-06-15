@@ -30,6 +30,7 @@ interface DashboardMetaRow {
   readonly inspectedAt: string
   readonly totals: DashboardSnapshot['totals']
   readonly pausedQueues: readonly string[]
+  readonly throughput: DashboardSnapshot['throughput']
   readonly ops: DashboardOpsStatus
 }
 
@@ -73,6 +74,7 @@ const metaFromSnapshot = (snapshot: DashboardSnapshot): DashboardMetaRow => ({
   inspectedAt: snapshot.inspectedAt,
   totals: snapshot.totals,
   pausedQueues: snapshot.pausedQueues,
+  throughput: snapshot.throughput,
   ops: snapshot.ops,
 })
 
@@ -124,6 +126,7 @@ const snapshotFromCollections = (
     jobs: jobs ?? fallback.jobs,
     failureGroups: failureGroups ?? fallback.failureGroups,
     workers: workers ?? fallback.workers,
+    throughput: meta.throughput,
     ops: meta.ops,
   }
 }

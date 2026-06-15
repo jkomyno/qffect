@@ -93,6 +93,37 @@ describe('dashboard demo source', () => {
     expect(failed.totals.failed).toBeGreaterThan(burst.totals.failed)
   })
 
+  it('simulates live processing across polls and reports throughput', () => {
+    vi.useFakeTimers({ now: new Date('2026-06-15T12:00:00.000Z') })
+    resetDemoSource()
+
+    const initial = readDemoSnapshot()
+    expect(initial.throughput.windowSeconds).toBe(60)
+    expect(initial.throughput.completed).toBe(0)
+    expect(initial.throughput.failed).toBe(0)
+
+    let live = initial
+    for (let poll = 0; poll < 3; poll += 1) {
+      vi.advanceTimersByTime(5_000)
+      live = readDemoSnapshot()
+    }
+
+    expect(live.throughput.completed).toBeGreaterThan(0)
+    expect(live.totals.total).toBe(2_400)
+  })
+
+  it('does not process while workers are stopped', () => {
+    vi.useFakeTimers({ now: new Date('2026-06-15T12:00:00.000Z') })
+    resetDemoSource()
+    setDemoWorkerRunning(false)
+
+    vi.advanceTimersByTime(10_000)
+    const snapshot = readDemoSnapshot()
+
+    expect(snapshot.totals.running).toBe(0)
+    expect(snapshot.throughput.completed).toBe(0)
+  })
+
   it('advances a long-running demo job over roughly ten seconds', () => {
     vi.useFakeTimers({ now: new Date('2026-06-15T12:00:00.000Z') })
     startDemoLongRunningJob()

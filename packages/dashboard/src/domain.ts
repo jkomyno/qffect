@@ -136,6 +136,15 @@ export interface DashboardControlResult {
   readonly snapshot: DashboardSnapshot
 }
 
+export interface DashboardThroughput {
+  /** Trailing window the counts cover, in seconds. */
+  readonly windowSeconds: number
+  /** Jobs that completed within the window. */
+  readonly completed: number
+  /** Jobs that failed within the window. */
+  readonly failed: number
+}
+
 export interface DashboardSnapshot {
   readonly inspectedAt: string
   readonly totals: DashboardCounts
@@ -144,8 +153,15 @@ export interface DashboardSnapshot {
   readonly jobs: readonly DashboardJobSummary[]
   readonly failureGroups: readonly DashboardFailureGroup[]
   readonly workers: readonly DashboardWorkerSummary[]
+  readonly throughput: DashboardThroughput
   readonly ops: DashboardOpsStatus
 }
+
+export const emptyDashboardThroughput = (windowSeconds = 60): DashboardThroughput => ({
+  windowSeconds,
+  completed: 0,
+  failed: 0,
+})
 
 export const emptyDashboardCounts = (): DashboardCounts => ({
   backlog: 0,

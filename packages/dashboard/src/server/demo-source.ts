@@ -12,12 +12,24 @@ import {
   type DashboardRetryPolicy,
   type DashboardRunningJob,
   type DashboardSnapshot,
+  type DashboardThroughput,
   type DashboardWorkerSummary,
 } from '../domain'
 
 const baseTimeMs = Date.UTC(2026, 5, 15, 8, 30, 0)
 const initialTotalJobs = 2_400
 const longRunningJobId = 'demo_long_running'
+
+// Live simulation cadence. A tick only advances when at least `tickIntervalMs`
+// of wall clock has passed since the last one, so the demo comes alive under the
+// dashboard's polling but stays static across the sub-millisecond calls a test
+// makes, keeping deterministic assertions intact.
+const tickIntervalMs = 1_000
+const throughputWindowSeconds = 60
+const settlementsPerTick = 16
+const claimsPerTick = 16
+const recyclePerTick = 24
+const queuedRefillThreshold = 64
 
 const jobContracts = [
   { queueName: 'ingest', jobName: 'pdf.download' },
@@ -28,12 +40,19 @@ const jobContracts = [
   { queueName: 'maintenance', jobName: 'index.compact' },
 ] as const
 
+interface DemoSettlement {
+  readonly at: number
+  readonly kind: 'completed' | 'failed'
+}
+
 interface DemoState {
   readonly pausedQueues: Set<string>
   jobs: DashboardJobSummary[]
   workerRunning: boolean
   sequence: number
   longRunningStartedAt?: number
+  lastTickAt: number
+  settlements: DemoSettlement[]
   lastPrune?: {
     readonly completed: number
     readonly failed: number
@@ -142,6 +161,8 @@ const createInitialState = (): DemoState => ({
   jobs: makeInitialJobs(),
   workerRunning: true,
   sequence: initialTotalJobs,
+  lastTickAt: Date.now(),
+  settlements: [],
   lastPrune: {
     completed: 120,
     failed: 12,
@@ -336,9 +357,127 @@ const materializeLongRunningJob = (nowMs: number): void => {
   }
 }
 
+// Advance the simulation by one bounded tick when enough wall clock has passed:
+// finish running work that is far enough along, refill the queue from completed
+// records when it runs low, and claim due work into running. Deterministic given
+// a clock and never resizes the job set, so totals stay stable.
+const advanceDemoClock = (nowMs: number): void => {
+  if (nowMs - demoState.lastTickAt < tickIntervalMs) {
+    return
+  }
+  demoState.lastTickAt = nowMs
+
+  const cutoffMs = nowMs - throughputWindowSeconds * 1_000
+  demoState.settlements = demoState.settlements.filter((settlement) => settlement.at > cutoffMs)
+
+  if (!demoState.workerRunning) {
+    return
+  }
+
+  let settled = 0
+  demoState.jobs = demoState.jobs.map((job) => {
+    if (job.state !== 'running' || job.jobId === longRunningJobId) {
+      return job
+    }
+    const progress = job.progressPercent ?? 0
+    if (progress < 90) {
+      return withAttempts({ ...job, progressPercent: Math.min(95, progress + 25), lastHeartbeatAt: isoFromMs(nowMs) })
+    }
+    if (settled >= settlementsPerTick) {
+      return job
+    }
+    settled += 1
+    if (settled % 8 === 0) {
+      demoState.settlements.push({ at: nowMs, kind: 'failed' })
+      return withAttempts({
+        ...job,
+        state: 'failed',
+        attempt: job.maxAttempts,
+        runAt: isoFromMs(nowMs),
+        workerId: undefined,
+        leaseExpiresAt: undefined,
+        lastHeartbeatAt: undefined,
+        progressPercent: undefined,
+        failureKind: 'expected',
+        failureMessage: 'Simulated processing failure',
+      })
+    }
+    demoState.settlements.push({ at: nowMs, kind: 'completed' })
+    return withAttempts({
+      ...job,
+      state: 'completed',
+      runAt: isoFromMs(nowMs),
+      workerId: undefined,
+      leaseExpiresAt: undefined,
+      lastHeartbeatAt: undefined,
+      progressPercent: 100,
+      failureKind: undefined,
+      failureMessage: undefined,
+    })
+  })
+
+  const queuedCount = demoState.jobs.reduce((count, job) => (job.state === 'queued' ? count + 1 : count), 0)
+  if (queuedCount < queuedRefillThreshold) {
+    let recycled = 0
+    demoState.jobs = demoState.jobs.map((job) => {
+      if (recycled >= recyclePerTick || job.state !== 'completed') {
+        return job
+      }
+      recycled += 1
+      return withAttempts({
+        ...job,
+        state: 'queued',
+        attempt: 1,
+        enqueuedAt: isoFromMs(nowMs),
+        runAt: isoFromMs(nowMs),
+        workerId: undefined,
+        leaseExpiresAt: undefined,
+        lastHeartbeatAt: undefined,
+        progressPercent: undefined,
+        failureKind: undefined,
+        failureMessage: undefined,
+      })
+    })
+  }
+
+  let claimed = 0
+  demoState.jobs = demoState.jobs.map((job) => {
+    if (claimed >= claimsPerTick || job.state !== 'queued' || demoState.pausedQueues.has(job.queueName)) {
+      return job
+    }
+    claimed += 1
+    return withAttempts({
+      ...job,
+      state: 'running',
+      workerId: `worker-${claimed % 5}`,
+      leaseExpiresAt: isoFromMs(nowMs + 30_000),
+      lastHeartbeatAt: isoFromMs(nowMs),
+      progressPercent: 5 + (claimed % 70),
+    })
+  })
+}
+
+const demoThroughput = (nowMs: number): DashboardThroughput => {
+  const cutoffMs = nowMs - throughputWindowSeconds * 1_000
+  let completed = 0
+  let failed = 0
+  for (const settlement of demoState.settlements) {
+    if (settlement.at <= cutoffMs) {
+      continue
+    }
+    if (settlement.kind === 'completed') {
+      completed += 1
+    } else {
+      failed += 1
+    }
+  }
+  return { windowSeconds: throughputWindowSeconds, completed, failed }
+}
+
 export const readDemoSnapshot = (): DashboardSnapshot => {
   const nowMs = Date.now()
   materializeLongRunningJob(nowMs)
+  advanceDemoClock(nowMs)
   const inspectedAt = isoFromMs(nowMs)
   const jobs = demoState.jobs.toSorted((left, right) => right.enqueuedAt.localeCompare(left.enqueuedAt))
   const queueGroups = makeQueueGroups(jobs, inspectedAt, demoState.pausedQueues)
@@ -350,6 +489,7 @@ export const readDemoSnapshot = (): DashboardSnapshot => {
     jobs,
     failureGroups: makeFailureGroups(jobs),
     workers: makeWorkers(jobs, inspectedAt),
+    throughput: demoThroughput(nowMs),
     ops: {
       mode: 'demo',
       readOnly: false,

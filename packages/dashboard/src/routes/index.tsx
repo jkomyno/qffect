@@ -6,6 +6,7 @@ import { FailureChart, QueueBacklogChart } from '../ui/charts'
 import { InfoTooltip } from '../ui/info-tooltip'
 import { MetricGrid } from '../ui/metric-grid'
 import { QueueTable } from '../ui/queue-table'
+import { ThroughputSummary } from '../ui/throughput'
 
 export const Route = createFileRoute('/')({
   loader: () => getDashboardSnapshot(),
@@ -37,6 +38,8 @@ function OverviewPage() {
       <div className="grid">
         {error === undefined ? null : <div className="notice danger">{error}</div>}
         <MetricGrid totals={snapshot.totals} pausedQueues={snapshot.pausedQueues.length} />
+
+        <ThroughputSummary throughput={snapshot.throughput} />
 
         <section className="grid two-column">
           <div className="panel">

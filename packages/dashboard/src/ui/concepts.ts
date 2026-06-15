@@ -30,6 +30,8 @@ export const concepts = {
   retryPolicy: 'How many attempts a failed job gets, and how long to wait between them (fixed or exponential backoff).',
   prune: 'Remove terminal job records according to the retention policy to reclaim storage.',
   replay: 'Re-enqueue a terminal job as a brand new job, leaving the original record untouched.',
+  throughput:
+    'Jobs that reached a terminal state per second, measured over a trailing window. It reflects how fast workers are settling jobs right now.',
 } as const
 
 export type ConceptKey = keyof typeof concepts

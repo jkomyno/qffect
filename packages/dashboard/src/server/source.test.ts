@@ -71,6 +71,29 @@ describe('dashboard source policy', () => {
     expect(snapshot.jobs[0]?.payloadPreview).toBe('{"to":"ada@example.com"}')
   })
 
+  it('carries throughput through the postgres mapping, defaulting to zeros', () => {
+    const fixed = DateTime.makeUnsafe('2026-06-15T00:00:00.000Z')
+    const queueSnapshot = makeQueueSnapshot(fixed, [])
+    const schema = { schemaStatus: 'ok' as const, migrationVersion: 8, latestKnownMigrationVersion: 8 }
+
+    const withThroughput = snapshotFromQueueSnapshot(queueSnapshot, {
+      mode: 'postgres',
+      readOnly: false,
+      jobs: [],
+      schema,
+      throughput: { windowSeconds: 60, completed: 42, failed: 3 },
+    })
+    expect(withThroughput.throughput).toEqual({ windowSeconds: 60, completed: 42, failed: 3 })
+
+    const withoutThroughput = snapshotFromQueueSnapshot(queueSnapshot, {
+      mode: 'postgres',
+      readOnly: false,
+      jobs: [],
+      schema,
+    })
+    expect(withoutThroughput.throughput).toEqual({ windowSeconds: 60, completed: 0, failed: 0 })
+  })
+
   it('maps degraded PostgreSQL schema status to a warning snapshot with controls disabled', () => {
     const fixed = DateTime.makeUnsafe('2026-06-15T00:00:00.000Z')
     const snapshot = makePostgresWarningSnapshot(

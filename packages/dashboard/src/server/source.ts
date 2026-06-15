@@ -14,9 +14,11 @@ import {
   type QffectPostgresInspectedJob,
   type QffectPostgresReplayTerminalJobResult,
   type QffectPostgresSchemaStatus,
+  type QffectPostgresThroughput,
 } from 'qffect/postgres'
 import {
   emptyDashboardCounts,
+  emptyDashboardThroughput,
   type DashboardControlCapabilities,
   type DashboardControlResult,
   type DashboardCounts,
@@ -24,6 +26,7 @@ import {
   type DashboardOpsStatus,
   type DashboardQueueGroup,
   type DashboardSnapshot,
+  type DashboardThroughput,
 } from '../domain'
 import { dashboardSourceMode, databaseUrl, isDashboardReadOnly } from '../env'
 import {
@@ -141,6 +144,12 @@ const previewJson = (value: unknown): string => {
   }
   return encoded.length > 220 ? `${encoded.slice(0, 217)}...` : encoded
 }
+
+const throughputFromPostgres = (throughput: QffectPostgresThroughput): DashboardThroughput => ({
+  windowSeconds: throughput.windowSeconds,
+  completed: throughput.completed,
+  failed: throughput.failed,
+})
 
 const countsFromQueueSnapshot = (counts: QueueSnapshot['totals']): DashboardCounts => ({
   backlog: counts.backlog,
@@ -295,6 +304,7 @@ export const snapshotFromQueueSnapshot = (
     readonly prune?: PruneStorageResult
     readonly jobs: readonly QffectPostgresInspectedJob[]
     readonly schema: QffectPostgresSchemaStatus
+    readonly throughput?: DashboardThroughput
   },
 ): DashboardSnapshot => {
   const inspectedAt = iso(snapshot.inspectedAt)
@@ -363,6 +373,7 @@ export const snapshotFromQueueSnapshot = (
     jobs,
     failureGroups: makeFailureGroupsFromJobs(jobs),
     workers: makeWorkersFromJobs(jobs),
+    throughput: options.throughput ?? emptyDashboardThroughput(),
     ops,
   }
 }
@@ -379,6 +390,7 @@ export const makePostgresWarningSnapshot = (
   jobs: [],
   failureGroups: [],
   workers: [],
+  throughput: emptyDashboardThroughput(),
   ops: {
     mode: 'postgres',
     readOnly,
@@ -494,11 +506,19 @@ const readPostgresStorageSnapshotEffect = (
   Effect.gen(function* () {
     const storage = yield* QffectStorage
     const now = yield* DateTime.now
-    const [snapshot, jobs] = yield* Effect.all([
+    const [snapshot, jobs, throughput] = yield* Effect.all([
       storage.inspectQueues({ now }),
       QffectStoragePostgres.inspectJobs({ limit: 5_000 }),
+      QffectStoragePostgres.inspectThroughput({ now }),
     ])
-    return snapshotFromQueueSnapshot(snapshot, { mode: 'postgres', readOnly: serverReadOnly(), prune, jobs, schema })
+    return snapshotFromQueueSnapshot(snapshot, {
+      mode: 'postgres',
+      readOnly: serverReadOnly(),
+      prune,
+      jobs,
+      schema,
+      throughput: throughputFromPostgres(throughput),
+    })
   })
 
 const readPostgresSnapshot = async (prune?: PruneStorageResult): Promise<DashboardSnapshot> => {

@@ -18,8 +18,13 @@
 ## Read-Only Observability
 
 - [x] Overview page with queue health totals: backlog, due, delayed, running,
-      expired leases, completed, failed, paused queues, terminal count, and
-      recent throughput/failure indicators.
+      expired leases, completed, failed, paused queues, terminal count, and a
+      throughput readout (completed/s and failed/s over a trailing window).
+- [x] Sidebar source indicator showing whether the server reads the built-in
+      demo data or a Postgres source, plus a read-only badge.
+- [x] Throughput is an exact aggregate in Postgres mode
+      (`QffectStoragePostgres.inspectThroughput`); the demo source derives it from
+      its own simulated settlements.
 - [x] Queues page grouped by queue and job name with paused state, next run
       time, oldest queued time, running jobs, active/expired lease split, and
       queue pressure.
@@ -65,6 +70,10 @@
       success/failure mix.
 - [x] Long-running Effect-first demo job that updates progress over roughly
       ten seconds, so pause/resume and worker views have visible running state.
+- [x] Live simulation: when workers run, each poll advances a bounded, clock-gated
+      tick that progresses, settles, and refills jobs, so progress and throughput
+      move without a database. Gated on elapsed wall clock so sub-millisecond test
+      calls stay deterministic.
 - [x] Scenario controls for enqueue burst, start/stop worker, pause/resume
       queues, inject failures, prune terminal records, and reset demo data.
 - [x] Deterministic tests for pause/resume observability, failure grouping,
