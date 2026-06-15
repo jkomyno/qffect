@@ -52,6 +52,9 @@ and generated package build artifacts when intentionally refreshed.
   `pnpm --filter qffect check:exports`.
 - PostgreSQL adapter work: `docker compose up postgres -d --wait`, then
   `pnpm --filter qffect test:integration`.
+- PostgreSQL worker load work: build the package first, keep Postgres isolated,
+  then run `pnpm --filter qffect bench:postgres-load:node` and/or
+  `pnpm --filter qffect bench:postgres-load:bun`.
 - Package build work: `pnpm --filter qffect build`.
 - Shared or public behavior changes need the root handoff set:
   `pnpm lint:ci`, `pnpm typecheck`, `pnpm test`, and `pnpm build`.

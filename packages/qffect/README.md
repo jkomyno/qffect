@@ -660,12 +660,18 @@ qffect lives in a [pnpm monorepo](https://github.com/jkomyno/qffect). Useful pac
 pnpm --filter qffect typecheck
 pnpm --filter qffect test
 pnpm --filter qffect bench
+pnpm --filter qffect bench:postgres-load:node
+pnpm --filter qffect bench:postgres-load:bun
 docker compose up -d --wait postgres && pnpm --filter qffect test:integration
 pnpm --filter qffect build
 ```
 
 Benchmark JSON output is written to the repository-level `bench-results/`
-directory, which is intentionally ignored.
+directory, which is intentionally ignored. The Postgres worker load scripts run
+against the built ESM package, default to `10,000` no-op jobs on the local
+Docker database, and accept `QFFECT_POSTGRES_LOAD_*` environment overrides for
+job count, worker concurrency, queue concurrency, enqueue batch size, payload
+size, pool size, timeout, and database URL.
 
 ## License
 

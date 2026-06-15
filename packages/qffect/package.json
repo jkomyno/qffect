@@ -66,6 +66,8 @@
     "build": "tsdown",
     "build:watch": "tsdown --watch",
     "bench": "node --input-type=module -e \"import { mkdirSync } from 'node:fs'; mkdirSync('../../bench-results', { recursive: true })\" && vitest bench --config vitest.bench.config.ts --outputJson ../../bench-results/qffect.json",
+    "bench:postgres-load:node": "node bench/postgres-worker-load.mjs",
+    "bench:postgres-load:bun": "bun bench/postgres-worker-load.mjs",
     "bench:watch": "vitest bench --config vitest.bench.config.ts --watch",
     "check:exports": "attw --pack . --profile esm-only",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
