@@ -1,5 +1,5 @@
 import * as Pg from '@effect/sql-pg/PgClient'
-import { DateTime, Effect, Layer, Redacted } from 'effect'
+import { DateTime, Effect, Layer } from 'effect'
 import {
   Qffect,
   QffectIdGenerator,
@@ -25,6 +25,7 @@ import {
   type DashboardQueueGroup,
   type DashboardSnapshot,
 } from '../domain'
+import { dashboardSourceMode, databaseUrl, isDashboardReadOnly } from '../env'
 import {
   deleteDemoTerminalJob,
   enqueueDemoBurst,
@@ -123,17 +124,9 @@ const disabledCapabilities: DashboardControlCapabilities = {
 const withReadOnly = (capabilities: DashboardControlCapabilities, readOnly: boolean): DashboardControlCapabilities =>
   readOnly ? disabledCapabilities : capabilities
 
-const serverReadOnly = (): boolean =>
-  globalThis.process?.env.QFFECT_DASHBOARD_READONLY === 'true' ||
-  globalThis.process?.env.VITE_QFFECT_DASHBOARD_READONLY === 'true'
+const serverReadOnly = (): boolean => isDashboardReadOnly()
 
-const sourceMode = (): 'demo' | 'postgres' =>
-  globalThis.process?.env.QFFECT_DASHBOARD_SOURCE === 'postgres' ||
-  globalThis.process?.env.QFFECT_DASHBOARD_POSTGRES_URL !== undefined
-    ? 'postgres'
-    : 'demo'
-
-const postgresUrl = (): string | undefined => globalThis.process?.env.QFFECT_DASHBOARD_POSTGRES_URL
+const sourceMode = (): 'demo' | 'postgres' => dashboardSourceMode()
 
 const iso = (value: DateTime.Utc): string => DateTime.toDateUtc(value).toISOString()
 
@@ -471,13 +464,9 @@ const unsupported = async (
   snapshot: await snapshot(),
 })
 
-const pgLayer = (): Layer.Layer<Pg.PgClient, unknown> => {
-  const url = postgresUrl()
-  if (url === undefined || url.length === 0) {
-    throw new Error('QFFECT_DASHBOARD_POSTGRES_URL is required for postgres dashboard mode')
-  }
-  return Pg.layer({ url: Redacted.make(url) })
-}
+// `databaseUrl()` validates QFFECT_DASHBOARD_POSTGRES_URL and throws a ConfigError
+// when it is missing or malformed, so postgres mode fails fast with a clear message.
+const pgLayer = (): Layer.Layer<Pg.PgClient, unknown> => Pg.layer({ url: databaseUrl() })
 
 const postgresAdminLayer = (): Layer.Layer<Pg.PgClient | QffectIdGenerator, unknown> =>
   Layer.mergeAll(pgLayer(), QffectIdGenerator.layer)
