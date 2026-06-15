@@ -2,7 +2,7 @@ import * as Pg from '@effect/sql-pg/PgClient'
 import { Cause, Effect, Layer, Redacted } from 'effect'
 import { QffectStorageError } from '../errors'
 import { QffectStorage } from '../storage'
-import { deleteTerminalJob, inspectJobs, inspectSchemaStatus, replayTerminalJob } from './admin'
+import { deleteTerminalJob, inspectJobs, inspectSchemaStatus, inspectThroughput, replayTerminalJob } from './admin'
 import { migrate, migrations, validateSchema } from './migrations'
 import { makeStorage } from './storage'
 
@@ -11,9 +11,11 @@ export type {
   QffectPostgresDeleteTerminalJobResult,
   QffectPostgresInspectedJob,
   QffectPostgresInspectJobsOptions,
+  QffectPostgresInspectThroughputOptions,
   QffectPostgresReplayTerminalJobOptions,
   QffectPostgresReplayTerminalJobResult,
   QffectPostgresSchemaStatus,
+  QffectPostgresThroughput,
 } from './admin'
 export type { QffectPostgresMigration } from './migrations'
 
@@ -141,6 +143,12 @@ export const QffectStoragePostgres = {
    * Requires a `PgClient` (`@effect/sql-pg`).
    */
   inspectSchemaStatus,
+  /**
+   * Counts jobs that reached a terminal state within a trailing window, for
+   * throughput readouts. Exact at any volume and served by the partial settle
+   * timestamp indexes. Requires a `PgClient` (`@effect/sql-pg`).
+   */
+  inspectThroughput,
   /**
    * Replays one retained terminal job as a fresh queued row by cloning its
    * already-encoded payload and retry-policy snapshot. Requires a `PgClient`

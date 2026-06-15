@@ -909,6 +909,55 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
   )
 
+  it.effect('counts terminal records settled within the throughput window', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const claim = (leaseToken: string) =>
+        storage
+          .claimBatch({
+            queues: [{ name: TestQueue.name, concurrency: 1 }],
+            now: fixed,
+            workerId: 'throughput-worker',
+            leaseToken,
+            leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
+            maxCount: 1,
+          })
+          .pipe(Effect.map(([first]) => first))
+      const settle = (jobId: string, state: 'completed' | 'failed', settledAt: DateTime.Utc) =>
+        Effect.gen(function* () {
+          yield* storage.enqueueBatch({ records: [makeRecord(jobId)] })
+          const claimed = yield* claim(`lease-${jobId}`)
+          assertDefined(claimed)
+          const settlement = { jobId, workerId: 'throughput-worker', leaseToken: `lease-${jobId}` }
+          const outcome = yield* state === 'completed'
+            ? storage.complete({ ...settlement, completedAt: settledAt })
+            : storage.fail({
+                ...settlement,
+                failedAt: settledAt,
+                failure: { kind: 'expected', message: 'throughput test', error: { _tag: 'ThroughputTest' } },
+              })
+          assert.strictEqual(outcome, 'applied')
+        })
+
+      const minute = (minutes: number) => DateTime.addDuration(fixed, `${minutes} minutes`)
+      yield* settle('tp-completed-old', 'completed', minute(10))
+      yield* settle('tp-completed-new', 'completed', minute(20))
+      yield* settle('tp-failed-old', 'failed', minute(10))
+      yield* settle('tp-failed-mid', 'failed', minute(20))
+      yield* settle('tp-failed-new', 'failed', minute(30))
+      // A still-queued record has no settle timestamp and must never count.
+      yield* storage.enqueueBatch({ records: [makeRecord('tp-queued')] })
+
+      // 30-minute window from minute(35) keeps everything settled after minute(5).
+      const wide = yield* QffectStoragePostgres.inspectThroughput({ now: minute(35), windowSeconds: 30 * 60 })
+      assert.deepStrictEqual(wide, { windowSeconds: 1_800, completed: 2, failed: 3 })
+
+      // 20-minute window drops the minute(10) settlements (cutoff is minute(15), strict >).
+      const narrow = yield* QffectStoragePostgres.inspectThroughput({ now: minute(35), windowSeconds: 20 * 60 })
+      assert.deepStrictEqual(narrow, { windowSeconds: 1_200, completed: 1, failed: 2 })
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
+  )
+
   it.effect('caps prune deletions per state at the batch limit', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
