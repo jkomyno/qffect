@@ -1,21 +1,35 @@
 import * as Pg from '@effect/sql-pg/PgClient'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { Effect, Layer, ManagedRuntime, Redacted, Schema, Stream } from 'effect'
-import { Qffect, defineHandler, defineJob, defineQueue } from '../build/index.mjs'
-import { QffectStoragePostgres } from '../build/postgres.mjs'
+import { Array as Arr, Effect, Layer, ManagedRuntime, Redacted, Schema, Stream } from 'effect'
+import {
+  Qffect,
+  defineHandler,
+  defineJob,
+  defineQueue,
+  type EnqueueAllEntry,
+  type QueueSnapshotCounts,
+  type WorkerEvent,
+} from 'qffect'
+import { QffectStoragePostgres } from 'qffect/postgres'
 
 const defaultDatabaseUrl = 'postgres://qffect:qffect@localhost:55432/qffect_test'
 
-const runtime = process.versions.bun
-  ? { name: 'bun', version: process.versions.bun }
+interface RuntimeInfo {
+  readonly name: 'bun' | 'node'
+  readonly version: string
+}
+
+const bunVersion = (process.versions as NodeJS.ProcessVersions & { readonly bun?: string }).bun
+const runtime: RuntimeInfo = bunVersion
+  ? { name: 'bun', version: bunVersion }
   : { name: 'node', version: process.versions.node }
 
-const envString = (name, fallback) => {
+const envString = (name: string, fallback: string): string => {
   const raw = process.env[name]
   return raw === undefined || raw === '' ? fallback : raw
 }
 
-const envPositiveInt = (name, fallback) => {
+const envPositiveInt = (name: string, fallback: number): number => {
   const raw = process.env[name]
   if (raw === undefined || raw === '') {
     return fallback
@@ -39,7 +53,7 @@ const payloadBytes = envPositiveInt('QFFECT_POSTGRES_LOAD_PAYLOAD_BYTES', 256)
 const maxConnections = envPositiveInt('QFFECT_POSTGRES_LOAD_DB_CONNECTIONS', 16)
 const timeoutSeconds = envPositiveInt('QFFECT_POSTGRES_LOAD_TIMEOUT_SECONDS', 120)
 
-const redactedUrl = (url) => {
+const redactedUrl = (url: string): string => {
   try {
     const parsed = new URL(url)
     parsed.password = parsed.password === '' ? '' : '***'
@@ -50,10 +64,12 @@ const redactedUrl = (url) => {
 }
 
 const payloadSeed = 'x'.repeat(16 * 1024)
-const payloadOfBytes = (bytes) =>
+const payloadOfBytes = (bytes: number): string =>
   bytes <= payloadSeed.length
     ? payloadSeed.slice(0, bytes)
     : payloadSeed.repeat(Math.ceil(bytes / payloadSeed.length)).slice(0, bytes)
+
+const nonEmpty = <A>(values: readonly A[]): Arr.NonEmptyReadonlyArray<A> => values as Arr.NonEmptyReadonlyArray<A>
 
 const LoadQueue = defineQueue({ name: 'bench-postgres-worker-load', concurrency: queueConcurrency })
 const LoadInput = Schema.Struct({
@@ -76,7 +92,10 @@ const storageLayer = QffectStoragePostgres.layer({ runMigrations: true }).pipe(L
 const appLayer = Qffect.layer({ jobs: [LoadJob], queues: [LoadQueue] }).pipe(Layer.provide(storageLayer))
 const qffectRuntime = ManagedRuntime.make(Layer.mergeAll(pgLayer, appLayer))
 
-const runEffect = (effect) => qffectRuntime.runPromise(effect)
+type RuntimeRequirements = ManagedRuntime.ManagedRuntime.Services<typeof qffectRuntime>
+
+const runEffect = <A, E>(effect: Effect.Effect<A, E, RuntimeRequirements>): Promise<A> =>
+  qffectRuntime.runPromise(effect)
 
 const resetDatabase = Effect.gen(function* () {
   yield* QffectStoragePostgres.migrate()
@@ -94,9 +113,14 @@ const enqueueJobs = Effect.gen(function* () {
 
   for (let offset = 0; offset < jobCount; offset += enqueueBatchSize) {
     const size = Math.min(enqueueBatchSize, jobCount - offset)
-    const entries = Array.from({ length: size }, (_, index) => ({
-      input: { index: offset + index, payload },
-    }))
+    const entries = nonEmpty(
+      Array.from(
+        { length: size },
+        (_, index): EnqueueAllEntry<typeof LoadInput.Type> => ({
+          input: { index: offset + index, payload },
+        }),
+      ),
+    )
     const results = yield* qffect.enqueueAll(LoadJob, entries)
     batches += 1
     for (const result of results) {
@@ -111,7 +135,19 @@ const enqueueJobs = Effect.gen(function* () {
   return { batches, enqueued, idempotent }
 })
 
-const emptyEventMetrics = () => ({
+interface EventMetrics {
+  events: number
+  claimed: number
+  started: number
+  completed: number
+  failed: number
+  retrying: number
+  lost: number
+  idle: number
+  pruned: number
+}
+
+const emptyEventMetrics = (): EventMetrics => ({
   events: 0,
   claimed: 0,
   started: 0,
@@ -123,7 +159,7 @@ const emptyEventMetrics = () => ({
   pruned: 0,
 })
 
-const countEvent = (metrics, event) => {
+const countEvent = (metrics: EventMetrics, event: WorkerEvent): EventMetrics => {
   metrics.events += 1
   switch (event.type) {
     case 'job.claimed':
@@ -188,7 +224,16 @@ const inspectFinalSnapshot = Effect.gen(function* () {
   })
 })
 
-const measured = async (label, effect) => {
+interface Measurement<A> {
+  readonly label: string
+  readonly millis: number
+  readonly value: A
+}
+
+const measured = async <A, E>(
+  label: string,
+  effect: Effect.Effect<A, E, RuntimeRequirements>,
+): Promise<Measurement<A>> => {
   const started = performance.now()
   const value = await runEffect(effect)
   return {
@@ -198,10 +243,42 @@ const measured = async (label, effect) => {
   }
 }
 
-const rate = (count, millis) => Math.round((count / millis) * 100_000) / 100
-const roundMillis = (millis) => Math.round(millis * 100) / 100
+const rate = (count: number, millis: number): number => Math.round((count / millis) * 100_000) / 100
+const roundMillis = (millis: number): number => Math.round(millis * 100) / 100
 
-const printSummary = (summary) => {
+interface LoadSummary {
+  readonly runtime: RuntimeInfo
+  readonly databaseUrl: string
+  readonly options: {
+    readonly jobs: number
+    readonly workerConcurrency: number
+    readonly queueConcurrency: number
+    readonly enqueueBatchSize: number
+    readonly payloadBytes: number
+    readonly maxConnections: number
+    readonly timeoutSeconds: number
+  }
+  readonly timings: {
+    readonly resetMillis: number
+    readonly enqueueMillis: number
+    readonly drainMillis: number
+    readonly workMillis: number
+  }
+  readonly rates: {
+    readonly enqueueJobsPerSecond: number
+    readonly drainJobsPerSecond: number
+    readonly workJobsPerSecond: number
+  }
+  readonly enqueue: {
+    readonly batches: number
+    readonly enqueued: number
+    readonly idempotent: number
+  }
+  readonly events: EventMetrics
+  readonly finalCounts: QueueSnapshotCounts
+}
+
+const printSummary = (summary: LoadSummary): void => {
   console.log(`qffect postgres worker load (${summary.runtime.name} ${summary.runtime.version})`)
   console.log(`database: ${summary.databaseUrl}`)
   console.log(
@@ -217,7 +294,7 @@ const printSummary = (summary) => {
   console.log(`final:   ${JSON.stringify(summary.finalCounts)}`)
 }
 
-const writeSummary = async (summary) => {
+const writeSummary = async (summary: LoadSummary): Promise<URL> => {
   const resultName = [
     'qffect-postgres-load',
     summary.runtime.name,
@@ -255,7 +332,7 @@ try {
   }
 
   const workMillis = enqueue.millis + drain.millis
-  const summary = {
+  const summary: LoadSummary = {
     runtime,
     databaseUrl: redactedUrl(databaseUrl),
     options: {
