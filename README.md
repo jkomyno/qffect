@@ -1,54 +1,102 @@
-# qffect
+<h1 align="center">qffect</h1>
 
-[![CI](https://github.com/jkomyno/qffect/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/jkomyno/qffect/actions/workflows/ci.yaml)
-[![Live Smoke Tests](https://github.com/jkomyno/qffect/actions/workflows/live.yaml/badge.svg?branch=main)](https://github.com/jkomyno/qffect/actions/workflows/live.yaml)
-[![npm version](https://img.shields.io/npm/v/qffect)](https://www.npmjs.com/package/qffect)
-[![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+<p align="center">
+Effect-first durable queues for TypeScript.
+</p>
 
-> Effect-first durable queue for TypeScript. Jobs and queues are data, payloads cross a `Schema` boundary, workers are `Stream`s of typed events, and storage hides behind a port you can swap without touching a job definition.
+<p align="center">
+Typed job contracts, Schema-backed payloads, streaming workers, and swappable storage adapters.
+</p>
 
-👉 The full manual lives in the [package README](packages/qffect/README.md).
+<p align="center">
+  <a href="https://github.com/jkomyno/qffect/actions/workflows/ci.yaml">
+    <img alt="CI" src="https://github.com/jkomyno/qffect/actions/workflows/ci.yaml/badge.svg?branch=main">
+  </a>
+  <a href="https://github.com/jkomyno/qffect/actions/workflows/live.yaml">
+    <img alt="Live smoke tests" src="https://github.com/jkomyno/qffect/actions/workflows/live.yaml/badge.svg?branch=main">
+  </a>
+  <a href="https://www.npmjs.com/package/qffect">
+    <img alt="npm version" src="https://img.shields.io/npm/v/qffect?style=flat&colorA=18181B&colorB=3178C6">
+  </a>
+  <a href="https://www.npmjs.com/package/qffect">
+    <img alt="npm downloads" src="https://img.shields.io/npm/dm/qffect?style=flat&colorA=18181B&colorB=3178C6">
+  </a>
+  <a href="https://github.com/jkomyno/qffect/blob/main/LICENSE">
+    <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat&colorA=18181B&colorB=3178C6">
+  </a>
+</p>
+
+<p align="center">
+  <a href="./packages/qffect/README.md">Documentation</a>
+  <span> &middot; </span>
+  <a href="./COMPARISON.md">Comparison</a>
+  <span> &middot; </span>
+  <a href="./CONTRIBUTING.md">Contributing</a>
+  <span> &middot; </span>
+  <a href="./packages/qffect/CHANGELOG.md">Changelog</a>
+</p>
 
 > [!IMPORTANT]
-> qffect is pre-1.0 and pins `effect@4.0.0-beta.78` (the Effect v4 beta) and `drizzle-orm@1.0.0-rc.4-5d5b77c`. The API is small and tested, but expect lockstep breaking bumps until those dependencies stabilize.
+> qffect is pre-1.0 and tracks moving dependencies: `effect@4.0.0-beta.78`
+> and `drizzle-orm@1.0.0-rc.4-5d5b77c`. Install peer dependencies through the
+> commands below instead of unqualified `latest` tags, and treat minor releases
+> as potentially breaking until 1.0.
 
-## Why
+## Why qffect?
 
-I built qffect for a RAG ingestion pipeline: many small jobs (fetch, parse, chunk, embed) that must survive a process restart, retry flaky upstreams, and never run twice for the same document. The pipeline was already written in Effect, and I wanted the queue to speak the same language instead of bolting a callback-shaped client onto it: typed errors that decide retries, layers for dependency injection, streams for workers, and a `TestClock` that makes retry timing testable without sleeping in tests.
+Use qffect when queue work should stay native to Effect: typed services,
+typed failures, `Schema` validation, `Stream` workers, and testable time should
+survive the handoff from producer to worker.
 
-Predictable memory was the other constraint. A worker's footprint is bounded by its concurrency, not by the backlog: each poll claims at most `concurrency` jobs and holds one decoded payload per running job, while the backlog itself lives in storage. An ingestion burst of 100k documents should change what the database holds, not what the worker process weighs.
-
-The name comes from `q` already sounding like "queue" in English; spelling out `queue-effect` felt impersonal and a bit lame. `qffect` keeps both ideas in six letters.
+The runtime is intentionally small. It proves durable queue semantics through a
+single-process worker, a storage port, an in-memory adapter for tests and demos,
+and a PostgreSQL adapter with leases, heartbeats, versioned migrations,
+retention, inspection, and queue control.
 
 ## Features
 
-- Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload; `defineHandler` binds the worker-side code separately, so enqueue-only processes never link handler code.
-- Handlers take their dependencies from the Effect environment: required services surface in the worker stream's type, and the application provides them as ordinary layers.
-- Batch handlers (`defineBatchHandler`) group claimed jobs into one handler call for batch-shaped side effects — one embedding request, one bulk insert — while every job keeps its own durable record, retries, idempotency key, and events.
-- Expected failures stay in typed Effect error channels; defects fail immediately; interruptions release claims without consuming an attempt; errors marked as permanent failures opt out of their remaining retries.
-- Per-handler execution timeouts: a handler that exceeds its declared `timeout` is interrupted and the attempt fails with a typed `JobTimeoutError` that retries under the record's snapshot — bounding how long one run may hold its slot, with no default.
-- Retry timing is data, not code: fixed or jittered exponential backoff declared on jobs and queues, resolved into a serializable snapshot at enqueue time, and persisted with each record — so a redeploy never changes the retries of jobs already stored.
-- Workers are `Stream`s of lifecycle events (`job.claimed`, `job.started`, `job.completed`, `job.retrying`, `job.failed`, `job.lost`, `worker.idle`), with storage-backed queue snapshots for cross-worker monitoring.
-- Storage behind a port: process-local memory for tests and demos, PostgreSQL with leases, heartbeats, and versioned migrations for durability.
-- Idempotent enqueue with keys scoped per job name (deduplicating while the original record is retained), plus delayed jobs.
-- Job priorities: a signed integer per record where smaller claims earlier (default `0`), declared on the job contract or per enqueue and persisted at enqueue time, with a starvation threshold (default five minutes) that bounds how long priority can hold a record back.
-- Bounded terminal retention: completed and failed records are pruned by age and a count backstop on a worker maintenance cadence, so the queue table does not grow forever.
-- Runtime policies resolve through Effect Config from `QFFECT_*` environment variables, overridable with plain layers.
-- ESM-only, three entrypoints (`qffect`, `qffect/memory`, `qffect/postgres`).
+- **Jobs and queues as data.** `defineQueue` and `defineJob` declare names,
+  concurrency, retry policy, priority, and a `Schema` codec for each payload.
+- **Handlers stay separate.** Producers enqueue against contracts without
+  importing worker code; workers bind contracts with `defineHandler` or
+  `defineBatchHandler`.
+- **Effect-native execution.** Handler dependencies come from the Effect
+  environment, and expected failures stay in typed error channels.
+- **Durable worker semantics.** Retries, delays, idempotency keys, priorities,
+  leases, heartbeats, terminal retention, and progress updates are persisted by
+  the storage adapter.
+- **Streaming observability.** Workers emit typed lifecycle events, and
+  `inspectQueues` / `streamQueueSnapshots` expose storage-backed queue progress
+  across workers.
+- **Queue control.** `pauseQueue` and `resumeQueue` gate future claims while
+  running work keeps heartbeating and settling.
+- **Swappable storage.** Use `qffect/memory` for tests and local demos, then
+  swap to `qffect/postgres` without changing job contracts or handlers.
+- **ESM-only package shape.** The package exposes `qffect`, `qffect/memory`,
+  and `qffect/postgres`; `effect` stays a peer dependency owned by your app.
 
-## Comparison
-
-[COMPARISON.md](./COMPARISON.md) holds an uncensored feature comparison against BullMQ and @boringnode/queue — core model, storage and scale, queue features, and observability — including the gaps qffect has deliberately deferred or not built yet.
-
-## Quick start
-
-Install, define a job, and run a worker against the in-memory adapter:
+## Install
 
 ```sh
-# effect is a required peer dependency; the Effect v4 line ships on the `beta`
-# dist-tag, so a bare `effect` would install the incompatible v3.
 pnpm add qffect effect@beta
 ```
+
+`effect` is a required peer dependency. The Effect v4 line currently ships on
+the `beta` dist-tag; a bare `pnpm add effect` installs the incompatible v3 line.
+
+Install the PostgreSQL adapter peers only when you import `qffect/postgres`:
+
+```sh
+pnpm add @effect/sql-pg@beta drizzle-orm@rc4
+```
+
+See the [package manual](./packages/qffect/README.md#install) for package-manager
+notes, peer ranges, and optional dependency details.
+
+## Quick Start
+
+Define queues and job contracts as data, bind handlers to those contracts, then
+wire a storage layer:
 
 ```ts
 import { Effect, Layer, Schema } from 'effect'
@@ -60,9 +108,12 @@ const EmailQueue = defineQueue({
   concurrency: 5,
   retry: {
     attempts: 5,
-    // Jittered exponential backoff: parallel workers hitting the same flaky
-    // upstream fan out instead of retrying in lock step.
-    backoff: { strategy: 'exponential', baseDelay: '10 seconds', maxDelay: '5 minutes', jitter: true },
+    backoff: {
+      strategy: 'exponential',
+      baseDelay: '10 seconds',
+      maxDelay: '5 minutes',
+      jitter: true,
+    },
   },
 })
 
@@ -73,41 +124,81 @@ const SendEmail = defineJob({
 })
 
 const SendEmailHandler = defineHandler(SendEmail, ({ input, ctx }) =>
-  Effect.log(`sending to ${input.to} (attempt ${ctx.attempt})`),
+  Effect.log(`sending to ${input.to} on attempt ${ctx.attempt}`),
 )
 
-const AppLayer = Qffect.layer({ jobs: [SendEmail], queues: [EmailQueue] }).pipe(Layer.provide(QffectStorageMemory))
+const AppLayer = Qffect.layer({
+  jobs: [SendEmail],
+  queues: [EmailQueue],
+}).pipe(Layer.provide(QffectStorageMemory))
 
 const program = Effect.gen(function* () {
   const qffect = yield* Qffect
+
   yield* qffect.enqueue(SendEmail, { to: 'user@example.com' }, { idempotency: { key: 'welcome:user_123' } })
-  yield* qffect.runWorker({ handlers: [SendEmailHandler] })
+  yield* qffect.runWorker({ handlers: [SendEmailHandler], concurrency: 2 })
 })
 
-Effect.runPromise(program.pipe(Effect.provide(AppLayer)))
+await Effect.runPromise(program.pipe(Effect.provide(AppLayer)))
 ```
 
-👉 Worker events, retries, idempotency, configuration, errors, and the PostgreSQL adapter are documented in [`packages/qffect`](packages/qffect/README.md).
+Swapping storage does not change the job definitions, handlers, enqueue calls,
+or worker:
 
-## Repository layout
+```ts
+import { Layer, Redacted } from 'effect'
+import { QffectStoragePostgres } from 'qffect/postgres'
 
-- [`packages/qffect`](packages/qffect): the published package; queue definitions, runtime service, in-memory storage adapter, and PostgreSQL storage adapter.
-- [`packages/examples`](packages/examples): private workspace package with example job definitions, a runnable demo, and integration tests.
-- [`COMPARISON.md`](./COMPARISON.md): feature comparison against other TypeScript queue libraries.
-- [`docs/vendoring.md`](docs/vendoring.md): provenance and refresh process for the vendored references.
-- `vendor/effect`, `vendor/drizzle-orm`: read-only source references for the pinned dependency versions, kept as git submodules. A plain clone skips them; they are never imported.
+const Storage = QffectStoragePostgres.layerUrl(Redacted.make('postgres://user:pass@localhost:5432/app'))
+
+const AppLayer = Qffect.layer({
+  jobs: [SendEmail],
+  queues: [EmailQueue],
+}).pipe(Layer.provide(Storage))
+```
+
+## Entrypoints
+
+| Entrypoint        | Purpose                                                                  |
+| ----------------- | ------------------------------------------------------------------------ |
+| `qffect`          | Queue/job definitions, runtime service, policies, errors, and types      |
+| `qffect/memory`   | Process-local storage adapter for tests, demos, and local development    |
+| `qffect/postgres` | PostgreSQL storage, migrations, schema checks, and admin inspection APIs |
+
+## Documentation
+
+- [Package manual](./packages/qffect/README.md) covers the full API: batch
+  handlers, worker events, inspection, pause/resume, retries, idempotency,
+  priorities, retention, configuration, errors, storage adapters, and
+  migrations.
+- [Comparison](./COMPARISON.md) compares qffect with other TypeScript queue
+  libraries and keeps deferred features visible.
+- [ADRs](./docs/adrs/README.md) record durable architecture decisions.
+- [Vendoring notes](./docs/vendoring.md) explain the read-only Effect and
+  Drizzle source references under `vendor/`.
+
+## Repository
+
+- [`packages/qffect`](./packages/qffect): published queue package.
+- [`packages/dashboard`](./packages/dashboard): private self-hosted
+  observability dashboard and queue control panel.
+- [`packages/examples`](./packages/examples): private demos, example jobs, and
+  example tests.
+- [`vendor/effect`](./vendor/effect), [`vendor/drizzle-orm`](./vendor/drizzle-orm):
+  read-only source references for pinned dependency versions.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contributor guide. This repo is pinned to Node.js 24.13.0 (`.nvmrc`) and `pnpm@11.3.0`:
+This repo pins Node.js 24.13.0 and `pnpm@11.3.0` in `.mise.toml`.
+Use mise as the only local tool-version manager:
 
 ```sh
-corepack enable
-corepack prepare pnpm@11.3.0 --activate
+mise trust .mise.toml
+mise install
 pnpm install
 ```
 
-Common checks:
+Run the same root checks CI runs:
 
 ```sh
 pnpm lint:ci
@@ -116,54 +207,23 @@ pnpm test
 pnpm build
 ```
 
-Local benchmarks are opt-in and write an ignored JSON report to
-`bench-results/qffect.json`:
-
-```sh
-pnpm bench
-```
-
-Integration tests run against PostgreSQL 17, both locally and in CI:
+PostgreSQL integration tests use PostgreSQL 17:
 
 ```sh
 docker compose up -d --wait postgres
 pnpm --filter qffect test:integration
 ```
 
-The default test run is hermetic: example jobs exercise the queue pipeline against an in-process HTTP fixture, so `pnpm test` works offline. Smoke tests that hit real external services (arxiv.org) run separately via `pnpm test:live`, executed nightly by the [Live Smoke Tests workflow](https://github.com/jkomyno/qffect/actions/workflows/live.yaml) — its badge above tracks upstream drift without blocking PRs.
-
-Try the demo, which downloads an arXiv PDF through an in-memory queue:
+Try the queue demo or the dashboard:
 
 ```sh
 pnpm demo:queue
+pnpm --filter @qffect/dashboard dev
 ```
 
-## FAQ
+The dashboard runs on `http://localhost:3010` in demo mode by default. Set
+`QFFECT_DASHBOARD_POSTGRES_URL` to inspect a PostgreSQL-backed qffect database.
 
-1. Why pin an Effect v4 beta?
+## License
 
-qffect is written against the v4 generation of the Schema, Config, and Context APIs (`Schema.TaggedErrorClass`, `Context.Reference`, `Config.schema` as v4 shapes them). Building on v3 today would have meant rewriting those surfaces when v4 lands, so I chose to track the beta and absorb small breakages as they come. The pin is exact and bumps are deliberate.
-
-2. What are the `vendor/` submodules for?
-
-Pinned, read-only copies of the Effect and Drizzle ORM sources matching the versions qffect depends on, useful for offline reference while the upstream APIs are still moving. Fetch them with `git submodule update --init` if you want them; nothing builds against them ([docs/vendoring.md](docs/vendoring.md)).
-
-3. Should I run this in production yet?
-
-The public API is small and covered by unit and PostgreSQL integration tests in CI, but the project is pre-1.0 on top of beta dependencies. Treat every minor version as potentially breaking until 1.0, and read the changelog before bumping.
-
-## 👤 Author
-
-Hi, I'm **Alberto Schiabel**, you can follow me on:
-
-- Github: [@jkomyno](https://github.com/jkomyno)
-- X: [@jkomyno](https://x.com/jkomyno)
-
-## 🦄 Show your support
-
-Give a ⭐️ if this project helped or inspired you!
-
-## 📝 License
-
-Built with ❤️ by [Alberto Schiabel](https://github.com/jkomyno).<br />
-This project is [MIT](./LICENSE) licensed.
+Published under the [MIT](./LICENSE) license.

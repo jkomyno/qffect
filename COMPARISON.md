@@ -38,7 +38,7 @@ How qffect compares to [BullMQ](https://github.com/taskforcesh/bullmq) (5.x) and
 | Per-job execution timeout   | ✅ declared on the handler, enforced by the worker; expiry fails the attempt with a typed `JobTimeoutError` that retries under the record's snapshot                    | ❌ left to the processor                | ✅ `timeout` + `failOnTimeout` (best-effort `AbortSignal`) |
 | Batch enqueue               | ✅ `enqueueAll`: one atomic transaction, positional results, per-name dedup (within-batch first-wins)                                                                   | ✅ `addBulk`                            | ✅ `dispatchMany` (without dedup)                          |
 | Completed/failed retention  | ✅ age- and count-based per state, bounded by default, `worker.pruned` event                                                                                            | ✅ `removeOnComplete` / `removeOnFail`  | ✅ age- and count-based retention                          |
-| Pause/resume queues         | ❌                                                                                                                                                                      | ✅                                      | ❌ (schedules only)                                        |
+| Pause/resume queues         | ✅ durable admission control; running jobs continue to heartbeat and settle                                                                                             | ✅                                      | ❌ (schedules only)                                        |
 
 ## Operations and observability
 
@@ -47,6 +47,6 @@ How qffect compares to [BullMQ](https://github.com/taskforcesh/bullmq) (5.x) and
 | Worker lifecycle events     | ✅ typed Effect `Stream` of events, in-process                | ✅ `EventEmitter` per worker + cross-process `QueueEvents`  | ⚠️ async iterator of cycle events, in-process |
 | Tracing, logs, metrics      | ✅ native Effect spans/logs/metrics, exported over OTLP       | ⚠️ telemetry interface + separate `bullmq-otel` package     | ✅ built-in OpenTelemetry spans               |
 | Deterministic time in tests | ✅ Effect `TestClock`: retry timing testable without sleeping | ❌                                                          | ⚠️ fake adapter, but no clock control         |
-| Dashboard / UI              | ❌                                                            | ✅ third-party (`bull-board`) and commercial (Taskforce.sh) | ❌                                            |
+| Dashboard / UI              | ⚠️ self-hosted workspace dashboard, not a hosted service      | ✅ third-party (`bull-board`) and commercial (Taskforce.sh) | ❌                                            |
 | Multi-language clients      | ❌ TypeScript only                                            | ✅ official Python client                                   | ❌ TypeScript only                            |
 | Licensing                   | ✅ MIT, no paid tier                                          | ⚠️ MIT core + paid Pro (groups, batches, …)                 | ✅ MIT                                        |
