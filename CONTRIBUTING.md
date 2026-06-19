@@ -11,15 +11,15 @@ everyone a round trip.
 
 ## Prerequisites
 
-- **Node.js 24.13.0** — pinned in [`.nvmrc`](./.nvmrc). With `nvm`, run `nvm use`.
-- **pnpm 11.3.0** — managed through Corepack; no global install needed.
+- **mise** — the only supported tool-version manager for this repo.
+- **Node.js 24.13.0** and **pnpm 11.3.0** — pinned in [`.mise.toml`](./.mise.toml).
 - **Docker** — only for the PostgreSQL integration tests.
 
 ## Setup
 
 ```sh
-corepack enable
-corepack prepare pnpm@11.3.0 --activate
+mise trust .mise.toml
+mise install
 pnpm install
 ```
 

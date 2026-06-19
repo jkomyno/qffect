@@ -53,6 +53,11 @@ The current runtime stays intentionally small: a single-process worker runtime p
 
 ## Tooling Rules
 
+- Tool versions are pinned in `.mise.toml`. Use mise as the only repo-level
+  tool-version manager; do not add `.nvmrc`, `.node-version`, `.tool-versions`,
+  or Corepack setup instructions as competing sources of truth. The root
+  `packageManager` field exists only because Turbo requires it for workspace
+  resolution; keep its pnpm version mirrored with `.mise.toml`.
 - Use ESM only. Do not add CommonJS entrypoints, `require` exports, `.cjs` files, or `module.exports`.
 - Do not use the `tsx` runner or package.
 - Do not use `ts-node`.
