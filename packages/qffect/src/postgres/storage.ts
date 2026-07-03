@@ -34,6 +34,13 @@ import { catchStorageError, isRetryableStorageCause, transitionResult } from './
 import { decodeClaimedJob, rawRows, toDbDate, toInsert, toStoredFailure, toStoredProgress } from './rows'
 import { advisoryLockKeys, qffectJobs, qffectQueues } from './schema'
 
+// Settlement and liveness operations intentionally fence differently.
+// Settlement (complete/retry/fail/release) only needs the owner triple: every
+// reclaim rotates `lease_token`, and PostgreSQL row locks serialize writers, so
+// an expired but unstolen owner can settle finished work while a stolen claim
+// returns `stale`. Heartbeat/progress are liveness writes for work still in
+// progress, so they additionally require an active lease and must not resurrect
+// an expired run that `claimBatch` may recover.
 const claimOwnerMatches = (request: {
   readonly jobId: JobId
   readonly workerId: string
@@ -636,7 +643,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
           state: 'completed',
           completedAt: toDbDate(request.completedAt),
         })
-        .where(claimMatches(request, request.completedAt))
+        .where(claimOwnerMatches(request))
         .returning({ jobId: qffectJobs.jobId })
         .pipe(retryTransient)
         .pipe(catchStorageError('complete'))
@@ -658,7 +665,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
           progress: null,
           progressUpdatedAt: null,
         })
-        .where(claimMatches(request, request.retriedAt))
+        .where(claimOwnerMatches(request))
         .returning({ jobId: qffectJobs.jobId })
         .pipe(retryTransient)
         .pipe(catchStorageError('retry'))
@@ -678,7 +685,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
           failedAt: toDbDate(request.failedAt),
           failure,
         })
-        .where(claimMatches(request, request.failedAt))
+        .where(claimOwnerMatches(request))
         .returning({ jobId: qffectJobs.jobId })
         .pipe(retryTransient)
         .pipe(catchStorageError('fail'))

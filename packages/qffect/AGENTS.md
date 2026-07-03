@@ -33,6 +33,11 @@ and generated package build artifacts when intentionally refreshed.
   progress, queue snapshots, retention, priority ordering, worker events, and
   queue pause state (admission, not execution: `claimBatch` admits nothing from
   a paused queue, while enqueue, settlement, and pruning are unaffected).
+- Settlement fencing is token-only: `complete`, `retry`, `fail`, and `release`
+  require the current owner triple and still apply after lease expiry until a
+  reclaim rotates the token; `heartbeat` and `updateProgress` additionally
+  require an active lease. Adapters compare runtime-supplied timestamps only,
+  so lease duration must comfortably exceed maximum inter-worker clock skew.
 - Progress is per run: every claim starts without progress, `retry` and
   `release` clear progress when making a record runnable again, and terminal
   settlement keeps the last progress payload for inspection.

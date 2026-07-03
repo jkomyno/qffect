@@ -170,6 +170,14 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
       }
     }
 
+    // Transition defaults to active-lease fencing for liveness writes:
+    // heartbeat/progress describe work still in progress and must not
+    // resurrect an expired run that `claimBatch` may recover. Settlement
+    // (complete/retry/fail/release) passes `requireActiveLease: false` because
+    // the owner triple is enough: every reclaim rotates the token, and this
+    // adapter applies each operation as one synchronous step, so an expired but
+    // unstolen owner can settle finished work while a stolen claim returns
+    // `stale`.
     const transition = (
       _operation: string,
       claim: JobClaim,
@@ -394,30 +402,48 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
         })),
       ),
       complete: Effect.fn('QffectStorageMemory.complete')((request: CompleteStorageRequest) =>
-        transition('complete', request, request.completedAt, (record) => ({
-          ...clearClaim(record),
-          state: 'completed',
-          completedAt: request.completedAt,
-        })),
+        transition(
+          'complete',
+          request,
+          request.completedAt,
+          (record) => ({
+            ...clearClaim(record),
+            state: 'completed',
+            completedAt: request.completedAt,
+          }),
+          { requireActiveLease: false },
+        ),
       ),
       retry: Effect.fn('QffectStorageMemory.retry')((retry: RetryStorageRequest) =>
-        transition('retry', retry, retry.retriedAt, (record) => {
-          const { failure: _failure, progress: _progress, ...retryable } = clearClaim(record)
-          return {
-            ...retryable,
-            state: 'queued',
-            attempt: retry.attempt,
-            runAt: retry.runAt,
-          }
-        }),
+        transition(
+          'retry',
+          retry,
+          retry.retriedAt,
+          (record) => {
+            const { failure: _failure, progress: _progress, ...retryable } = clearClaim(record)
+            return {
+              ...retryable,
+              state: 'queued',
+              attempt: retry.attempt,
+              runAt: retry.runAt,
+            }
+          },
+          { requireActiveLease: false },
+        ),
       ),
       fail: Effect.fn('QffectStorageMemory.fail')((request: FailStorageRequest) =>
-        transition('fail', request, request.failedAt, (record) => ({
-          ...clearClaim(record),
-          state: 'failed',
-          failedAt: request.failedAt,
-          failure: request.failure,
-        })),
+        transition(
+          'fail',
+          request,
+          request.failedAt,
+          (record) => ({
+            ...clearClaim(record),
+            state: 'failed',
+            failedAt: request.failedAt,
+            failure: request.failure,
+          }),
+          { requireActiveLease: false },
+        ),
       ),
       release: Effect.fn('QffectStorageMemory.release')((request: ReleaseStorageRequest) =>
         transition(

@@ -320,6 +320,19 @@ const addCounts = (target: MutableQueueSnapshotCounts, counts: QueueSnapshotCoun
  * pause admission, expired-lease recovery, and atomic claim/fail transitions
  * must be decided where state is persisted. Each method documents its exact
  * obligations.
+ *
+ * Fencing is asymmetric by operation. Settlement writes
+ * (`complete`/`retry`/`fail`/`release`) are conditional on the owner triple
+ * (`jobId`, `workerId`, `leaseToken`) only, and apply even after lease expiry
+ * while no other claimer has rotated the token; a stolen claim reports
+ * `'stale'`. Liveness writes (`heartbeat`/`updateProgress`) additionally
+ * require an unexpired lease.
+ *
+ * Adapters never call database-local time functions such as `now()` for queue
+ * correctness. Every due-time and lease comparison uses runtime-supplied
+ * timestamps, so multi-worker correctness assumes the lease duration
+ * comfortably exceeds maximum inter-worker clock skew; a skewed worker can
+ * reclaim early or late by up to the skew.
  */
 export interface QffectStorageService {
   /**
@@ -377,25 +390,39 @@ export interface QffectStorageService {
   readonly claimBatch: (
     request: ClaimBatchStorageRequest,
   ) => Effect.Effect<readonly ClaimedJobRecord[], QffectStorageError>
-  /** Extends a `running` record's lease, conditional on the current lease token. */
+  /**
+   * Extends a `running` record's lease, conditional on the current owner triple
+   * and an unexpired lease.
+   */
   readonly heartbeat: (request: HeartbeatStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
   /**
    * Stores the latest progress payload for a `running` record, conditional on
-   * the current lease token. Progress belongs to one run only: every claim
-   * starts with no progress, and retry/release clear it before the record is
-   * runnable again.
+   * the current owner triple and an unexpired lease. Progress belongs to one
+   * run only: every claim starts with no progress, and retry/release clear it
+   * before the record is runnable again.
    */
   readonly updateProgress: (
     request: UpdateJobProgressStorageRequest,
   ) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
-  /** Transitions a `running` record to `completed`, conditional on the current lease token. */
+  /**
+   * Transitions a `running` record to `completed`, conditional on the owner
+   * triple. Applies even if the lease has expired while still unstolen; reports
+   * `'stale'` after another claimer rotates the token.
+   */
   readonly complete: (request: CompleteStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
   /**
    * Transitions a `running` record back to `queued` with the given attempt
-   * number and due time, conditional on the current lease token.
+   * number and due time, conditional on the owner triple. Applies even if the
+   * lease has expired while still unstolen; reports `'stale'` after another
+   * claimer rotates the token.
    */
   readonly retry: (request: RetryStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
-  /** Transitions a `running` record to `failed`, persisting the failure, conditional on the current lease token. */
+  /**
+   * Transitions a `running` record to `failed`, persisting the failure,
+   * conditional on the owner triple. Applies even if the lease has expired
+   * while still unstolen; reports `'stale'` after another claimer rotates the
+   * token.
+   */
   readonly fail: (request: FailStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
   /**
    * Transitions a `running` record back to `queued` without consuming an

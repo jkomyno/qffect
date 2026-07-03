@@ -3,7 +3,7 @@ import type { ChildProcessByStdio } from 'node:child_process'
 import type { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import * as Pg from '@effect/sql-pg/PgClient'
-import { assert, beforeEach, describe, it } from '@effect/vitest'
+import { assert, beforeAll, beforeEach, describe, it } from '@effect/vitest'
 import { assertDefined, assertInstanceOf, assertTrue } from '@effect/vitest/utils'
 import { DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect'
 import {
@@ -42,6 +42,11 @@ import {
   releaseClearsProgressBeforeNextClaim,
   retryClearsProgressBeforeNextClaim,
 } from '../progress-contract'
+import {
+  expiredLivenessWritesStayStaleWhenUnstolen,
+  lateSettlementAppliesWhenUnstolen,
+  stolenSettlementStaysStale,
+} from '../settlement-fencing-contract'
 
 const databaseUrl =
   process.env.QFFECT_POSTGRES_TEST_DATABASE_URL ?? 'postgres://qffect:qffect@localhost:55432/qffect_test'
@@ -54,11 +59,20 @@ type CrashChildProcess = ChildProcessByStdio<null, Readable, Readable>
 
 const StorageLayer = QffectStoragePostgres.layerUrl(Redacted.make(databaseUrl))
 
-const resetStorage = Effect.gen(function* () {
+// Dropping rebuilds the schema from the current baseline artifacts (a local
+// database may hold a ledger from another branch), but only once per suite:
+// per-test drop/create churns the PostgreSQL catalogs enough to slow the
+// whole suite and trip test timeouts. After the one rebuild, each test only
+// re-validates the ledger and truncates data.
+const dropSchemaOnce = Effect.gen(function* () {
   const pg = yield* Pg.PgClient
   yield* pg`drop table if exists qffect_jobs`
   yield* pg`drop table if exists qffect_queues`
   yield* pg`drop table if exists qffect_schema_migrations`
+})
+
+const resetStorage = Effect.gen(function* () {
+  const pg = yield* Pg.PgClient
   yield* migrate()
   yield* pg`truncate table qffect_jobs`
   yield* pg`truncate table qffect_queues`
@@ -251,6 +265,7 @@ const killCrashClaimer = (child: CrashChildProcess) =>
   })
 
 describe('QffectStoragePostgres', () => {
+  beforeAll(() => Effect.runPromise(dropSchemaOnce.pipe(Effect.provide(PgLayer))))
   beforeEach(() => Effect.runPromise(resetStorage.pipe(Effect.provide(PgLayer))))
 
   it.effect('records schema migrations once across repeated runs', () =>
@@ -600,6 +615,18 @@ describe('QffectStoragePostgres', () => {
       })
       assert.strictEqual(completed, 'applied')
     }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('settles expired but unstolen claims by owner token', () =>
+    lateSettlementAppliesWhenUnstolen.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('keeps old-owner settlement stale after a reclaim rotates the token', () =>
+    stolenSettlementStaysStale.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('keeps heartbeat and progress lease-conditional after expiry', () =>
+    expiredLivenessWritesStayStaleWhenUnstolen.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('treats stale fail retry release and heartbeat as non-fatal outcomes', () =>
