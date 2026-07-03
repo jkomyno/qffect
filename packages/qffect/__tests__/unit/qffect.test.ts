@@ -14,6 +14,7 @@ import {
   Metric,
   Option,
   Random,
+  Ref,
   Schema,
   Stream,
 } from 'effect'
@@ -596,6 +597,72 @@ describe('Qffect memory runtime', () => {
           reclaimed.map((record) => record.attempt),
           [1, 1],
         )
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect('fails the worker stream when a heartbeat storage error exhausts retries', () =>
+    Effect.gen(function* () {
+      const handlerStarted = yield* Deferred.make<void>()
+      const handlerInterrupted = yield* Ref.make(false)
+      const HeartbeatJob = defineJob({
+        name: 'test.heartbeat-storage-failure',
+        queue: PdfQueue,
+        input: Input,
+      })
+      const HeartbeatHandler = defineHandler(HeartbeatJob, () =>
+        Deferred.succeed(handlerStarted, void 0).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Ref.set(handlerInterrupted, true)),
+        ),
+      )
+      const HeartbeatFailingStorage = Layer.effect(
+        QffectStorage,
+        Effect.gen(function* () {
+          const memory = yield* QffectStorage
+          return QffectStorage.of({
+            ...memory,
+            heartbeat: Effect.fn('HeartbeatFailingStorage.heartbeat')(() =>
+              Effect.fail(new QffectStorageError({ operation: 'heartbeat', message: 'heartbeat storage failed' })),
+            ),
+          })
+        }).pipe(Effect.provide(QffectStorageMemory)),
+      )
+      const layer = Qffect.layer({ jobs: [HeartbeatJob], queues: [PdfQueue] }).pipe(
+        Layer.provideMerge(HeartbeatFailingStorage),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const enqueued = yield* qffect.enqueue(HeartbeatJob, { value: 'blocked' })
+        const worker = yield* Effect.forkChild(
+          qffect.runWorker({ concurrency: 1, workerId: 'worker-heartbeat-failure', handlers: [HeartbeatHandler] }),
+        )
+
+        yield* Deferred.await(handlerStarted)
+        const heartbeatInterval = yield* QffectHeartbeatInterval
+        yield* TestClock.adjust(heartbeatInterval)
+
+        const error = yield* Fiber.join(worker).pipe(Effect.flip)
+        assertInstanceOf(error, QffectStorageError)
+        assert.strictEqual(error.operation, 'heartbeat')
+
+        assertTrue(yield* Ref.get(handlerInterrupted))
+
+        const storage = yield* QffectStorage
+        const now = yield* DateTime.now
+        const reclaimed = yield* storage.claimBatch({
+          queues: [{ name: PdfQueue.name, concurrency: PdfQueue.concurrency }],
+          now,
+          workerId: 'worker-after-heartbeat-failure',
+          leaseToken: 'lease-after-heartbeat-failure',
+          leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+          maxCount: 1,
+        })
+        const reclaimedRecord = reclaimed[0]
+        assertDefined(reclaimedRecord)
+        assert.strictEqual(reclaimedRecord.jobId, enqueued.jobId)
+        assert.strictEqual(reclaimedRecord.attempt, 1)
       }).pipe(Effect.provide(layer))
     }),
   )

@@ -184,6 +184,8 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
                 onSuccess: () => Effect.succeed({ _tag: 'JobSucceeded' as const }),
               }),
             ),
+            // A heartbeat QffectStorageError is deliberately worker-fatal;
+            // see QffectService.processJobs for the supervision contract.
             keepClaimsAlive(storage, [record]).pipe(Effect.map(() => ({ _tag: 'ClaimLost' as const }))),
           ),
         ).pipe(Effect.onInterrupt(() => releaseClaims(storage, [record])))
@@ -264,6 +266,8 @@ const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
                 onSuccess: (results) => Effect.succeed({ _tag: 'BatchReturned' as const, results }),
               }),
             ),
+            // A heartbeat QffectStorageError is deliberately worker-fatal;
+            // see QffectService.processJobs for the supervision contract.
             keepClaimsAlive(storage, decodedRecords).pipe(Effect.map(() => ({ _tag: 'ClaimLost' as const }))),
           ),
         ).pipe(Effect.onInterrupt(() => releaseClaims(storage, decodedRecords)))

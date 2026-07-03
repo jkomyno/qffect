@@ -32,6 +32,11 @@ and generated package build artifacts when intentionally refreshed.
 - Worker execution must only start handlers while the unit's claim-time lease
   is still unexpired; an expired pre-start claim releases and emits `job.lost`
   without running user code.
+- Worker streams fail loud on any storage failure that survives the adapter's
+  transient retries, including one unit's heartbeat write. The failure
+  interrupts in-flight handlers, teardown release-sweeps held claims, and
+  unreleased records are recovered by expired-lease claiming; callers
+  supervise `runWorker` with `Effect.retry`.
 - Reusable data structures live in `src/util/` with dedicated unit tests.
   Domain modules consume them instead of reimplementing heap or index logic.
 

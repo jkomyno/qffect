@@ -540,6 +540,32 @@ fails with `QffectInspectionError`; `Qffect.pauseQueue` / `Qffect.resumeQueue`
 fail with `QffectQueueControlError`; the worker stream fails with
 `QffectWorkerError`. Each union is exported alongside the classes above.
 
+### Worker Storage Failures
+
+Worker storage failures are fail-loud by design. Once a storage failure
+survives the adapter's transient retries, including a single running job's
+heartbeat write, the whole worker stream fails with `QffectStorageError`.
+At that point storage has been unreachable long enough that other heartbeats,
+settlement writes, and the next claim would hit the same broken dependency, so
+continuing to run handlers would only produce side effects whose settlements
+cannot be persisted. Teardown still release-sweeps held claims, and any records
+it cannot release are recovered through expired-lease claiming by this or
+another worker.
+
+Supervise workers at the process boundary with `Effect.retry` and a schedule:
+
+```ts
+import { Effect, Schedule } from 'effect'
+import type { AnyWorkerHandler, QffectService } from 'qffect'
+
+declare const qffect: QffectService
+declare const handlers: readonly AnyWorkerHandler[]
+
+export const supervisedWorker = Effect.retry(qffect.runWorker({ handlers }), {
+  schedule: Schedule.exponential('1 second'),
+})
+```
+
 ## Storage adapters
 
 ### Memory

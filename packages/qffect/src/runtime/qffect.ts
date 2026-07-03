@@ -78,11 +78,35 @@ export interface QffectService {
    * `R`: handler effects run in the fiber that consumes the stream, so
    * services (and `Context.Reference` overrides) provided around that fiber
    * reach the handlers at call time.
+   *
+   * Storage failures are worker-fatal after the adapter's transient retry
+   * budget is exhausted. A failed claim, maintenance pass, settlement write,
+   * or one running unit's heartbeat write fails the whole worker stream with a
+   * typed `QffectStorageError`. In-flight handlers are interrupted, still-held
+   * claims are release-swept during teardown, and any records the sweep cannot
+   * release are recovered through expired-lease claiming by this or another
+   * worker.
+   * Supervise with Effect retry policy at the process boundary, for example
+   * `Effect.retry(qffect.runWorker({ ... }), { schedule:
+   * Schedule.exponential('1 second') })`.
    */
   readonly processJobs: <const Handlers extends ReadonlyArray<AnyWorkerHandler>>(
     options: WorkerOptions & { readonly handlers: Handlers },
   ) => Stream.Stream<WorkerEvent, QffectWorkerError, JobHandler.Requirements<Handlers[number]>>
-  /** The long-running managed worker: drains `processJobs` until interrupted. */
+  /**
+   * The long-running managed worker: drains `processJobs` until interrupted.
+   *
+   * Storage failures are worker-fatal after the adapter's transient retry
+   * budget is exhausted. A failed claim, maintenance pass, settlement write,
+   * or one running unit's heartbeat write fails the whole worker with a typed
+   * `QffectStorageError`. In-flight handlers are interrupted, still-held
+   * claims are release-swept during teardown, and any records the sweep cannot
+   * release are recovered through expired-lease claiming by this or another
+   * worker.
+   * Supervise this effect with a retry schedule, for example
+   * `Effect.retry(qffect.runWorker({ ... }), { schedule:
+   * Schedule.exponential('1 second') })`.
+   */
   readonly runWorker: <const Handlers extends ReadonlyArray<AnyWorkerHandler>>(
     options: WorkerOptions & { readonly handlers: Handlers },
   ) => Effect.Effect<void, QffectWorkerError, JobHandler.Requirements<Handlers[number]>>
