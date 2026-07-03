@@ -1,5 +1,10 @@
 import { Effect } from 'effect'
 
+/**
+ * Benchmark thresholds are local smoke bounds calibrated on a developer
+ * machine with generous 2-3x headroom. They catch gross regressions; they are
+ * not portable performance guarantees.
+ */
 const assertElapsed = (label: string, maxMillis: number, elapsedMillis: number): void => {
   if (elapsedMillis > maxMillis) {
     throw new Error(`${label} exceeded benchmark threshold: ${elapsedMillis.toFixed(2)}ms > ${maxMillis.toFixed(2)}ms`)

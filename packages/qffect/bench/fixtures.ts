@@ -37,21 +37,23 @@ export const nonEmpty = <A>(values: readonly A[]): Arr.NonEmptyReadonlyArray<A> 
   values as Arr.NonEmptyReadonlyArray<A>
 
 export const runMemoryEffect = <A, E>(effect: Effect.Effect<A, E, QffectStorage>): Promise<A> =>
-  Effect.runPromise(effect.pipe(Effect.provide(QffectStorageMemory)))
+  Effect.runPromise(effect.pipe(Effect.provide(Layer.fresh(QffectStorageMemory))))
 
 export const makeStoredRecord = (
   index: number,
   options: {
     readonly jobName?: string
     readonly queueName?: string
+    readonly jobIdPrefix?: string
     readonly payloadBytes?: number
     readonly priority?: number
     readonly maxAttempts?: number
   } = {},
 ): StoredJobRecord => {
   const maxAttempts = options.maxAttempts ?? 1
+  const jobIdPrefix = options.jobIdPrefix ?? 'bench-job'
   return {
-    jobId: `bench-job-${index.toString().padStart(8, '0')}`,
+    jobId: `${jobIdPrefix}-${index.toString().padStart(8, '0')}`,
     jobName: options.jobName ?? 'bench.storage.job',
     queueName: options.queueName ?? 'bench-storage',
     input: {
