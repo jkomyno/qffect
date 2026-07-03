@@ -29,6 +29,9 @@ and generated package build artifacts when intentionally refreshed.
   progress, queue snapshots, retention, priority ordering, worker events, and
   queue pause state (admission, not execution: `claimBatch` admits nothing from
   a paused queue, while enqueue, settlement, and pruning are unaffected).
+- Worker execution must only start handlers while the unit's claim-time lease
+  is still unexpired; an expired pre-start claim releases and emits `job.lost`
+  without running user code.
 - Reusable data structures live in `src/util/` with dedicated unit tests.
   Domain modules consume them instead of reimplementing heap or index logic.
 

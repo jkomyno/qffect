@@ -97,9 +97,8 @@ export const processJobs = (
               const records = unit._tag === 'BatchCall' ? unit.records : [unit.record]
               const fiber = runFork(
                 Effect.gen(function* () {
-                  const startedAt = yield* DateTime.now
                   yield* Queue.offerAll(queue, executionUnitStartedEvents(unit))
-                  return yield* runExecutionUnit(storage, unit, startedAt)
+                  return yield* runExecutionUnit(storage, unit)
                 }).pipe(
                   Effect.matchCauseEffect({
                     onFailure: (cause) =>

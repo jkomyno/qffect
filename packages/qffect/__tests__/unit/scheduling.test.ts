@@ -1,9 +1,13 @@
 import { assert, describe, it } from '@effect/vitest'
-import { assertTrue } from '@effect/vitest/utils'
-import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Result, Schema, Stream } from 'effect'
+import { assertDefined, assertTrue } from '@effect/vitest/utils'
+import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Metric, Option, Result, Schema, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import {
   Qffect,
+  QffectHeartbeatInterval,
+  QffectLeaseDuration,
+  QffectPollInterval,
+  QffectQueueLatency,
   QffectRetentionMaintenanceInterval,
   QffectStorage,
   QffectStorageError,
@@ -66,6 +70,181 @@ const makeCountingStorage = () => {
 }
 
 describe('Qffect continuous claiming (ADR-0022)', () => {
+  it.effect('does not start a handler when stream backpressure stalls past a stolen lease', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      let invocations = 0
+      const StalledJob = defineJob({
+        name: 'scheduling.stalled-stolen',
+        queue: SchedulingQueue,
+        input: Input,
+        retry: { attempts: 2 },
+      })
+      const StalledHandler = defineHandler(StalledJob, () =>
+        Effect.sync(() => {
+          invocations += 1
+        }),
+      )
+      const layer = Qffect.layer({ jobs: [StalledJob], queues: [SchedulingQueue] }).pipe(
+        Layer.provideMerge(QffectStorageMemory),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const storage = yield* QffectStorage
+        const resumeConsumer = yield* Deferred.make<void>()
+        const firstIdleSeen = yield* Deferred.make<void>()
+        const sixEventsSeen = yield* Deferred.make<void>()
+        const events: WorkerEvent[] = []
+        const consumer = yield* qffect
+          .processJobs({ concurrency: 1, workerId: 'worker-stalled', handlers: [StalledHandler] })
+          .pipe(
+            Stream.runForEach((event) =>
+              Effect.gen(function* () {
+                events.push(event)
+                if (events.length === 1) {
+                  yield* Deferred.succeed(firstIdleSeen, void 0)
+                  yield* Deferred.await(resumeConsumer)
+                }
+                if (events.length >= 6) {
+                  yield* Deferred.succeed(sixEventsSeen, void 0)
+                }
+              }),
+            ),
+            Effect.provideService(QffectPollInterval, Duration.seconds(1)),
+            Effect.provideService(QffectLeaseDuration, Duration.seconds(1)),
+            Effect.provideService(QffectHeartbeatInterval, Duration.millis(500)),
+            Effect.forkChild,
+          )
+        yield* Deferred.await(firstIdleSeen)
+        const initialIdle = events.slice(0, 1)
+        assert.deepStrictEqual(
+          initialIdle.map((event) => event.type),
+          ['worker.idle'],
+        )
+        yield* TestClock.adjust(Duration.seconds(1))
+        yield* Effect.yieldNow
+
+        const enqueued = yield* qffect.enqueue(StalledJob, { value: 'stolen' })
+        yield* TestClock.adjust(Duration.seconds(1))
+        yield* Effect.yieldNow
+        yield* TestClock.adjust(Duration.seconds(1))
+        yield* Effect.yieldNow
+
+        const stolenAt = yield* DateTime.now
+        const stolen = yield* storage.claimBatch({
+          queues: [{ name: SchedulingQueue.name, concurrency: SchedulingQueue.concurrency }],
+          now: stolenAt,
+          workerId: 'worker-thief',
+          leaseToken: 'lease-thief',
+          leaseExpiresAt: DateTime.addDuration(stolenAt, Duration.minutes(1)),
+          maxCount: 1,
+        })
+        assert.lengthOf(stolen, 1)
+        const stolenRecord = stolen[0]
+        assertDefined(stolenRecord)
+        assert.strictEqual(stolenRecord.jobId, enqueued.jobId)
+        assert.strictEqual(stolenRecord.workerId, 'worker-thief')
+        assert.strictEqual(stolenRecord.attempt, 2)
+
+        yield* Deferred.succeed(resumeConsumer, void 0)
+        yield* Deferred.await(sixEventsSeen)
+
+        assert.deepStrictEqual(
+          events.slice(1, 6).map((event) => event.type),
+          ['worker.idle', 'job.claimed', 'job.started', 'job.lost', 'worker.idle'],
+        )
+        const lost = events[4]
+        assertTrue(lost?.type === 'job.lost')
+        assert.strictEqual(lost.jobId, enqueued.jobId)
+        assert.strictEqual(lost.reason, 'stale-claim')
+        assert.strictEqual(invocations, 0)
+
+        const afterReleaseAt = yield* DateTime.now
+        const afterStalledRelease = yield* storage.claimBatch({
+          queues: [{ name: SchedulingQueue.name, concurrency: SchedulingQueue.concurrency }],
+          now: afterReleaseAt,
+          workerId: 'worker-after-stalled-release',
+          leaseToken: 'lease-after-stalled-release',
+          leaseExpiresAt: DateTime.addDuration(afterReleaseAt, Duration.minutes(1)),
+          maxCount: 1,
+        })
+        assert.deepStrictEqual(afterStalledRelease, [])
+        yield* Fiber.interrupt(consumer)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect('does not start a batch handler when the unit lease is expired before dispatch', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(fixedEpochMillis)
+      let claimCalls = 0
+      let invocations = 0
+      const BatchJob = defineJob({ name: 'scheduling.expired-batch-start', queue: SchedulingQueue, input: Input })
+      const BatchHandler = defineBatchHandler(BatchJob, { maxSize: 2 }, ({ items }) =>
+        Effect.sync(() => {
+          invocations += 1
+          return completeAll(items)
+        }),
+      )
+      const ExpiredFirstClaimStorage = Layer.effect(
+        QffectStorage,
+        Effect.gen(function* () {
+          const memory = yield* QffectStorage
+          return QffectStorage.of({
+            ...memory,
+            claimBatch: (request) =>
+              Effect.gen(function* () {
+                if (claimCalls > 0) {
+                  return []
+                }
+                claimCalls += 1
+                const claimed = yield* memory.claimBatch(request)
+                return claimed.map((record) => ({
+                  ...record,
+                  leaseExpiresAt: DateTime.subtractDuration(request.now, Duration.millis(1)),
+                }))
+              }),
+          })
+        }).pipe(Effect.provide(QffectStorageMemory)),
+      )
+      const layer = Qffect.layer({ jobs: [BatchJob], queues: [SchedulingQueue] }).pipe(
+        Layer.provideMerge(ExpiredFirstClaimStorage),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const first = yield* qffect.enqueue(BatchJob, { value: 'first' })
+        yield* TestClock.adjust(Duration.millis(1))
+        const second = yield* qffect.enqueue(BatchJob, { value: 'second' })
+
+        const events = yield* qffect
+          .processJobs({ concurrency: 2, handlers: [BatchHandler] })
+          .pipe(Stream.take(7), Stream.runCollect)
+
+        assert.deepStrictEqual(
+          events.map((event) => event.type),
+          ['job.claimed', 'job.started', 'job.claimed', 'job.started', 'job.lost', 'job.lost', 'worker.idle'],
+        )
+        assert.deepStrictEqual(
+          eventsOfType(events, 'job.lost')
+            .map((event) => event.jobId)
+            .toSorted(),
+          [first.jobId, second.jobId].toSorted(),
+        )
+        assert.strictEqual(invocations, 0)
+
+        const queueLatency = yield* Metric.value(
+          Metric.withAttributes(QffectQueueLatency, {
+            'qffect.job.name': BatchJob.name,
+            'qffect.queue.name': SchedulingQueue.name,
+          }),
+        )
+        assert.strictEqual(queueLatency.count, 0)
+      }).pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map()))
+    }),
+  )
+
   it.effect('keeps claiming and settling fast jobs on free slots while a slow job runs', () =>
     Effect.gen(function* () {
       const slowGate = yield* Deferred.make<void>()

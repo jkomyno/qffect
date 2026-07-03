@@ -55,6 +55,8 @@ export type ExecutionUnit =
     }
   | { readonly _tag: 'UnknownJob'; readonly record: ClaimedJobRecord }
 
+type RunnableExecutionUnit = Extract<ExecutionUnit, { readonly _tag: 'SingleJob' | 'BatchCall' }>
+
 /**
  * Bounds one handler call by its declared timeout (ADR-0025). On expiry the
  * run is interrupted and its exit *awaited* — qffect never settles a record
@@ -83,17 +85,43 @@ const withExecutionTimeout = <A>(
 export const runExecutionUnit = (
   storage: QffectStorageService,
   unit: ExecutionUnit,
-  startedAt: DateTime.Utc,
 ): Effect.Effect<readonly WorkerEvent[], QffectWorkerError> => {
-  switch (unit._tag) {
-    case 'SingleJob':
-      return runClaimedJob(unit.handler, storage, unit.record, startedAt)
-    case 'BatchCall':
-      return runClaimedBatch(unit.handler, storage, unit.records, startedAt)
-    case 'UnknownJob':
-      return runUnknownJob(storage, unit.record)
+  if (unit._tag === 'UnknownJob') {
+    return runUnknownJob(storage, unit.record)
   }
+
+  return Effect.gen(function* () {
+    const startedAt = yield* DateTime.now
+    const records = recordsForRunnableUnit(unit)
+    const claimLeaseExpiresAt = earliestLeaseExpiresAt(records)
+
+    // A handler may only start while the unit's claim-time lease is still
+    // unexpired; from `leaseExpiresAt` onward another worker may already own
+    // the records. This gate lives at the shared single/batch dispatch point
+    // because `job.started` event delivery happens just before it and can
+    // suspend under stream backpressure before any handler metrics or side
+    // effects should begin.
+    if (DateTime.Order(claimLeaseExpiresAt, startedAt) <= 0) {
+      return yield* releaseLostClaims(storage, records)
+    }
+
+    switch (unit._tag) {
+      case 'SingleJob':
+        return yield* runClaimedJob(unit.handler, storage, unit.record, startedAt)
+      case 'BatchCall':
+        return yield* runClaimedBatch(unit.handler, storage, unit.records, startedAt)
+    }
+  })
 }
+
+const recordsForRunnableUnit = (unit: RunnableExecutionUnit): Arr.NonEmptyReadonlyArray<ClaimedJobRecord> =>
+  unit._tag === 'BatchCall' ? unit.records : [unit.record]
+
+const earliestLeaseExpiresAt = (records: Arr.NonEmptyReadonlyArray<ClaimedJobRecord>): DateTime.Utc =>
+  records.reduce(
+    (earliest, record) => (DateTime.Order(record.leaseExpiresAt, earliest) < 0 ? record.leaseExpiresAt : earliest),
+    records[0].leaseExpiresAt,
+  )
 
 export const executionUnitStartedEvents = (unit: ExecutionUnit): readonly WorkerEvent[] => {
   switch (unit._tag) {
@@ -160,9 +188,7 @@ const runClaimedJob = Effect.fn('Qffect.runClaimedJob')(
           ),
         ).pipe(Effect.onInterrupt(() => releaseClaims(storage, [record])))
 
-        const terminal = yield* handleRunOutcome(storage, record, outcome)
-
-        return [terminal] satisfies readonly WorkerEvent[]
+        return yield* handleRunOutcome(storage, record, outcome)
       }),
     ),
 )
@@ -282,20 +308,7 @@ const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
             return events
           }
           case 'ClaimLost': {
-            // Partial loss is whole loss: a worker that no longer owns part
-            // of the group must not keep applying side effects for the rest.
-            // Releases are token-conditional and decrement the running gauge
-            // only when the release applies. Every record still reports
-            // `job.lost`; stale releases use the lost-path decrement because
-            // release accounting did not own that record's exit.
-            const released = yield* releaseClaims(storage, decodedRecords)
-            for (const { record, outcome: releaseOutcome } of released) {
-              yield* releaseOutcome === 'stale'
-                ? recordLostMetrics(record, 'claim-lost')
-                : recordLostJobCount(record, 'claim-lost')
-              events.push(lostEvent(record))
-            }
-            return events
+            return yield* releaseLostClaims(storage, decodedRecords)
           }
         }
       }),
@@ -354,17 +367,18 @@ const handleRunOutcome = Effect.fn('Qffect.handleRunOutcome')(function* (
   storage: QffectStorageService,
   record: ClaimedJobRecord,
   outcome: ClaimedJobRunOutcome,
-): Effect.fn.Return<WorkerEvent, QffectWorkerError> {
+): Effect.fn.Return<readonly WorkerEvent[], QffectWorkerError> {
   switch (outcome._tag) {
     case 'JobSucceeded':
-      return yield* recordCompletion(storage, record)
-    case 'JobFailed':
-      return yield* Cause.hasInterruptsOnly(outcome.cause)
+      return [yield* recordCompletion(storage, record)]
+    case 'JobFailed': {
+      const event = yield* Cause.hasInterruptsOnly(outcome.cause)
         ? releaseClaim(storage, record)
         : recordFailure(storage, record, outcome.cause)
+      return [event]
+    }
     case 'ClaimLost':
-      yield* recordLostMetrics(record, 'claim-lost')
-      return lostEvent(record)
+      return yield* releaseLostClaims(storage, [record])
   }
 })
 
@@ -404,8 +418,9 @@ const keepClaimsAlive = Effect.fn('Qffect.keepClaimsAlive')(function* (
     return 'alive' as const
   })
   // Sweep on the heartbeat cadence until a claim is lost. The leading sleep
-  // keeps the first sweep one interval after the claim — the lease already
-  // covers that window — then `Schedule.spaced` paces the rest.
+  // keeps the first sweep one interval after the claim — the pre-start
+  // freshness gate above ensures the lease still covers that window — then
+  // `Schedule.spaced` paces the rest.
   yield* Effect.sleep(interval)
   yield* Effect.repeat(heartbeatSweep, {
     schedule: Schedule.spaced(interval),
@@ -477,6 +492,19 @@ export const releaseClaims = Effect.fn('Qffect.releaseClaims')(function* (
       )
     }),
   )
+})
+
+const releaseLostClaims = Effect.fn('Qffect.releaseLostClaims')(function* (
+  storage: QffectStorageService,
+  records: readonly ClaimedJobRecord[],
+): Effect.fn.Return<readonly WorkerEvent[], QffectWorkerError> {
+  const released = yield* releaseClaims(storage, records)
+  const events: WorkerEvent[] = []
+  for (const { record, outcome } of released) {
+    yield* outcome === 'stale' ? recordLostMetrics(record, 'claim-lost') : recordLostJobCount(record, 'claim-lost')
+    events.push(lostEvent(record))
+  }
+  return events
 })
 
 const recordCompletion = Effect.fn('Qffect.recordCompletion')(function* (

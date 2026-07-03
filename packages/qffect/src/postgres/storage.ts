@@ -33,17 +33,22 @@ import { catchStorageError, isRetryableStorageCause, transitionResult } from './
 import { decodeClaimedJob, rawRows, toDbDate, toInsert, toStoredFailure, toStoredProgress } from './rows'
 import { qffectJobs, qffectQueues } from './schema'
 
-const claimMatches = (
-  request: { readonly jobId: JobId; readonly workerId: string; readonly leaseToken: string },
-  validAt: DateTime.Utc,
-) =>
+const claimOwnerMatches = (request: {
+  readonly jobId: JobId
+  readonly workerId: string
+  readonly leaseToken: string
+}) =>
   and(
     eq(qffectJobs.jobId, request.jobId),
     eq(qffectJobs.state, 'running'),
     eq(qffectJobs.workerId, request.workerId),
     eq(qffectJobs.leaseToken, request.leaseToken),
-    gt(qffectJobs.leaseExpiresAt, toDbDate(validAt)),
   )
+
+const claimMatches = (
+  request: { readonly jobId: JobId; readonly workerId: string; readonly leaseToken: string },
+  validAt: DateTime.Utc,
+) => and(claimOwnerMatches(request), gt(qffectJobs.leaseExpiresAt, toDbDate(validAt)))
 
 const clearClaim = {
   workerId: null,
@@ -670,7 +675,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
           state: 'queued',
           runAt: toDbDate(request.runAt),
         })
-        .where(claimMatches(request, request.releasedAt))
+        .where(claimOwnerMatches(request))
         .returning({ jobId: qffectJobs.jobId })
         .pipe(retryTransient)
         .pipe(catchStorageError('release'))

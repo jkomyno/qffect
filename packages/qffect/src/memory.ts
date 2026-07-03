@@ -42,6 +42,9 @@ const clearClaim = (record: StoredJobRecord): StoredJobRecord => {
 const hasActiveLease = (record: StoredJobRecord, now: DateTime.Utc): boolean =>
   record.leaseExpiresAt !== undefined && DateTime.Order(record.leaseExpiresAt, now) > 0
 
+const claimMatches = (record: StoredJobRecord, claim: JobClaim): boolean =>
+  record.state === 'running' && record.workerId === claim.workerId && record.leaseToken === claim.leaseToken
+
 const minDateTime = (left: DateTime.Utc | undefined, right: DateTime.Utc): DateTime.Utc =>
   left === undefined || DateTime.Order(right, left) < 0 ? right : left
 
@@ -161,6 +164,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
       claim: JobClaim,
       validAt: DateTime.Utc,
       update: (record: StoredJobRecord) => StoredJobRecord,
+      options: { readonly requireActiveLease?: boolean } = {},
     ): Effect.Effect<ClaimTransitionResult, QffectStorageError> =>
       Effect.suspend(() => {
         const record = records.get(claim.jobId)
@@ -168,10 +172,8 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           return Effect.succeed('stale')
         }
         if (
-          record.state !== 'running' ||
-          record.workerId !== claim.workerId ||
-          record.leaseToken !== claim.leaseToken ||
-          !hasActiveLease(record, validAt)
+          !claimMatches(record, claim) ||
+          (options.requireActiveLease !== false && !hasActiveLease(record, validAt))
         ) {
           return Effect.succeed('stale')
         }
@@ -406,11 +408,17 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
         })),
       ),
       release: Effect.fn('QffectStorageMemory.release')((request: ReleaseStorageRequest) =>
-        transition('release', request, request.releasedAt, (record) => ({
-          ...clearClaim(record),
-          state: 'queued',
-          runAt: request.runAt,
-        })),
+        transition(
+          'release',
+          request,
+          request.releasedAt,
+          (record) => ({
+            ...clearClaim(record),
+            state: 'queued',
+            runAt: request.runAt,
+          }),
+          { requireActiveLease: false },
+        ),
       ),
       pruneTerminalRecords: Effect.fn('QffectStorageMemory.pruneTerminalRecords')((request: PruneStorageRequest) =>
         Effect.sync((): PruneStorageResult => {

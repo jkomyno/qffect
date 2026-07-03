@@ -1125,6 +1125,46 @@ describe('Qffect memory runtime', () => {
     }).pipe(Effect.provide(QffectStorageMemory)),
   )
 
+  it.effect('releases an expired but unstolen memory claim without consuming an attempt', () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')
+      const later = DateTime.addDuration(now, '2 minutes')
+      const storage = yield* QffectStorage
+      yield* storage.enqueueBatch({ records: [makeStoredRecord('memory-release-expired', now, 2)] })
+
+      const [first] = yield* storage.claimBatch({
+        queues: [{ name: PdfQueue.name, concurrency: 1 }],
+        now,
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+        maxCount: 1,
+      })
+      assertDefined(first)
+
+      const release = yield* storage.release({
+        jobId: 'memory-release-expired',
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        releasedAt: later,
+        runAt: later,
+      })
+      assert.strictEqual(release, 'applied')
+
+      const [reclaimed] = yield* storage.claimBatch({
+        queues: [{ name: PdfQueue.name, concurrency: 1 }],
+        now: later,
+        workerId: 'worker-b',
+        leaseToken: 'lease-b',
+        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
+        maxCount: 1,
+      })
+      assertDefined(reclaimed)
+      assert.strictEqual(reclaimed.jobId, 'memory-release-expired')
+      assert.strictEqual(reclaimed.attempt, 1)
+    }).pipe(Effect.provide(QffectStorageMemory)),
+  )
+
   it.effect('consumes attempts when memory storage reclaims expired leases', () =>
     Effect.gen(function* () {
       const now = DateTime.makeUnsafe('2026-06-11T00:00:00.000Z')

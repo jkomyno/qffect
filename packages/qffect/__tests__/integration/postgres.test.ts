@@ -595,6 +595,44 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(StorageLayer)),
   )
 
+  it.effect('releases an expired but unstolen claim without consuming an attempt', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      yield* storage.enqueueBatch({ records: [makeRecord('job-release-expired', 2)] })
+
+      const [first] = yield* storage.claimBatch({
+        queues: [{ name: TestQueue.name, concurrency: 1 }],
+        now: fixed,
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
+      })
+      assertDefined(first)
+
+      const release = yield* storage.release({
+        jobId: 'job-release-expired',
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        releasedAt: later,
+        runAt: later,
+      })
+      assert.strictEqual(release, 'applied')
+
+      const [reclaimed] = yield* storage.claimBatch({
+        queues: [{ name: TestQueue.name, concurrency: 1 }],
+        now: later,
+        workerId: 'worker-b',
+        leaseToken: 'lease-b',
+        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
+        maxCount: 1,
+      })
+      assertDefined(reclaimed)
+      assert.strictEqual(reclaimed.jobId, 'job-release-expired')
+      assert.strictEqual(reclaimed.attempt, 1)
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
   it.effect('extends active leases with heartbeat', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
