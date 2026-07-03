@@ -53,6 +53,20 @@ and generated package build artifacts when intentionally refreshed.
   supervise `runWorker` with `Effect.retry`.
 - Reusable data structures live in `src/util/` with dedicated unit tests.
   Domain modules consume them instead of reimplementing heap or index logic.
+- Adapter-parity behavior is asserted through shared contract modules
+  (`__tests__/*-contract.ts`) registered against both the memory and
+  PostgreSQL adapters. A new storage-port behavior gets a contract module,
+  never near-identical per-adapter copies; adapter test files keep only
+  genuinely adapter-specific extras (OS-process crash recovery, raw column
+  checks, `inspectThroughput`).
+- Benchmark thresholds (`bench/thresholds.ts`) are local smoke bounds with
+  2-3x headroom, scaled in CI by `QFFECT_BENCH_THRESHOLD_SCALE`
+  (`.github/workflows/bench.yaml` runs the benches weekly and on dispatch).
+  Benches seed state in their `setup` hooks and threshold only the measured
+  operation; iteration counts must stay within the seeded contexts and fail
+  loudly past them. `vitest bench` exits 0 even when iterations throw, so
+  `pnpm bench` gates on the JSON report via `bench/check-bench-results.mjs` —
+  keep that gate wired when touching the bench script.
 
 ## Work Guidance
 
