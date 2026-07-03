@@ -429,6 +429,13 @@ describe('Qffect job priorities (ADR-0023)', () => {
         const drained = yield* storage.claimBatch(claimRequest(now, 'lease-prop-drained', jobIds.length))
         assert.deepStrictEqual(drained, [])
       }).pipe(Effect.provide(QffectStorageMemory)),
+    // The state space is deliberately small — 6 records, 4 settlement
+    // actions, up to 40 steps per run — so each record cycles through
+    // running/queued/terminal several times within one interleaving. 75 runs
+    // (~1,500 settlement transitions) exercises every action from every state
+    // many times over while keeping the unit suite fast; raising numRuns
+    // grows runtime linearly without reaching states this model cannot
+    // produce.
     { fastCheck: { numRuns: 75 } },
   )
 

@@ -354,6 +354,18 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
     }),
   )
 
+  // The worker publishes live events into a suspend-strategy buffer sized at
+  // `concurrency * 2` (worker.ts). Every claimed unit emits its `job.claimed`
+  // event before anything else, so once a consumer stalls, claiming can run
+  // at most `bufferSize` units ahead of the `concurrency` slots already in
+  // flight: `concurrency + concurrency * 2` claimed records total. The due
+  // backlog is sized far above that bound so the buffer — not the backlog —
+  // is what provably stops the claiming.
+  const backpressureConcurrency = 2
+  const backpressureEventBufferSize = backpressureConcurrency * 2
+  const maxClaimedWhileStalled = backpressureConcurrency + backpressureEventBufferSize
+  const backpressureBacklog = 20
+
   it.effect('halts refill within the event buffer when the consumer stops pulling', () =>
     Effect.gen(function* () {
       const counting = makeCountingStorage()
@@ -366,25 +378,26 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         yield* Effect.forEach(
-          Array.from({ length: 20 }, (_, index) => `job-${index}`),
+          Array.from({ length: backpressureBacklog }, (_, index) => `job-${index}`),
           (value) => qffect.enqueue(FastJob, { value }),
         )
 
         const firstEvent = yield* Deferred.make<void>()
-        const consumer = yield* qffect.processJobs({ concurrency: 2, handlers: [FastHandler] }).pipe(
-          Stream.runForEach(() => Deferred.succeed(firstEvent, void 0).pipe(Effect.andThen(Effect.never))),
-          Effect.forkChild,
-        )
+        const consumer = yield* qffect
+          .processJobs({ concurrency: backpressureConcurrency, handlers: [FastHandler] })
+          .pipe(
+            Stream.runForEach(() => Deferred.succeed(firstEvent, void 0).pipe(Effect.andThen(Effect.never))),
+            Effect.forkChild,
+          )
         yield* Deferred.await(firstEvent)
         // Give the worker every chance to keep going: poll-interval wakes
         // change nothing because undelivered events keep the slots held.
         yield* TestClock.adjust(Duration.seconds(10))
 
-        // Two slots in flight plus a small bounded number of units whose live
-        // start events drained into the buffer before it filled: far below the
-        // 20 due records.
-        assert.isAtLeast(counting.claimedRecords(), 2)
-        assert.isAtMost(counting.claimedRecords(), 6)
+        // The in-flight slots plus the units whose live start events drained
+        // into the buffer before it filled: far below the due backlog.
+        assert.isAtLeast(counting.claimedRecords(), backpressureConcurrency)
+        assert.isAtMost(counting.claimedRecords(), maxClaimedWhileStalled)
         yield* Fiber.interrupt(consumer)
       }).pipe(Effect.provide(layer))
     }),
@@ -402,17 +415,17 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
       yield* Effect.gen(function* () {
         const qffect = yield* Qffect
         yield* Effect.forEach(
-          Array.from({ length: 20 }, (_, index) => `job-${index}`),
+          Array.from({ length: backpressureBacklog }, (_, index) => `job-${index}`),
           (value) => qffect.enqueue(FastJob, { value }),
         )
 
         const events = yield* qffect
-          .processJobs({ concurrency: 2, handlers: [FastHandler] })
+          .processJobs({ concurrency: backpressureConcurrency, handlers: [FastHandler] })
           .pipe(Stream.take(3), Stream.runCollect)
         assert.lengthOf(events, 3)
 
         const claimedAtClose = counting.claimedRecords()
-        assert.isAtMost(claimedAtClose, 6)
+        assert.isAtMost(claimedAtClose, maxClaimedWhileStalled)
 
         // The stream is closed: poll-interval wakes claim nothing further.
         yield* TestClock.adjust(Duration.seconds(10))

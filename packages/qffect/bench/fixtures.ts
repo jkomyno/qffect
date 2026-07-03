@@ -132,6 +132,14 @@ export const runBatchWorkerScenario = (options: {
   readonly batchSize: number
 }): Promise<void> => runWorkerScenario(options)
 
+// Every job that settles successfully emits exactly three worker events —
+// job.claimed, job.started, and job.completed — so a run over `count` no-op
+// jobs produces exactly `count * eventsPerCompletedJob` events. Taking that
+// many drains the stream at the moment the last job settles; a runtime change
+// to the per-job event sequence must update this constant or the benches
+// hang/stop early and fail their thresholds.
+const eventsPerCompletedJob = 3
+
 const runWorkerScenario = (options: {
   readonly count: number
   readonly concurrency: number
@@ -161,7 +169,7 @@ const runWorkerScenario = (options: {
       yield* qffect.enqueueAll(WorkerJob, entries)
       yield* qffect
         .processJobs({ concurrency: options.concurrency, handlers: [handler] })
-        .pipe(Stream.take(options.count * 3), Stream.runDrain)
+        .pipe(Stream.take(options.count * eventsPerCompletedJob), Stream.runDrain)
     }).pipe(Effect.provide(layer)),
   )
 }
