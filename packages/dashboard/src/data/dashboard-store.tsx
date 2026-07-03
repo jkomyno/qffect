@@ -1,16 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createCollection, localOnlyCollectionOptions } from '@tanstack/react-db'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useServerFn } from '@tanstack/react-start'
-import { replaceCollectionRows, type LocalDashboardCollection } from './collection-sync'
-import type {
-  DashboardControlResult,
-  DashboardFailureGroup,
-  DashboardJobSummary,
-  DashboardOpsStatus,
-  DashboardQueueGroup,
-  DashboardSnapshot,
-  DashboardWorkerSummary,
-} from '../domain'
+import type { DashboardControlResult, DashboardOpsStatus, DashboardSnapshot } from '../domain'
 import {
   deleteDashboardTerminalJob,
   enqueueDashboardBurst,
@@ -25,111 +15,42 @@ import {
   startDashboardLongRunningJob,
 } from '../server/functions'
 
-interface DashboardMetaRow {
-  readonly id: 'snapshot'
-  readonly inspectedAt: string
-  readonly totals: DashboardSnapshot['totals']
-  readonly pausedQueues: readonly string[]
-  readonly throughput: DashboardSnapshot['throughput']
-  readonly ops: DashboardOpsStatus
+export interface DashboardSnapshotStore {
+  readonly get: () => DashboardSnapshot | undefined
+  readonly subscribe: (listener: () => void) => () => void
+  /** Applies `next` only if strictly newer; returns whether it was applied. */
+  readonly apply: (next: DashboardSnapshot) => boolean
 }
 
-const dashboardMetaCollection = createCollection(
-  localOnlyCollectionOptions<DashboardMetaRow, string>({
-    id: 'qffect-dashboard-meta',
-    getKey: (row) => row.id,
-  }),
-)
-
-const dashboardQueueCollection = createCollection(
-  localOnlyCollectionOptions<DashboardQueueGroup, string>({
-    id: 'qffect-dashboard-queues',
-    getKey: (row) => row.id,
-  }),
-)
-
-const dashboardJobCollection = createCollection(
-  localOnlyCollectionOptions<DashboardJobSummary, string>({
-    id: 'qffect-dashboard-jobs',
-    getKey: (row) => row.jobId,
-  }),
-)
-
-const dashboardFailureCollection = createCollection(
-  localOnlyCollectionOptions<DashboardFailureGroup, string>({
-    id: 'qffect-dashboard-failures',
-    getKey: (row) => row.id,
-  }),
-)
-
-const dashboardWorkerCollection = createCollection(
-  localOnlyCollectionOptions<DashboardWorkerSummary, string>({
-    id: 'qffect-dashboard-workers',
-    getKey: (row) => row.workerId,
-  }),
-)
-
-const metaFromSnapshot = (snapshot: DashboardSnapshot): DashboardMetaRow => ({
-  id: 'snapshot',
-  inspectedAt: snapshot.inspectedAt,
-  totals: snapshot.totals,
-  pausedQueues: snapshot.pausedQueues,
-  throughput: snapshot.throughput,
-  ops: snapshot.ops,
-})
-
-const useCollectionRows = <T extends object, TKey extends string | number>(
-  collection: LocalDashboardCollection<T, TKey>,
-  fallbackRows: readonly T[],
-): readonly T[] => {
-  const [rows, setRows] = useState<readonly T[]>(fallbackRows)
-
-  useEffect(() => {
-    setRows(collection.toArray)
-    const subscription = collection.subscribeChanges(
-      () => {
-        setRows(collection.toArray)
-      },
-      { includeInitialState: true },
-    )
-    return () => subscription.unsubscribe()
-  }, [collection, fallbackRows])
-
-  return rows
-}
-
-export const applyDashboardSnapshot = (snapshot: DashboardSnapshot): void => {
-  replaceCollectionRows(dashboardMetaCollection, [metaFromSnapshot(snapshot)], (row) => row.id)
-  replaceCollectionRows(dashboardQueueCollection, snapshot.queueGroups, (row) => row.id)
-  replaceCollectionRows(dashboardJobCollection, snapshot.jobs, (row) => row.jobId)
-  replaceCollectionRows(dashboardFailureCollection, snapshot.failureGroups, (row) => row.id)
-  replaceCollectionRows(dashboardWorkerCollection, snapshot.workers, (row) => row.workerId)
-}
-
-const snapshotFromCollections = (
-  fallback: DashboardSnapshot,
-  meta: DashboardMetaRow | undefined,
-  queueGroups: readonly DashboardQueueGroup[] | undefined,
-  jobs: readonly DashboardJobSummary[] | undefined,
-  failureGroups: readonly DashboardFailureGroup[] | undefined,
-  workers: readonly DashboardWorkerSummary[] | undefined,
-): DashboardSnapshot => {
-  if (meta === undefined) {
-    return fallback
-  }
+export const createDashboardSnapshotStore = (): DashboardSnapshotStore => {
+  let current: DashboardSnapshot | undefined
+  const listeners = new Set<() => void>()
 
   return {
-    inspectedAt: meta.inspectedAt,
-    totals: meta.totals,
-    pausedQueues: meta.pausedQueues,
-    queueGroups: queueGroups ?? fallback.queueGroups,
-    jobs: jobs ?? fallback.jobs,
-    failureGroups: failureGroups ?? fallback.failureGroups,
-    workers: workers ?? fallback.workers,
-    throughput: meta.throughput,
-    ops: meta.ops,
+    get: () => current,
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    apply: (next) => {
+      if (current !== undefined && !(Date.parse(next.inspectedAt) > Date.parse(current.inspectedAt))) {
+        return false
+      }
+
+      current = next
+      for (const listener of listeners) {
+        listener()
+      }
+      return true
+    },
   }
 }
+
+const dashboardSnapshotStore = createDashboardSnapshotStore()
+
+export const applyDashboardSnapshot = (snapshot: DashboardSnapshot): boolean => dashboardSnapshotStore.apply(snapshot)
 
 export interface DashboardSnapshotState {
   readonly snapshot: DashboardSnapshot
@@ -140,46 +61,33 @@ export interface DashboardSnapshotState {
 
 export const useDashboardSnapshot = (initialSnapshot: DashboardSnapshot): DashboardSnapshotState => {
   const getSnapshot = useServerFn(getDashboardSnapshot)
-  const [fallbackSnapshot, setFallbackSnapshot] = useState(initialSnapshot)
+  const storedSnapshot = useSyncExternalStore(
+    dashboardSnapshotStore.subscribe,
+    dashboardSnapshotStore.get,
+    dashboardSnapshotStore.get,
+  )
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | undefined>()
-  const refreshSequence = useRef(0)
-  const pendingRefreshes = useRef(0)
+  const inFlightRefreshes = useRef(0)
 
   useEffect(() => {
     applyDashboardSnapshot(initialSnapshot)
-    setFallbackSnapshot(initialSnapshot)
   }, [initialSnapshot])
 
-  const metaRows = useCollectionRows(dashboardMetaCollection, [metaFromSnapshot(fallbackSnapshot)])
-  const queueRows = useCollectionRows(dashboardQueueCollection, fallbackSnapshot.queueGroups)
-  const jobRows = useCollectionRows(dashboardJobCollection, fallbackSnapshot.jobs)
-  const failureRows = useCollectionRows(dashboardFailureCollection, fallbackSnapshot.failureGroups)
-  const workerRows = useCollectionRows(dashboardWorkerCollection, fallbackSnapshot.workers)
-
-  const snapshot = useMemo(
-    () => snapshotFromCollections(fallbackSnapshot, metaRows[0], queueRows, jobRows, failureRows, workerRows),
-    [failureRows, fallbackSnapshot, jobRows, metaRows, queueRows, workerRows],
-  )
+  const snapshot = storedSnapshot ?? initialSnapshot
 
   const refresh = useCallback(async () => {
-    const sequence = (refreshSequence.current += 1)
-    pendingRefreshes.current += 1
+    inFlightRefreshes.current += 1
     setRefreshing(true)
     setError(undefined)
     try {
       const next = await getSnapshot()
-      if (sequence === refreshSequence.current) {
-        applyDashboardSnapshot(next)
-        setFallbackSnapshot(next)
-      }
+      applyDashboardSnapshot(next)
     } catch (cause) {
-      if (sequence === refreshSequence.current) {
-        setError(cause instanceof Error ? cause.message : 'Refresh failed')
-      }
+      setError(cause instanceof Error ? cause.message : 'Refresh failed')
     } finally {
-      pendingRefreshes.current -= 1
-      if (pendingRefreshes.current === 0 || sequence === refreshSequence.current) {
+      inFlightRefreshes.current -= 1
+      if (inFlightRefreshes.current === 0) {
         setRefreshing(false)
       }
     }

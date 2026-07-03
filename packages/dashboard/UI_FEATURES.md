@@ -40,7 +40,8 @@
 - [x] Workers page inferred from running jobs, showing worker ids, active jobs,
       expired claims, heartbeat age, and progress.
 - [x] Postgres/Ops page with schema status, qffect migration versions, retention
-      status, and last prune result.
+      status, jobs-in-flight count when worker liveness is not observable, and
+      last prune result.
 
 ## Controls
 

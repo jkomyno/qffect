@@ -25,23 +25,36 @@ describe('isDashboardReadOnly', () => {
     expect(isDashboardReadOnly()).toBe(true)
   })
 
-  it('reads the QFFECT_DASHBOARD_READONLY flag', () => {
+  it('lets QFFECT_DASHBOARD_READONLY force demo mode read-only', () => {
     clearEnv()
     vi.stubEnv('QFFECT_DASHBOARD_READONLY', 'true')
     expect(isDashboardReadOnly()).toBe(true)
   })
 
-  it('lets postgres mode explicitly opt into mutating controls', () => {
+  it('treats QFFECT_DASHBOARD_READONLY=false as a demo no-op', () => {
     clearEnv()
-    vi.stubEnv('QFFECT_DASHBOARD_SOURCE', 'postgres')
     vi.stubEnv('QFFECT_DASHBOARD_READONLY', 'false')
     expect(isDashboardReadOnly()).toBe(false)
   })
 
-  it('falls back to the VITE_ prefixed flag', () => {
+  it('postgres mode ignores attempts to disable read-only', () => {
+    clearEnv()
+    vi.stubEnv('QFFECT_DASHBOARD_SOURCE', 'postgres')
+    vi.stubEnv('QFFECT_DASHBOARD_READONLY', 'false')
+    expect(isDashboardReadOnly()).toBe(true)
+  })
+
+  it('ignores VITE_QFFECT_DASHBOARD_READONLY=false in postgres mode', () => {
+    clearEnv()
+    vi.stubEnv('QFFECT_DASHBOARD_SOURCE', 'postgres')
+    vi.stubEnv('VITE_QFFECT_DASHBOARD_READONLY', 'false')
+    expect(isDashboardReadOnly()).toBe(true)
+  })
+
+  it('ignores VITE_QFFECT_DASHBOARD_READONLY=true in demo mode', () => {
     clearEnv()
     vi.stubEnv('VITE_QFFECT_DASHBOARD_READONLY', 'true')
-    expect(isDashboardReadOnly()).toBe(true)
+    expect(isDashboardReadOnly()).toBe(false)
   })
 })
 

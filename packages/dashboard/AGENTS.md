@@ -11,19 +11,31 @@ tree when intentionally refreshed.
 
 This guidance owns `packages/dashboard/src/**`,
 `packages/dashboard/__tests__/**`, `packages/dashboard/package.json`, package
-TypeScript and Vite configs, `packages/dashboard/UI_FEATURES.md`, and generated
-dashboard build artifacts when intentionally refreshed.
+TypeScript and Vite configs, `packages/dashboard/README.md`,
+`packages/dashboard/UI_FEATURES.md`, and generated dashboard build artifacts
+when intentionally refreshed.
 
 ## Local Contracts
 
 - Keep dashboard data contracts qffect-owned and serializable. The UI must not
   depend on Drizzle rows, query builders, migration internals, or private
   PostgreSQL table details.
+- Keep client-side dashboard snapshots monotonic by `inspectedAt`. Snapshot
+  writers must go through `applyDashboardSnapshot` / the dashboard snapshot
+  store so older poll, loader, or control results cannot overwrite newer UI
+  state.
 - Treat queue pause as admission control, matching ADR-0028: pause and resume
   affect future claims only; running work continues to heartbeat and settle.
 - Prefer read-only surfaces by default. Mutating controls must be explicit,
   reversible when the underlying qffect contract allows it, and visibly pending
   while the server confirms them.
+- PostgreSQL source mode is unconditionally server-side read-only for v1.
+  `QFFECT_DASHBOARD_READONLY` may only force demo mode read-only; client-bundle
+  `VITE_` variables must never arm server-side writes.
+- Do not infer PostgreSQL worker-process liveness from running jobs. PostgreSQL
+  mode can observe jobs in flight, leases, and heartbeats for running jobs, but
+  it has no idle-worker registry; omit unknown liveness fields instead of
+  presenting guesses as facts.
 - Scope mutating controls to the page that owns their target: pause/resume with
   the queues they affect, replay/delete on job detail, retention and the
   demo/stress harness on the Postgres Ops page. Keep overview, jobs list,
@@ -46,8 +58,10 @@ dashboard build artifacts when intentionally refreshed.
 - Before changing UI scope, update `UI_FEATURES.md` so implementation and
   verification stay tied to an explicit checklist.
 - Use TanStack Start for the app shell, route loaders, server functions, and
-  server routes. Use TanStack DB for client-side live dashboard state when it
-  materially simplifies joins, filtering, or optimistic/pending views.
+  server routes. Client-side live dashboard state is one `DashboardSnapshot` in
+  the plain snapshot store in `src/data/dashboard-store.tsx`; do not reintroduce
+  a client database layer unless the UI gains live queries, joins, or optimistic
+  mutations that materially need one.
 - Use public qffect APIs and package-owned DTOs. If the dashboard needs a new
   qffect operation, add it through the qffect package instead of reaching into
   adapter internals from UI code.

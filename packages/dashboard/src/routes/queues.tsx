@@ -54,6 +54,7 @@ function QueuesPage() {
                     className="icon-button"
                     type="button"
                     disabled={controls.readOnly || !controls.capabilities.pauseResume || controls.pending !== undefined}
+                    aria-label={paused ? `Resume ${queueName}` : `Pause ${queueName}`}
                     title={paused ? `Resume ${queueName}` : `Pause ${queueName}`}
                     onClick={() => void (paused ? controls.resumeQueue(queueName) : controls.pauseQueue(queueName))}
                   >

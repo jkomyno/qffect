@@ -47,8 +47,14 @@ function OpsPage() {
             </strong>
           </div>
           <div className="metric">
-            <span>Workers</span>
-            <strong>{snapshot.ops.workerRunning ? 'running' : 'stopped'}</strong>
+            <span>{snapshot.ops.workerRunning === undefined ? 'Jobs in flight' : 'Workers'}</span>
+            <strong>
+              {snapshot.ops.workerRunning === undefined
+                ? formatCount(snapshot.totals.running)
+                : snapshot.ops.workerRunning
+                  ? 'running'
+                  : 'stopped'}
+            </strong>
           </div>
         </section>
 

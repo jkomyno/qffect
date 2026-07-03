@@ -31,7 +31,7 @@ describe('dashboard source policy', () => {
     expect(after.ops.capabilities.pauseResume).toBe(false)
   })
 
-  it('maps PostgreSQL snapshots without marking workers running for queued-only records', () => {
+  it('maps PostgreSQL snapshots without reporting worker liveness for queued-only records', () => {
     const fixed = DateTime.makeUnsafe('2026-06-15T00:00:00.000Z')
     const queueSnapshot = makeQueueSnapshot(fixed, [
       {
@@ -66,7 +66,7 @@ describe('dashboard source policy', () => {
       },
     })
 
-    expect(snapshot.ops.workerRunning).toBe(false)
+    expect(snapshot.ops.workerRunning).toBeUndefined()
     expect(snapshot.jobs).toHaveLength(1)
     expect(snapshot.jobs[0]?.payloadPreview).toBe('{"to":"ada@example.com"}')
   })
@@ -126,6 +126,7 @@ describe('dashboard source policy', () => {
     expect(snapshot.ops.schemaStatus).toBe('warning')
     expect(snapshot.ops.migrationVersion).toBe(7)
     expect(snapshot.ops.latestKnownMigrationVersion).toBe(8)
+    expect(snapshot.ops.workerRunning).toBeUndefined()
     expect(snapshot.ops.capabilities.pauseResume).toBe(false)
     expect(snapshot.ops.notes).toContain('PostgreSQL schema is behind this qffect release.')
   })
@@ -153,8 +154,10 @@ describe('dashboard source policy', () => {
     expect(runnerCalls).not.toHaveBeenCalled()
   })
 
-  it('defaults Postgres controls to read-only until the server opts into writes', async () => {
+  it('keeps Postgres controls read-only regardless of env opt-out attempts', async () => {
     vi.stubEnv('QFFECT_DASHBOARD_SOURCE', 'postgres')
+    vi.stubEnv('QFFECT_DASHBOARD_READONLY', 'false')
+    vi.stubEnv('VITE_QFFECT_DASHBOARD_READONLY', 'false')
     const snapshot = readOnlyFixture()
     const runnerCalls = vi.fn<() => void>()
     const runner = <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient>): Promise<A> => {
@@ -176,8 +179,8 @@ describe('dashboard source policy', () => {
   })
 
   it('wires Postgres pause, resume, replay, delete, and prune controls through the dashboard source boundary', async () => {
-    vi.stubEnv('QFFECT_DASHBOARD_SOURCE', 'postgres')
-    vi.stubEnv('QFFECT_DASHBOARD_READONLY', 'false')
+    // Leave env in demo mode to open the server-side guard; postgres mode can
+    // never write, and this test exercises postgres control plumbing directly.
     const snapshot = postgresFixture()
     const source = makePostgresSourceForTest(
       runWithFixtureEffects(snapshot),
@@ -207,6 +210,26 @@ describe('dashboard source policy', () => {
     expect(pruned.ok).toBe(true)
     expect(pruned.message).toContain('Pruned 2 completed and 3 failed records')
     expect(pruned.snapshot).toBe(snapshot)
+  })
+
+  it('rejects unknown Postgres queue pause and resume controls without throwing', async () => {
+    const snapshot = postgresFixture()
+    const source = makePostgresSourceForTest(
+      runWithFixtureEffects(snapshot),
+      async () => snapshot,
+      fixtureAdminEffects,
+      () => Effect.succeed(snapshot),
+    )
+
+    const paused = await source.pauseQueue('missing')
+    const resumed = await source.resumeQueue('missing')
+
+    expect(paused.ok).toBe(false)
+    expect(paused.message).toContain('is not known')
+    expect(paused.snapshot).toBe(snapshot)
+    expect(resumed.ok).toBe(false)
+    expect(resumed.message).toContain('is not known')
+    expect(resumed.snapshot).toBe(snapshot)
   })
 })
 

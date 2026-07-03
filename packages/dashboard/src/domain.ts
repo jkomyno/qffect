@@ -108,7 +108,11 @@ export interface DashboardOpsStatus {
   readonly schemaStatus: 'ok' | 'warning' | 'unknown'
   readonly migrationVersion: number
   readonly latestKnownMigrationVersion: number
-  readonly workerRunning: boolean
+  /**
+   * Demo worker-harness toggle state; absent when the source cannot observe
+   * worker processes, such as PostgreSQL mode.
+   */
+  readonly workerRunning?: boolean
   readonly capabilities: DashboardControlCapabilities
   readonly lastPrune?: {
     readonly completed: number

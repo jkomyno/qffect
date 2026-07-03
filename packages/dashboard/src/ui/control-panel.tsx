@@ -3,11 +3,8 @@ import { ArchiveX, PauseCircle, PlayCircle, Plus, RotateCcw, ShieldCheck, Siren,
 import type { DashboardControls } from '../data/dashboard-store'
 import type { DashboardJobSummary, DashboardOpsStatus } from '../domain'
 
-export const isControlDisabled = (
-  controls: Pick<DashboardControls, 'pending' | 'readOnly'>,
-  _key: string,
-  enabled = true,
-): boolean => !enabled || controls.readOnly || controls.pending !== undefined
+export const isControlDisabled = (controls: Pick<DashboardControls, 'pending' | 'readOnly'>, enabled = true): boolean =>
+  !enabled || controls.readOnly || controls.pending !== undefined
 
 function ControlStatus({ controls }: { readonly controls: Pick<DashboardControls, 'pending' | 'readOnly'> }) {
   if (controls.readOnly) {
@@ -90,7 +87,7 @@ export function JobControls({
         <button
           className="button"
           type="button"
-          disabled={!terminal || isControlDisabled(controls, `replay:${job.jobId}`, controls.capabilities.replay)}
+          disabled={!terminal || isControlDisabled(controls, controls.capabilities.replay)}
           title="Replay as a new queued job"
           onClick={() => void controls.replayJob(job.jobId)}
         >
@@ -103,9 +100,7 @@ export function JobControls({
           prompt={`Delete terminal job ${job.jobId}?`}
           confirmLabel="Confirm delete"
           title="Delete this terminal record"
-          disabled={
-            !terminal || isControlDisabled(controls, `delete:${job.jobId}`, controls.capabilities.deleteTerminal)
-          }
+          disabled={!terminal || isControlDisabled(controls, controls.capabilities.deleteTerminal)}
           onConfirm={() => void controls.deleteTerminalJob(job.jobId)}
         />
       </div>
@@ -126,6 +121,8 @@ export function OpsControls({
   readonly controls: DashboardControls
   readonly ops: DashboardOpsStatus
 }) {
+  const workersRunning = ops.workerRunning === true
+
   return (
     <div className="panel control-panel">
       <div className="panel-header">
@@ -139,7 +136,7 @@ export function OpsControls({
           <button
             className="button"
             type="button"
-            disabled={isControlDisabled(controls, 'prune', controls.capabilities.prune)}
+            disabled={isControlDisabled(controls, controls.capabilities.prune)}
             title="Prune terminal records per the retention policy"
             onClick={() => void controls.pruneTerminalRecords()}
           >
@@ -155,7 +152,7 @@ export function OpsControls({
           <button
             className="button"
             type="button"
-            disabled={isControlDisabled(controls, 'burst:all', controls.capabilities.enqueueBurst)}
+            disabled={isControlDisabled(controls, controls.capabilities.enqueueBurst)}
             title="Enqueue a demo burst"
             onClick={() => void controls.enqueueBurst()}
           >
@@ -165,7 +162,7 @@ export function OpsControls({
           <button
             className="button"
             type="button"
-            disabled={isControlDisabled(controls, 'inject-failures', controls.capabilities.injectFailures)}
+            disabled={isControlDisabled(controls, controls.capabilities.injectFailures)}
             title="Inject demo failures"
             onClick={() => void controls.injectFailures()}
           >
@@ -175,7 +172,7 @@ export function OpsControls({
           <button
             className="button"
             type="button"
-            disabled={isControlDisabled(controls, 'long-running', controls.capabilities.longRunningJob)}
+            disabled={isControlDisabled(controls, controls.capabilities.longRunningJob)}
             title="Start a long-running demo job"
             onClick={() => void controls.startLongRunningJob()}
           >
@@ -185,16 +182,12 @@ export function OpsControls({
           <button
             className="button"
             type="button"
-            disabled={isControlDisabled(
-              controls,
-              `worker:${ops.workerRunning ? 'stop' : 'start'}`,
-              controls.capabilities.workerToggle,
-            )}
-            title={ops.workerRunning ? 'Stop demo workers' : 'Start demo workers'}
-            onClick={() => void controls.setWorkerRunning(!ops.workerRunning)}
+            disabled={isControlDisabled(controls, controls.capabilities.workerToggle)}
+            title={workersRunning ? 'Stop demo workers' : 'Start demo workers'}
+            onClick={() => void controls.setWorkerRunning(!workersRunning)}
           >
-            {ops.workerRunning ? <PauseCircle aria-hidden="true" /> : <PlayCircle aria-hidden="true" />}
-            {ops.workerRunning ? 'Stop workers' : 'Start workers'}
+            {workersRunning ? <PauseCircle aria-hidden="true" /> : <PlayCircle aria-hidden="true" />}
+            {workersRunning ? 'Stop workers' : 'Start workers'}
           </button>
           <ConfirmButton
             label="Reset"
@@ -202,7 +195,7 @@ export function OpsControls({
             prompt="Reset all dashboard demo data?"
             confirmLabel="Confirm reset"
             title="Reset demo data"
-            disabled={isControlDisabled(controls, 'reset', controls.capabilities.reset)}
+            disabled={isControlDisabled(controls, controls.capabilities.reset)}
             onConfirm={() => void controls.resetDemoData()}
           />
         </div>

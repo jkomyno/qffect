@@ -30,11 +30,6 @@
   "engines": {
     "node": ">=24"
   },
-  "files": [
-    "build",
-    "src",
-    "UI_FEATURES.md"
-  ],
   "scripts": {
     "clean": "rimraf .output .vinxi build .turbo",
     "dev": "vite dev --host localhost",
@@ -44,7 +39,6 @@
   },
   "dependencies": {
     "@effect/sql-pg": "catalog:",
-    "@tanstack/react-db": "catalog:",
     "@tanstack/react-router": "catalog:",
     "@tanstack/react-start": "catalog:",
     "@tanstack/react-table": "catalog:",
