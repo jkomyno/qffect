@@ -29,6 +29,7 @@ permissions:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17-alpine
