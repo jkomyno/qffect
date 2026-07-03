@@ -9,9 +9,6 @@
     "check:exports": {
       "dependsOn": ["^build"]
     },
-    "app#watch": {
-      "dependsOn": ["^build"]
-    },
     "typecheck": {
       "dependsOn": ["^typecheck"]
     },

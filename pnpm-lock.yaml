@@ -113,13 +113,6 @@ overrides:
 importers:
 
   .:
-    dependencies:
-      drizzle-orm:
-        specifier: 'catalog:'
-        version: 1.0.0-rc.4-5d5b77c(@effect/sql-pg@4.0.0-beta.78(effect@4.0.0-beta.78))(effect@4.0.0-beta.78)(pg@8.21.0)(zod@4.4.3)
-      effect:
-        specifier: 'catalog:'
-        version: 4.0.0-beta.78
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
