@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, lte, sql, type SQL } from 'drizzle-orm'
 import type * as Pg from '@effect/sql-pg/PgClient'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import { DateTime, Effect, Schema } from 'effect'
@@ -42,6 +42,7 @@ export interface QffectPostgresInspectThroughputOptions {
 }
 
 export interface QffectPostgresThroughput {
+  /** Counts are returned as JavaScript safe integers; oversized counts fail instead of truncating. */
   readonly windowSeconds: number
   readonly completed: number
   readonly failed: number
@@ -195,10 +196,30 @@ const boundedWindowSeconds = (windowSeconds: number | undefined): number => {
   if (windowSeconds === undefined) {
     return defaultThroughputWindowSeconds
   }
-  if (!Number.isInteger(windowSeconds) || windowSeconds < 1 || windowSeconds > 86_400) {
+  if (!Number.isFinite(windowSeconds)) {
     return defaultThroughputWindowSeconds
   }
-  return windowSeconds
+  return Math.min(Math.max(Math.trunc(windowSeconds), 1), 86_400)
+}
+
+const maxSafeCount = BigInt(Number.MAX_SAFE_INTEGER)
+
+const countTextToNumber = (value: string | undefined, operation: string): Effect.Effect<number, QffectStorageError> => {
+  const text = value ?? '0'
+  if (!/^\d+$/.test(text)) {
+    return Effect.fail(toStorageError(operation, text))
+  }
+  const count = BigInt(text)
+  if (count > maxSafeCount) {
+    return Effect.fail(
+      new QffectStorageError({
+        cause: new RangeError(`${operation} returned ${text}, which exceeds Number.MAX_SAFE_INTEGER`),
+        operation,
+        message: `PostgreSQL storage operation failed: ${operation} count exceeds the JavaScript safe integer range`,
+      }),
+    )
+  }
+  return Effect.succeed(Number(count))
 }
 
 const terminalState = (state: StoredJobState): state is 'completed' | 'failed' =>
@@ -226,15 +247,17 @@ export const inspectThroughput = Effect.fn('QffectStoragePostgres.inspectThrough
   const now = options.now ?? (yield* DateTime.now)
   const windowSeconds = boundedWindowSeconds(options.windowSeconds)
   const cutoff = new Date(DateTime.toEpochMillis(now) - windowSeconds * 1_000)
+  const nowDate = DateTime.toDateUtc(now)
 
   // Two single-state range counts so each uses its partial settle-timestamp
-  // index (qffect_jobs_completed_retention_idx / _failed_retention_idx). `::int`
-  // returns a JS number rather than a bigint string.
+  // index (qffect_jobs_completed_retention_idx / _failed_retention_idx). The
+  // database count stays exact as text, then is range-checked before returning a
+  // JavaScript number.
   const countSettled = (state: 'completed' | 'failed', column: typeof qffectJobs.completedAt, operation: string) =>
     db
-      .select({ value: sql<number>`count(*)::int` })
+      .select({ value: sql<string>`count(*)::text` })
       .from(qffectJobs)
-      .where(and(eq(qffectJobs.state, state), gt(column, cutoff)))
+      .where(and(eq(qffectJobs.state, state), gt(column, cutoff), lte(column, nowDate)))
       .pipe(catchStorageError(operation))
 
   const [completed, failed] = yield* Effect.all([
@@ -244,8 +267,8 @@ export const inspectThroughput = Effect.fn('QffectStoragePostgres.inspectThrough
 
   return {
     windowSeconds,
-    completed: completed[0]?.value ?? 0,
-    failed: failed[0]?.value ?? 0,
+    completed: yield* countTextToNumber(completed[0]?.value, 'inspect throughput completed count'),
+    failed: yield* countTextToNumber(failed[0]?.value, 'inspect throughput failed count'),
   }
 })
 

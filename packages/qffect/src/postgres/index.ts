@@ -145,8 +145,9 @@ export const QffectStoragePostgres = {
   inspectSchemaStatus,
   /**
    * Counts jobs that reached a terminal state within a trailing window, for
-   * throughput readouts. Exact at any volume and served by the partial settle
-   * timestamp indexes. Requires a `PgClient` (`@effect/sql-pg`).
+   * throughput readouts. Uses exact database counts served by the partial settle
+   * timestamp indexes, then returns safe JavaScript integers. Requires a
+   * `PgClient` (`@effect/sql-pg`).
    */
   inspectThroughput,
   /**

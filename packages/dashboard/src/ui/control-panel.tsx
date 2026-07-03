@@ -5,9 +5,9 @@ import type { DashboardJobSummary, DashboardOpsStatus } from '../domain'
 
 export const isControlDisabled = (
   controls: Pick<DashboardControls, 'pending' | 'readOnly'>,
-  key: string,
+  _key: string,
   enabled = true,
-): boolean => !enabled || controls.readOnly || (controls.pending !== undefined && controls.pending !== key)
+): boolean => !enabled || controls.readOnly || controls.pending !== undefined
 
 function ControlStatus({ controls }: { readonly controls: Pick<DashboardControls, 'pending' | 'readOnly'> }) {
   if (controls.readOnly) {

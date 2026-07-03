@@ -50,10 +50,13 @@ const booleanField = (data: unknown, field: string): boolean => {
 // Cheap, DB-free status for the app shell: which source the server is wired to
 // and whether it is read-only. Lets the sidebar tell the truth about whether the
 // dashboard is reading the demo data or a real Postgres source.
-export const getDashboardStatus = createServerFn({ method: 'GET' }).handler(() => ({
-  mode: dashboardSourceMode(),
-  readOnly: isDashboardReadOnly(),
-}))
+export const getDashboardStatus = createServerFn({ method: 'GET' }).handler(() => {
+  const mode = dashboardSourceMode()
+  return {
+    mode,
+    readOnly: isDashboardReadOnly(mode),
+  }
+})
 
 export const getDashboardSnapshot = createServerFn({ method: 'GET' }).handler(() => dashboardSource().readSnapshot())
 

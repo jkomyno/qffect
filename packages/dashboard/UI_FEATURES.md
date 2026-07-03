@@ -22,9 +22,9 @@
       throughput readout (completed/s and failed/s over a trailing window).
 - [x] Sidebar source indicator showing whether the server reads the built-in
       demo data or a Postgres source, plus a read-only badge.
-- [x] Throughput is an exact aggregate in Postgres mode
-      (`QffectStoragePostgres.inspectThroughput`); the demo source derives it from
-      its own simulated settlements.
+- [x] Throughput is an exact Postgres aggregate returned as safe JavaScript
+      counts (`QffectStoragePostgres.inspectThroughput`); the demo source
+      derives it from its own simulated settlements.
 - [x] Queues page grouped by queue and job name with paused state, next run
       time, oldest queued time, running jobs, active/expired lease split, and
       queue pressure.
@@ -54,7 +54,8 @@
       state checks.
 - [x] Run-retention-prune-now control with returned deleted counts; PostgreSQL
       mode runs qffect retention pruning so configured policy is honored.
-- [x] Read-only mode that hides or disables all mutating controls.
+- [x] Demo mode is mutable by default, while PostgreSQL mode defaults to
+      read-only unless the server explicitly opts into mutating controls.
 - [x] Server-side read-only guard so mutating server functions cannot bypass the
       browser UI state.
 - [x] Controls scoped to the page that owns their target: pause/resume on the

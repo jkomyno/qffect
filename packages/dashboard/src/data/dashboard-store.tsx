@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createCollection, localOnlyCollectionOptions } from '@tanstack/react-db'
 import { useServerFn } from '@tanstack/react-start'
 import { replaceCollectionRows, type LocalDashboardCollection } from './collection-sync'
@@ -143,6 +143,8 @@ export const useDashboardSnapshot = (initialSnapshot: DashboardSnapshot): Dashbo
   const [fallbackSnapshot, setFallbackSnapshot] = useState(initialSnapshot)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | undefined>()
+  const refreshSequence = useRef(0)
+  const pendingRefreshes = useRef(0)
 
   useEffect(() => {
     applyDashboardSnapshot(initialSnapshot)
@@ -161,16 +163,25 @@ export const useDashboardSnapshot = (initialSnapshot: DashboardSnapshot): Dashbo
   )
 
   const refresh = useCallback(async () => {
+    const sequence = (refreshSequence.current += 1)
+    pendingRefreshes.current += 1
     setRefreshing(true)
     setError(undefined)
     try {
       const next = await getSnapshot()
-      applyDashboardSnapshot(next)
-      setFallbackSnapshot(next)
+      if (sequence === refreshSequence.current) {
+        applyDashboardSnapshot(next)
+        setFallbackSnapshot(next)
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Refresh failed')
+      if (sequence === refreshSequence.current) {
+        setError(cause instanceof Error ? cause.message : 'Refresh failed')
+      }
     } finally {
-      setRefreshing(false)
+      pendingRefreshes.current -= 1
+      if (pendingRefreshes.current === 0 || sequence === refreshSequence.current) {
+        setRefreshing(false)
+      }
     }
   }, [getSnapshot])
 
@@ -214,6 +225,7 @@ export const useDashboardControls = (ops: DashboardOpsStatus): DashboardControls
   const reset = useServerFn(resetDashboardDemoData)
   const [pending, setPending] = useState<string | undefined>()
   const [message, setMessage] = useState<string | undefined>()
+  const pendingRef = useRef<string | undefined>(undefined)
   const readOnly = ops.readOnly
 
   const run = useCallback(
@@ -222,6 +234,9 @@ export const useDashboardControls = (ops: DashboardOpsStatus): DashboardControls
       enabled: boolean,
       action: () => Promise<DashboardControlResult>,
     ): Promise<DashboardControlResult | undefined> => {
+      if (pendingRef.current !== undefined) {
+        return undefined
+      }
       if (!enabled) {
         setMessage(
           readOnly ? 'Dashboard is running in read-only mode.' : 'This control is not available for this source.',
@@ -229,6 +244,7 @@ export const useDashboardControls = (ops: DashboardOpsStatus): DashboardControls
         return undefined
       }
 
+      pendingRef.current = pendingKey
       setPending(pendingKey)
       try {
         const result = await action()
@@ -239,6 +255,7 @@ export const useDashboardControls = (ops: DashboardOpsStatus): DashboardControls
         setMessage(cause instanceof Error ? cause.message : 'Control action failed.')
         return undefined
       } finally {
+        pendingRef.current = undefined
         setPending(undefined)
       }
     },

@@ -96,7 +96,7 @@ function AppShell() {
             </span>
           )}
           {status.readOnly ? (
-            <span className="status-pill warning" title="Mutating controls are disabled by QFFECT_DASHBOARD_READONLY.">
+            <span className="status-pill warning" title="Mutating controls are disabled by dashboard read-only policy.">
               <ShieldCheck aria-hidden="true" />
               Read-only
             </span>

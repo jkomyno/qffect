@@ -127,7 +127,7 @@ const disabledCapabilities: DashboardControlCapabilities = {
 const withReadOnly = (capabilities: DashboardControlCapabilities, readOnly: boolean): DashboardControlCapabilities =>
   readOnly ? disabledCapabilities : capabilities
 
-const serverReadOnly = (): boolean => isDashboardReadOnly()
+const serverReadOnly = (): boolean => isDashboardReadOnly(sourceMode())
 
 const sourceMode = (): 'demo' | 'postgres' => dashboardSourceMode()
 
@@ -303,6 +303,7 @@ export const snapshotFromQueueSnapshot = (
     readonly readOnly: boolean
     readonly prune?: PruneStorageResult
     readonly jobs: readonly QffectPostgresInspectedJob[]
+    readonly jobsTruncated?: boolean
     readonly schema: QffectPostgresSchemaStatus
     readonly throughput?: DashboardThroughput
   },
@@ -362,6 +363,11 @@ export const snapshotFromQueueSnapshot = (
       'PostgreSQL mode reads qffect-owned queue snapshots through the public storage service.',
       'Pause and resume use the Qffect queue-control runtime path; running jobs continue to settle.',
       'Retained job rows, replay, terminal deletion, and schema status are read through qffect/postgres admin effects.',
+      ...(options.jobsTruncated === true
+        ? [
+            'Retained job, failure, and worker lists show the newest 5,000 retained rows; aggregate queue totals stay complete.',
+          ]
+        : []),
       ...(options.schema.message === undefined ? [] : [options.schema.message]),
     ],
   }
@@ -506,16 +512,19 @@ const readPostgresStorageSnapshotEffect = (
   Effect.gen(function* () {
     const storage = yield* QffectStorage
     const now = yield* DateTime.now
+    const jobPreviewLimit = 5_000
     const [snapshot, jobs, throughput] = yield* Effect.all([
       storage.inspectQueues({ now }),
-      QffectStoragePostgres.inspectJobs({ limit: 5_000 }),
+      QffectStoragePostgres.inspectJobs({ limit: jobPreviewLimit + 1 }),
       QffectStoragePostgres.inspectThroughput({ now }),
     ])
+    const jobsTruncated = jobs.length > jobPreviewLimit
     return snapshotFromQueueSnapshot(snapshot, {
       mode: 'postgres',
       readOnly: serverReadOnly(),
       prune,
-      jobs,
+      jobs: jobs.slice(0, jobPreviewLimit),
+      jobsTruncated,
       schema,
       throughput: throughputFromPostgres(throughput),
     })

@@ -38,16 +38,10 @@ const databaseUrlPresent: Config.Config<Option.Option<string>> = Config.string('
   Config.option,
 )
 
-// Read-only when either the server flag or its VITE_-prefixed alias is set. Both
-// default to false, so the dashboard is read-write unless a flag opts in.
-const readOnlyFlag = (name: string): Config.Config<boolean> => Config.boolean(name).pipe(Config.withDefault(false))
-
-const readOnlyConfig: Config.Config<boolean> = Config.all([
-  // QFFECT_DASHBOARD_READONLY: server-side switch that disables mutating controls.
-  readOnlyFlag('QFFECT_DASHBOARD_READONLY'),
-  // VITE_QFFECT_DASHBOARD_READONLY: the same switch, for setups that only forward VITE_ vars.
-  readOnlyFlag('VITE_QFFECT_DASHBOARD_READONLY'),
-]).pipe(Config.map(([server, vite]) => server || vite))
+// Read-only when either the server flag or its VITE_-prefixed alias is set.
+// Absence is meaningful: demo mode stays mutable by default, while PostgreSQL
+// mode defaults to read-only unless a flag explicitly opts into writes.
+const readOnlyFlag = (name: string): Config.Config<Option.Option<boolean>> => Config.boolean(name).pipe(Config.option)
 
 // QFFECT_DASHBOARD_SOURCE: explicit source selector, "demo" or "postgres".
 const explicitSourceConfig: Config.Config<Option.Option<DashboardSourceMode>> = Config.literals(
@@ -64,13 +58,26 @@ const read = <A>(config: Config.Config<A>): A =>
 export type DashboardSourceMode = 'demo' | 'postgres'
 
 /** Whether mutating controls are disabled at the server boundary. */
-export const isDashboardReadOnly = (): boolean => read(readOnlyConfig)
+export const isDashboardReadOnly = (mode: DashboardSourceMode = dashboardSourceMode()): boolean => {
+  const server = Option.getOrUndefined(read(readOnlyFlag('QFFECT_DASHBOARD_READONLY')))
+  const vite = Option.getOrUndefined(read(readOnlyFlag('VITE_QFFECT_DASHBOARD_READONLY')))
+  if (server === true || vite === true) {
+    return true
+  }
+  if (server === false || vite === false) {
+    return false
+  }
+  return mode === 'postgres'
+}
 
-/** Postgres when explicitly requested or when `QFFECT_DASHBOARD_POSTGRES_URL` is set, else demo. */
-export const dashboardSourceMode = (): DashboardSourceMode =>
-  Option.getOrUndefined(read(explicitSourceConfig)) === 'postgres' || Option.isSome(read(databaseUrlPresent))
-    ? 'postgres'
-    : 'demo'
+/** The explicit source selector wins; otherwise a Postgres URL selects Postgres, else demo. */
+export const dashboardSourceMode = (): DashboardSourceMode => {
+  const explicit = Option.getOrUndefined(read(explicitSourceConfig))
+  if (explicit !== undefined) {
+    return explicit
+  }
+  return Option.isSome(read(databaseUrlPresent)) ? 'postgres' : 'demo'
+}
 
 /**
  * Validated, redacted `QFFECT_DASHBOARD_POSTGRES_URL` for the Postgres client.

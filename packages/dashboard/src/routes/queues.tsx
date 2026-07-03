@@ -64,6 +64,11 @@ function QueuesPage() {
             )
           })}
         </section>
+        {controls.message === undefined ? null : (
+          <p className="notice" role="status">
+            {controls.message}
+          </p>
+        )}
 
         <div className="panel">
           <div className="panel-header">

@@ -94,6 +94,22 @@ describe('dashboard source policy', () => {
     expect(withoutThroughput.throughput).toEqual({ windowSeconds: 60, completed: 0, failed: 0 })
   })
 
+  it('discloses when retained job-derived lists are truncated', () => {
+    const fixed = DateTime.makeUnsafe('2026-06-15T00:00:00.000Z')
+    const queueSnapshot = makeQueueSnapshot(fixed, [])
+    const snapshot = snapshotFromQueueSnapshot(queueSnapshot, {
+      mode: 'postgres',
+      readOnly: true,
+      jobs: [],
+      jobsTruncated: true,
+      schema: { schemaStatus: 'ok', migrationVersion: 8, latestKnownMigrationVersion: 8 },
+    })
+
+    expect(snapshot.ops.notes).toContain(
+      'Retained job, failure, and worker lists show the newest 5,000 retained rows; aggregate queue totals stay complete.',
+    )
+  })
+
   it('maps degraded PostgreSQL schema status to a warning snapshot with controls disabled', () => {
     const fixed = DateTime.makeUnsafe('2026-06-15T00:00:00.000Z')
     const snapshot = makePostgresWarningSnapshot(
@@ -137,7 +153,31 @@ describe('dashboard source policy', () => {
     expect(runnerCalls).not.toHaveBeenCalled()
   })
 
+  it('defaults Postgres controls to read-only until the server opts into writes', async () => {
+    vi.stubEnv('QFFECT_DASHBOARD_SOURCE', 'postgres')
+    const snapshot = readOnlyFixture()
+    const runnerCalls = vi.fn<() => void>()
+    const runner = <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>): Promise<A> => {
+      runnerCalls()
+      return runWithFixtureEffects(snapshot)(effect)
+    }
+    const source = makePostgresSourceForTest(
+      runner,
+      async () => snapshot,
+      fixtureAdminEffects,
+      () => Effect.succeed(snapshot),
+    )
+
+    const result = await source.pauseQueue('email')
+
+    expect(result.ok).toBe(false)
+    expect(result.message).toContain('read-only')
+    expect(runnerCalls).not.toHaveBeenCalled()
+  })
+
   it('wires Postgres pause, resume, replay, delete, and prune controls through the dashboard source boundary', async () => {
+    vi.stubEnv('QFFECT_DASHBOARD_SOURCE', 'postgres')
+    vi.stubEnv('QFFECT_DASHBOARD_READONLY', 'false')
     const snapshot = postgresFixture()
     const source = makePostgresSourceForTest(
       runWithFixtureEffects(snapshot),

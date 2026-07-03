@@ -945,16 +945,24 @@ describe('QffectStoragePostgres', () => {
       yield* settle('tp-failed-old', 'failed', minute(10))
       yield* settle('tp-failed-mid', 'failed', minute(20))
       yield* settle('tp-failed-new', 'failed', minute(30))
+      yield* settle('tp-completed-future', 'completed', minute(40))
       // A still-queued record has no settle timestamp and must never count.
       yield* storage.enqueueBatch({ records: [makeRecord('tp-queued')] })
 
-      // 30-minute window from minute(35) keeps everything settled after minute(5).
+      // 30-minute window from minute(35) keeps everything settled after minute(5)
+      // and at-or-before minute(35).
       const wide = yield* QffectStoragePostgres.inspectThroughput({ now: minute(35), windowSeconds: 30 * 60 })
       assert.deepStrictEqual(wide, { windowSeconds: 1_800, completed: 2, failed: 3 })
 
       // 20-minute window drops the minute(10) settlements (cutoff is minute(15), strict >).
       const narrow = yield* QffectStoragePostgres.inspectThroughput({ now: minute(35), windowSeconds: 20 * 60 })
       assert.deepStrictEqual(narrow, { windowSeconds: 1_200, completed: 1, failed: 2 })
+
+      const clampedShort = yield* QffectStoragePostgres.inspectThroughput({ now: minute(35), windowSeconds: 0 })
+      assert.deepStrictEqual(clampedShort, { windowSeconds: 1, completed: 0, failed: 0 })
+
+      const clampedLong = yield* QffectStoragePostgres.inspectThroughput({ now: minute(35), windowSeconds: 100_000 })
+      assert.deepStrictEqual(clampedLong, { windowSeconds: 86_400, completed: 2, failed: 3 })
     }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
   )
 

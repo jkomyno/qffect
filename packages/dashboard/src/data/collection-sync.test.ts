@@ -5,6 +5,7 @@ import { replaceCollectionRows, type LocalDashboardCollection } from './collecti
 interface Row {
   readonly id: string
   readonly value: number
+  readonly optional?: string
 }
 
 let collectionSequence = 0
@@ -59,5 +60,15 @@ describe('replaceCollectionRows', () => {
     expect(collection.get('row-0')?.value).toBe(2)
     expect(collection.has('row-700')).toBe(false)
     expect(events() - afterInsert).toBeLessThanOrEqual(5)
+  })
+
+  it('clears optional fields that disappear from the next snapshot', () => {
+    const collection = makeCollection()
+
+    replaceCollectionRows(collection, [{ id: 'row-1', value: 1, optional: 'stale' }], (row) => row.id)
+    replaceCollectionRows(collection, [{ id: 'row-1', value: 2 }], (row) => row.id)
+
+    expect(collection.get('row-1')?.value).toBe(2)
+    expect(collection.get('row-1')?.optional).toBeUndefined()
   })
 })
