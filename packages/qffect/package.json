@@ -65,7 +65,7 @@
     "clean": "rimraf build .turbo",
     "build": "tsdown",
     "build:watch": "tsdown --watch",
-    "bench": "node --input-type=module -e \"import { mkdirSync } from 'node:fs'; mkdirSync('../../bench-results', { recursive: true })\" && vitest bench --config vitest.bench.config.ts --outputJson ../../bench-results/qffect.json",
+    "bench": "node --input-type=module -e \"import { mkdirSync } from 'node:fs'; mkdirSync('../../bench-results', { recursive: true })\" && vitest bench --config vitest.bench.config.ts --outputJson ../../bench-results/qffect.json && node bench/check-bench-results.mjs ../../bench-results/qffect.json",
     "bench:postgres-load:node": "node bench/postgres-worker-load.ts",
     "bench:postgres-load:bun": "bun bench/postgres-worker-load.ts",
     "bench:watch": "vitest bench --config vitest.bench.config.ts --watch",

@@ -1,0 +1,60 @@
+name: '  📈 Benchmarks'
+
+# Scheduled + on-demand benchmark run so the withBenchThreshold smoke bounds
+# actually execute somewhere. Thresholds are calibrated for a developer
+# machine (see packages/qffect/bench/thresholds.ts), so shared CI hardware
+# runs with a relaxed QFFECT_BENCH_THRESHOLD_SCALE multiplier: this catches
+# gross regressions, not small ones. A failure only turns this workflow red;
+# it never blocks merges.
+on:
+  schedule:
+    # Every Monday at 05:00 UTC.
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+
+    name: 'Bench: ubuntu-latest'
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: qffect_test
+          POSTGRES_PASSWORD: qffect
+          POSTGRES_USER: qffect
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U qffect -d qffect_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - name: Prepare git
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+      - name: '💽️ Setup (mise)'
+        uses: ./.github/actions/setup-mise
+
+      # Runs the memory and worker-throughput benches plus the PostgreSQL
+      # storage bench against the service container in one invocation.
+      - name: '📈 Run benchmarks'
+        run: pnpm --filter qffect bench
+        env:
+          QFFECT_BENCH_THRESHOLD_SCALE: '4'

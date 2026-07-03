@@ -15,6 +15,12 @@ const databaseUrl =
   viteEnv['VITE_QFFECT_POSTGRES_TEST_DATABASE_URL'] ??
   'postgres://qffect:qffect@localhost:55432/qffect_test'
 
+// Each iteration consumes one pre-seeded queue so the measured claim never
+// re-reads a queue another iteration already drained. Vitest runs `setup`
+// (which reseeds and resets the index) once per pass, so `iterations` and
+// `warmupIterations` must each stay <= queueCount; bumping them past the
+// seeded queues must fail loudly instead of silently claiming from an
+// unseeded queue.
 const queueCount = 12
 const backlogPerQueue = 10_000
 const claimCount = 64
@@ -28,6 +34,14 @@ const postgresBenchOptions = {
   warmupTime: 0,
   warmupIterations: 2,
 } as const
+
+if (Math.max(postgresBenchOptions.iterations, postgresBenchOptions.warmupIterations) > queueCount) {
+  throw new Error(
+    `postgres bench misconfigured: iterations (${postgresBenchOptions.iterations}) and warmupIterations ` +
+      `(${postgresBenchOptions.warmupIterations}) must each stay <= queueCount (${queueCount}); ` +
+      'seed more queues before raising the iteration counts',
+  )
+}
 
 const queueName = (index: number): string => `bench-postgres-claim-${index.toString().padStart(4, '0')}`
 
@@ -100,6 +114,12 @@ describe('QffectStoragePostgres', () => {
       runPostgres(
         Effect.gen(function* () {
           const storage = yield* QffectStorage
+          if (nextQueueIndex >= queueCount) {
+            throw new Error(
+              `postgres claimBatch bench ran past the ${queueCount} seeded queues at iteration ${nextQueueIndex}; ` +
+                'iterations/warmupIterations must stay <= queueCount',
+            )
+          }
           const queue = queueFor(nextQueueIndex)
           const leaseToken = `bench-postgres-lease-${nextQueueIndex}`
           nextQueueIndex += 1
