@@ -5,13 +5,21 @@ import { withBenchThreshold } from './thresholds'
 import { QffectStorage, type ClaimedJobRecord, type QueueDefinition } from 'src'
 import { QffectStorageMemory } from 'src/memory'
 
+// Every iteration is thresholded individually, so each bound must exceed the
+// worst single iteration on a developer machine — and for measured regions
+// that typically run in 0.2-1ms, that worst case is a GC or scheduler pause
+// (observed up to ~4ms, an order of magnitude over the typical max), not the
+// code under test. Bounds therefore sit at gross-regression scale: far above
+// pause noise, far below the 10-100x an accidental O(n^2) pass or lost index
+// would cost on 1k-record inputs. Tighter regression tracking belongs to the
+// recorded bench-results JSON, not these smoke bounds.
 const memoryBenchThresholds = {
-  enqueueBatch100SmallPayload: 10,
-  enqueueBatch100LargePayload: 10,
-  claimBatchThousandQueued: 1,
-  complete64Claimed: 1,
-  retry64Claimed: 1,
-  pruneThousandCompleted: 3,
+  enqueueBatch100SmallPayload: 20,
+  enqueueBatch100LargePayload: 20,
+  claimBatchThousandQueued: 10,
+  complete64Claimed: 10,
+  retry64Claimed: 10,
+  pruneThousandCompleted: 15,
 } as const
 
 const claimCount = 64
