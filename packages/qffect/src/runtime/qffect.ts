@@ -8,7 +8,6 @@ import type {
   QffectStorageError,
   QffectWorkerError,
 } from '../errors'
-import { QffectIdGenerator } from '../id-generator'
 import type {
   AnyJobDefinition,
   AnyWorkerHandler,
@@ -55,7 +54,7 @@ export interface QffectService {
     job: JobDefinition<string, Input>,
     input: Input,
     options?: EnqueueOptions,
-  ) => Effect.Effect<EnqueueResult, QffectEnqueueError, QffectIdGenerator>
+  ) => Effect.Effect<EnqueueResult, QffectEnqueueError>
   /**
    * Enqueues a whole batch for one job contract in a single atomic write.
    * Behaves exactly as calling `enqueue` for each entry in order — same
@@ -71,7 +70,7 @@ export interface QffectService {
   readonly enqueueAll: <Input>(
     job: JobDefinition<string, Input>,
     entries: Arr.NonEmptyReadonlyArray<EnqueueAllEntry<Input>>,
-  ) => Effect.Effect<Arr.NonEmptyReadonlyArray<EnqueueResult>, QffectEnqueueError, QffectIdGenerator>
+  ) => Effect.Effect<Arr.NonEmptyReadonlyArray<EnqueueResult>, QffectEnqueueError>
   /**
    * The worker as a `Stream` of `WorkerEvent`s. Nothing is claimed until the
    * stream is consumed. The handlers — individual or batch, one per job — are
@@ -154,24 +153,18 @@ export class Qffect extends Context.Service<Qffect, QffectService>()('qffect/Qff
     }),
 }) {
   /**
-   * Builds the runtime layer: validates the registered definitions, installs
-   * the default `QffectIdGenerator`, and resolves `QFFECT_*` runtime policies
-   * through `QffectRuntimePolicies.layerConfig`. Requires a `QffectStorage`
-   * layer (`qffect/memory`, `qffect/postgres`, or a custom adapter).
+   * Builds the runtime layer: validates the registered definitions, resolves
+   * `QFFECT_*` runtime policies through `QffectRuntimePolicies.layerConfig`.
+   * Requires a `QffectStorage` layer (`qffect/memory`, `qffect/postgres`, or a
+   * custom adapter). `QffectIdGenerator` is a `Context.Reference` carrying its
+   * own default, so no generator layer is installed here.
    */
   static layer(
     options: QffectOptions,
-  ): Layer.Layer<
-    Qffect | QffectIdGenerator,
-    Config.ConfigError | InvalidDefinitionError | InvalidRuntimePolicyError,
-    QffectStorage
-  > {
+  ): Layer.Layer<Qffect, Config.ConfigError | InvalidDefinitionError | InvalidRuntimePolicyError, QffectStorage> {
     // The policy layer is *merged* (not just provided): workers read the
     // policy references from their own fiber context at call time, so the
     // config-resolved values must travel with the layer output.
-    return Layer.effect(Qffect, Qffect.make(options)).pipe(
-      Layer.provideMerge(QffectIdGenerator.layer),
-      Layer.provideMerge(QffectRuntimePolicies.layerConfig),
-    )
+    return Layer.effect(Qffect, Qffect.make(options)).pipe(Layer.provideMerge(QffectRuntimePolicies.layerConfig))
   }
 }

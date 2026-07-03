@@ -8,7 +8,6 @@ import { assertDefined, assertTrue } from '@effect/vitest/utils'
 import { DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect'
 import {
   Qffect,
-  QffectIdGenerator,
   QffectStorage,
   QffectStorageError,
   defineBatchHandler,
@@ -1193,7 +1192,7 @@ describe('QffectStoragePostgres', () => {
 
       assert.deepStrictEqual(replay, { outcome: 'not-terminal', sourceJobId: 'admin-live-job' })
       assert.deepStrictEqual(deleted, { outcome: 'not-terminal', jobId: 'admin-live-job' })
-    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer, QffectIdGenerator.layer))),
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
   )
 
   it.effect('preserves repeated references while sanitizing persisted failures', () =>

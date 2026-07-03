@@ -152,8 +152,9 @@ export const QffectStoragePostgres = {
   inspectThroughput,
   /**
    * Replays one retained terminal job as a fresh queued row by cloning its
-   * already-encoded payload and retry-policy snapshot. Requires a `PgClient`
-   * and `QffectIdGenerator`.
+   * already-encoded payload and retry-policy snapshot. Requires a `PgClient`;
+   * the ambient `QffectIdGenerator` reference supplies the job id unless
+   * overridden.
    */
   replayTerminalJob,
   /**

@@ -471,9 +471,9 @@ Concurrency has two levels:
 
 ## Configuration
 
-Cross-cutting configuration lives in Effect services and references with defaults, overridable globally with layers or locally with `Effect.provideService`:
+Cross-cutting configuration lives in Effect references with defaults, overridable globally with layers or locally with `Effect.provideService`:
 
-- `QffectIdGenerator`: `() => Effect.Effect<JobId>`, defaults to a ULID derived from `DateTime.now` (via `uniku/ulid`). The generator reads the Effect clock when invoked.
+- `QffectIdGenerator`: a `Context.Reference<MakeJobId>` (`() => Effect.Effect<JobId>`), defaults to a ULID derived from `DateTime.now` (via `uniku/ulid`). The generator reads the Effect clock when invoked, and nothing needs providing for the default.
 - `QffectDefaultJobRetryPolicy`: a `ResolvedRetryPolicy` — the same serializable snapshot shape enqueue persists (`attempts` plus an optional resolved backoff with delays in millis) — used when neither a job nor its queue declares `retry`. Defaults to one attempt with immediate retry timing.
 - `QffectStorageTransientRetryPolicy`: the retry budget durable storage adapters apply to transient infrastructure failures. Defaults to three jittered exponential retries with a one-second base delay. Which failures count as transient stays adapter-owned.
 - `QffectPollInterval`: how long a worker waits before claiming again when a claim found nothing — the idle sleep when every slot is free, and the longest a busy worker with free slots waits for new work when no settlement wakes it first. Defaults to one second. The idle sleep happens after `worker.idle` is emitted, so finite consumers (e.g. `Stream.take` under `TestClock`) never wait on it.
@@ -617,12 +617,11 @@ A migration may also require data preparation it refuses to guess at. Schema ver
 
 #### Admin inspection
 
-`qffect/postgres` also exposes admin effects for dashboards and control panels that need retained job rows without importing Drizzle tables or private row types. They require a `PgClient`; replay also requires `QffectIdGenerator`.
+`qffect/postgres` also exposes admin effects for dashboards and control panels that need retained job rows without importing Drizzle tables or private row types. They require a `PgClient`. Replay reads the ambient `QffectIdGenerator` reference, so the default works without another layer and can still be overridden with `Layer.succeed` or `Effect.provideService`.
 
 ```ts
 import * as Pg from '@effect/sql-pg/PgClient'
-import { Effect, Layer, Redacted } from 'effect'
-import { QffectIdGenerator } from 'qffect'
+import { Effect, Redacted } from 'effect'
 import { QffectStoragePostgres } from 'qffect/postgres'
 
 const PgLayer = Pg.layer({ url: Redacted.make(process.env.DATABASE_URL ?? '') })
@@ -632,9 +631,7 @@ const jobs = await Effect.runPromise(
 )
 
 const replay = await Effect.runPromise(
-  QffectStoragePostgres.replayTerminalJob({ jobId: jobs[0]?.jobId ?? '' }).pipe(
-    Effect.provide(Layer.mergeAll(PgLayer, QffectIdGenerator.layer)),
-  ),
+  QffectStoragePostgres.replayTerminalJob({ jobId: jobs[0]?.jobId ?? '' }).pipe(Effect.provide(PgLayer)),
 )
 
 const throughput = await Effect.runPromise(

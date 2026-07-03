@@ -2,10 +2,10 @@ import * as Pg from '@effect/sql-pg/PgClient'
 import { DateTime, Effect, Layer } from 'effect'
 import {
   Qffect,
-  QffectIdGenerator,
   QffectStorage,
   defineQueue,
   type PruneStorageResult,
+  type QueueDefinition,
   type QueueSnapshot,
 } from 'qffect'
 import {
@@ -56,9 +56,7 @@ export interface DashboardSource {
   readonly reset: () => Promise<DashboardControlResult>
 }
 
-type PostgresRunStorage = <A, E>(
-  effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>,
-) => Promise<A>
+type PostgresRunStorage = <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient>) => Promise<A>
 
 type PostgresControlSnapshotEffect = (
   prune?: PruneStorageResult,
@@ -68,7 +66,7 @@ interface PostgresAdminEffects {
   readonly inspectSchemaStatus: () => Effect.Effect<QffectPostgresSchemaStatus, unknown, Pg.PgClient>
   readonly replayTerminalJob: (
     jobId: string,
-  ) => Effect.Effect<QffectPostgresReplayTerminalJobResult, unknown, Pg.PgClient | QffectIdGenerator>
+  ) => Effect.Effect<QffectPostgresReplayTerminalJobResult, unknown, Pg.PgClient>
   readonly deleteTerminalJob: (
     jobId: string,
   ) => Effect.Effect<QffectPostgresDeleteTerminalJobResult, unknown, Pg.PgClient>
@@ -486,24 +484,18 @@ const unsupported = async (
 // when it is missing or malformed, so postgres mode fails fast with a clear message.
 const pgLayer = (): Layer.Layer<Pg.PgClient, unknown> => Pg.layer({ url: databaseUrl() })
 
-const postgresAdminLayer = (): Layer.Layer<Pg.PgClient | QffectIdGenerator, unknown> =>
-  Layer.mergeAll(pgLayer(), QffectIdGenerator.layer)
+const postgresAdminLayer = (): Layer.Layer<Pg.PgClient, unknown> => pgLayer()
 
-const postgresStorageLayer = (): Layer.Layer<QffectStorage | Pg.PgClient | QffectIdGenerator, unknown> => {
+const postgresStorageLayer = (): Layer.Layer<QffectStorage | Pg.PgClient, unknown> => {
   const pg = pgLayer()
-  return Layer.mergeAll(
-    pg,
-    QffectStoragePostgres.layer({ runMigrations: false }).pipe(Layer.provide(pg)),
-    QffectIdGenerator.layer,
-  )
+  return Layer.mergeAll(pg, QffectStoragePostgres.layer({ runMigrations: false }).pipe(Layer.provide(pg)))
 }
 
-const runWithPostgresAdmin = <A, E>(effect: Effect.Effect<A, E, Pg.PgClient | QffectIdGenerator>): Promise<A> =>
+const runWithPostgresAdmin = <A, E>(effect: Effect.Effect<A, E, Pg.PgClient>): Promise<A> =>
   Effect.runPromise(effect.pipe(Effect.provide(postgresAdminLayer())))
 
-const runWithPostgresStorage = <A, E>(
-  effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>,
-): Promise<A> => Effect.runPromise(effect.pipe(Effect.provide(postgresStorageLayer())))
+const runWithPostgresStorage = <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient>): Promise<A> =>
+  Effect.runPromise(effect.pipe(Effect.provide(postgresStorageLayer())))
 
 const readPostgresStorageSnapshotEffect = (
   schema: QffectPostgresSchemaStatus,
@@ -546,13 +538,21 @@ const readPostgresSnapshot = async (prune?: PruneStorageResult): Promise<Dashboa
 const queueNamesFromSnapshot = (snapshot: QueueSnapshot): readonly string[] =>
   [...new Set([...snapshot.groups.map((group) => group.queueName), ...snapshot.pausedQueues])].toSorted()
 
+const queueDefinitionsFromSnapshot = (
+  snapshot: QueueSnapshot,
+  selectedQueue?: QueueDefinition,
+): readonly QueueDefinition[] =>
+  queueNamesFromSnapshot(snapshot).map((name) =>
+    selectedQueue?.name === name ? selectedQueue : defineQueue({ name, concurrency: 1 }),
+  )
+
 const qffectLayerForQueues = (
   storage: QffectStorage['Service'],
-  queueNames: readonly string[],
+  queues: readonly QueueDefinition[],
 ): Layer.Layer<Qffect, unknown> =>
   Qffect.layer({
     jobs: [],
-    queues: queueNames.map((name) => defineQueue({ name, concurrency: 1 })),
+    queues,
   }).pipe(Layer.provide(Layer.succeed(QffectStorage, storage)))
 
 const withPostgresControlSnapshot = Effect.fn('QffectDashboard.withPostgresControlSnapshot')(function* (
@@ -589,7 +589,7 @@ export const makePostgresSourceForTest = (
           yield* qffect.pauseQueue(queue)
           return { ok: true, message: `Paused ${queueName}. Running jobs continue to settle.` }
         }).pipe(
-          Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))),
+          Effect.provide(qffectLayerForQueues(storage, queueDefinitionsFromSnapshot(snapshot, queue))),
           Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
         )
         return yield* withPostgresControlSnapshot(readControlSnapshot, result)
@@ -612,7 +612,7 @@ export const makePostgresSourceForTest = (
           yield* qffect.resumeQueue(queue)
           return { ok: true, message: `Resumed ${queueName}. New due claims are eligible again.` }
         }).pipe(
-          Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))),
+          Effect.provide(qffectLayerForQueues(storage, queueDefinitionsFromSnapshot(snapshot, queue))),
           Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
         )
         return yield* withPostgresControlSnapshot(readControlSnapshot, result)
@@ -670,7 +670,7 @@ export const makePostgresSourceForTest = (
         const pruned = yield* Effect.gen(function* () {
           const qffect = yield* Qffect
           return yield* qffect.pruneTerminalRecords
-        }).pipe(Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))))
+        }).pipe(Effect.provide(qffectLayerForQueues(storage, queueDefinitionsFromSnapshot(snapshot))))
         return yield* withPostgresControlSnapshot(
           readControlSnapshot,
           {

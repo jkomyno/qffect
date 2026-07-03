@@ -314,7 +314,7 @@ export const inspectSchemaStatus = Effect.fn('QffectStoragePostgres.inspectSchem
 
 export const replayTerminalJob = Effect.fn('QffectStoragePostgres.replayTerminalJob')(function* (
   options: QffectPostgresReplayTerminalJobOptions,
-): Effect.fn.Return<QffectPostgresReplayTerminalJobResult, QffectStorageError, Pg.PgClient | QffectIdGenerator> {
+): Effect.fn.Return<QffectPostgresReplayTerminalJobResult, QffectStorageError, Pg.PgClient> {
   const db = yield* PgDrizzle.makeWithDefaults()
   const makeJobId = yield* QffectIdGenerator
   const now = options.now ?? (yield* DateTime.now)

@@ -86,7 +86,7 @@ const prepareEnqueueRecord = Effect.fn('Qffect.prepareEnqueueRecord')(function* 
   input: unknown,
   options?: EnqueueOptions,
   entryLabel?: string,
-): Effect.fn.Return<StoredJobRecord, EnqueueInputError | InvalidEnqueueOptionsError, QffectIdGenerator> {
+): Effect.fn.Return<StoredJobRecord, EnqueueInputError | InvalidEnqueueOptionsError> {
   const encoded = yield* encodeJobInput(definition, input, entryLabel)
 
   const delay = options?.delay

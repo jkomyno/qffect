@@ -134,7 +134,7 @@ describe('dashboard source policy', () => {
     vi.stubEnv('QFFECT_DASHBOARD_READONLY', 'true')
     const snapshot = readOnlyFixture()
     const runnerCalls = vi.fn<() => void>()
-    const runner = <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>): Promise<A> => {
+    const runner = <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient>): Promise<A> => {
       runnerCalls()
       return runWithFixtureEffects(snapshot)(effect)
     }
@@ -157,7 +157,7 @@ describe('dashboard source policy', () => {
     vi.stubEnv('QFFECT_DASHBOARD_SOURCE', 'postgres')
     const snapshot = readOnlyFixture()
     const runnerCalls = vi.fn<() => void>()
-    const runner = <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>): Promise<A> => {
+    const runner = <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient>): Promise<A> => {
       runnerCalls()
       return runWithFixtureEffects(snapshot)(effect)
     }
@@ -254,7 +254,7 @@ const fixtureAdminEffects = {
 
 const runWithFixtureEffects =
   (snapshot: DashboardSnapshot) =>
-  <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>): Promise<A> => {
+  <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient>): Promise<A> => {
     const storage = QffectStorage.of({
       enqueueBatch: () => Effect.succeed([{ jobId: 'fixture', outcome: 'enqueued' }]),
       claimBatch: () => Effect.succeed([]),
@@ -272,10 +272,7 @@ const runWithFixtureEffects =
 
     const provided = effect.pipe(
       Effect.provide(Layer.succeed(QffectStorage, storage)),
-      Effect.provideService(
-        QffectIdGenerator,
-        QffectIdGenerator.of(() => Effect.succeed('replayed-job')),
-      ),
+      Effect.provideService(QffectIdGenerator, () => Effect.succeed('replayed-job')),
     ) as Effect.Effect<A, E>
 
     return Effect.runPromise(provided)

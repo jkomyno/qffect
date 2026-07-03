@@ -15,7 +15,7 @@ describe('QffectIdGenerator', () => {
 
       assert.isTrue(ulid.isValid(id))
       assert.strictEqual(ulid.timestamp(id), fixedEpochMillis)
-    }).pipe(Effect.provide(QffectIdGenerator.layer)),
+    }),
   )
 
   it.effect('can be overridden with a custom generator', () =>
