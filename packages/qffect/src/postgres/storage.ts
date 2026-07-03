@@ -425,7 +425,13 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                             and q.queue_name = ${queue.name}
                             and q.state = 'queued'
                             and q.run_at <= ${toDbDate(request.now)}
-                            and not exists (select 1 from qffect_queues pq where pq.queue_name = q.queue_name)
+                            -- This statement is already per queue: q.queue_name is pinned
+                            -- to the queue.name parameter above, so pq.queue_name =
+                            -- queue.name is semantically identical to pq.queue_name =
+                            -- q.queue_name. Keeping the anti-join uncorrelated prevents
+                            -- the row-estimate collapse that forces a full backlog scan
+                            -- plus sort instead of an early-stopping ordered index scan.
+                            and not exists (select 1 from qffect_queues pq where pq.queue_name = ${queue.name})
                             ${phaseFilter}
                           order by ${claimOrderFor('q', order)}
                           limit (select take from capacity)
@@ -439,7 +445,13 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                             and q.queue_name = ${queue.name}
                             and q.state = 'running'
                             and q.lease_expires_at <= ${toDbDate(request.now)}
-                            and not exists (select 1 from qffect_queues pq where pq.queue_name = q.queue_name)
+                            -- This statement is already per queue: q.queue_name is pinned
+                            -- to the queue.name parameter above, so pq.queue_name =
+                            -- queue.name is semantically identical to pq.queue_name =
+                            -- q.queue_name. Keeping the anti-join uncorrelated prevents
+                            -- the row-estimate collapse that forces a full backlog scan
+                            -- plus sort instead of an early-stopping ordered index scan.
+                            and not exists (select 1 from qffect_queues pq where pq.queue_name = ${queue.name})
                             ${phaseFilter}
                           order by ${claimOrderFor('q', order)}
                           limit (select take from capacity)
