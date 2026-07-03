@@ -4,7 +4,7 @@ import type { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import * as Pg from '@effect/sql-pg/PgClient'
 import { assert, beforeEach, describe, it } from '@effect/vitest'
-import { assertDefined, assertTrue } from '@effect/vitest/utils'
+import { assertDefined, assertInstanceOf, assertTrue } from '@effect/vitest/utils'
 import { DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect'
 import {
   Qffect,
@@ -24,7 +24,11 @@ import {
   claimsInPriorityOrder,
   expiredLeasesCompeteInClaimOrder,
 } from '../claim-order-contract'
-import { enqueueBatchIsAtomic, enqueueBatchIsPositionalAndDeduplicates } from '../enqueue-batch-contract'
+import {
+  enqueueBatchIsAtomic,
+  enqueueBatchIsPositionalAndDeduplicates,
+  enqueueBatchRejectsDuplicateIdBeforeDedup,
+} from '../enqueue-batch-contract'
 import {
   inspectQueuesReportsPausedQueues,
   pausedQueueAdmitsNothingWhileActiveQueuesClaim,
@@ -33,6 +37,11 @@ import {
   pausedQueueSettlesInflightWork,
   pausedQueueStillPrunesTerminalRecords,
 } from '../pause-contract'
+import {
+  expiredReclaimClearsProgressBeforeNextRun,
+  releaseClearsProgressBeforeNextClaim,
+  retryClearsProgressBeforeNextClaim,
+} from '../progress-contract'
 
 const databaseUrl =
   process.env.QFFECT_POSTGRES_TEST_DATABASE_URL ?? 'postgres://qffect:qffect@localhost:55432/qffect_test'
@@ -354,6 +363,10 @@ describe('QffectStoragePostgres', () => {
 
   it.effect('enqueueBatch is all-or-nothing: a duplicate job id rolls the whole batch back', () =>
     enqueueBatchIsAtomic.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('enqueueBatch rejects duplicate job ids before idempotency deduplication', () =>
+    enqueueBatchRejectsDuplicateIdBeforeDedup.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('inserts within-batch duplicate keys exactly once via on-conflict-do-nothing', () =>
@@ -854,6 +867,63 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(StorageLayer)),
   )
 
+  it.effect('clears PostgreSQL progress on retry before the next claim', () =>
+    retryClearsProgressBeforeNextClaim.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('clears PostgreSQL progress on release before the next claim', () =>
+    releaseClearsProgressBeforeNextClaim.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('clears PostgreSQL progress on expired-lease reclaim', () =>
+    expiredReclaimClearsProgressBeforeNextRun.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('clears persisted PostgreSQL progress columns when retry makes a record runnable', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const pg = yield* Pg.PgClient
+      yield* storage.enqueueBatch({ records: [makeRecord('progress-columns', 2)] })
+
+      const [claimed] = yield* storage.claimBatch({
+        queues: [{ name: TestQueue.name, concurrency: 1 }],
+        now: fixed,
+        workerId: 'progress-columns-worker',
+        leaseToken: 'progress-columns-lease',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 1,
+      })
+      assertDefined(claimed)
+      yield* storage.updateProgress({
+        jobId: claimed.jobId,
+        workerId: claimed.workerId,
+        leaseToken: claimed.leaseToken,
+        updatedAt: fixed,
+        progress: { message: 'stored progress', current: 1, total: 2, percent: 50 },
+      })
+
+      const retried = yield* storage.retry({
+        jobId: claimed.jobId,
+        workerId: claimed.workerId,
+        leaseToken: claimed.leaseToken,
+        retriedAt: fixed,
+        attempt: 2,
+        runAt: later,
+      })
+      assert.strictEqual(retried, 'applied')
+
+      const rows = yield* pg<{ progress: unknown | null; progress_updated_at: Date | null }>`
+        select progress, progress_updated_at
+        from qffect_jobs
+        where job_id = 'progress-columns'
+      `
+      const [row] = rows
+      assertDefined(row)
+      assert.isNull(row.progress)
+      assert.isNull(row.progress_updated_at)
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
+  )
+
   it.effect('keeps inspectQueues internally consistent while running jobs settle', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
@@ -970,7 +1040,7 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(appLayer)),
   )
 
-  it.effect('surfaces duplicate enqueues as a QffectStorageError with a safe Schema-encoded cause', () =>
+  it.effect('rejects duplicate enqueues before idempotency or database constraint handling', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage
       const record: StoredJobRecord = {
@@ -981,11 +1051,10 @@ describe('QffectStoragePostgres', () => {
       yield* storage.enqueueBatch({ records: [record] })
       const error = yield* storage.enqueueBatch({ records: [record] }).pipe(Effect.flip)
 
-      assert.instanceOf(error, QffectStorageError)
+      assertInstanceOf(error, QffectStorageError)
       assert.strictEqual(error.operation, 'enqueueBatch')
-
-      // cause is preserved at runtime, but the public encoded shape omits adapter internals.
-      assertDefined(error.cause)
+      assert.strictEqual(error.message, 'Duplicate job id job-duplicate')
+      assert.isUndefined(error.cause)
       const encoded = Schema.encodeSync(QffectStorageError)(error)
       assert.notProperty(encoded, 'cause')
       assert.notInclude(JSON.stringify(encoded), 'secret')

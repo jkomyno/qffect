@@ -26,11 +26,18 @@ and generated package build artifacts when intentionally refreshed.
   must not leak into domain modules.
 - PostgreSQL migration steps run in one transaction under the advisory lock.
   Do not use `CREATE INDEX CONCURRENTLY`; index steps are blocking by policy.
+- PostgreSQL advisory locks use distinct first-key families for migrations,
+  claims, and pruning; keep the constants centralized in `src/postgres/schema.ts`.
 - Storage adapters must preserve the same durable contract: payload validation,
   per-record retry and timeout behavior, idempotency, leases, heartbeats,
   progress, queue snapshots, retention, priority ordering, worker events, and
   queue pause state (admission, not execution: `claimBatch` admits nothing from
   a paused queue, while enqueue, settlement, and pruning are unaffected).
+- Progress is per run: every claim starts without progress, `retry` and
+  `release` clear progress when making a record runnable again, and terminal
+  settlement keeps the last progress payload for inspection.
+- Duplicate job ids are caller bugs and must fail before idempotency
+  resolution; a duplicate id cannot be reported as an idempotent success.
 - Worker execution must only start handlers while the unit's claim-time lease
   is still unexpired; an expired pre-start claim releases and emits `job.lost`
   without running user code.

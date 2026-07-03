@@ -1,4 +1,5 @@
 import { assert } from '@effect/vitest'
+import { assertInstanceOf } from '@effect/vitest/utils'
 import { DateTime, Effect } from 'effect'
 import { QffectStorage, QffectStorageError } from 'src'
 import type { StoredJobRecord } from 'src'
@@ -80,4 +81,22 @@ export const enqueueBatchIsAtomic = Effect.gen(function* () {
     { jobId: 'sibling-a', outcome: 'enqueued' },
     { jobId: 'sibling-b', outcome: 'enqueued' },
   ])
+})
+
+/**
+ * Job ids are globally unique caller-owned identities, so duplicate-id
+ * validation precedes idempotency resolution: a record that both reuses an
+ * existing idempotency key and names the existing job id is still a storage
+ * error, not an idempotent success.
+ */
+export const enqueueBatchRejectsDuplicateIdBeforeDedup = Effect.gen(function* () {
+  const storage = yield* QffectStorage
+  yield* storage.enqueueBatch({ records: [record('existing', 'K')] })
+
+  const error = yield* storage.enqueueBatch({ records: [record('existing', 'K')] }).pipe(Effect.flip)
+  assertInstanceOf(error, QffectStorageError)
+  assert.strictEqual(error.message, 'Duplicate job id existing')
+
+  const recovered = yield* storage.enqueueBatch({ records: [record('fresh')] })
+  assert.deepStrictEqual(recovered, [{ jobId: 'fresh', outcome: 'enqueued' }])
 })

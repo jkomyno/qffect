@@ -271,7 +271,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           const claimed: ClaimedJobRecord[] = []
 
           const claim = (record: StoredJobRecord): void => {
-            const { failure: _failure, ...claimable } = record
+            const { failure: _failure, progress: _progress, ...claimable } = record
             const claimedRecord: ClaimedJobRecord = {
               ...claimable,
               state: 'running',
@@ -402,7 +402,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
       ),
       retry: Effect.fn('QffectStorageMemory.retry')((retry: RetryStorageRequest) =>
         transition('retry', retry, retry.retriedAt, (record) => {
-          const { failure: _failure, ...retryable } = clearClaim(record)
+          const { failure: _failure, progress: _progress, ...retryable } = clearClaim(record)
           return {
             ...retryable,
             state: 'queued',
@@ -424,11 +424,14 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           'release',
           request,
           request.releasedAt,
-          (record) => ({
-            ...clearClaim(record),
-            state: 'queued',
-            runAt: request.runAt,
-          }),
+          (record) => {
+            const { progress: _progress, ...releasable } = clearClaim(record)
+            return {
+              ...releasable,
+              state: 'queued',
+              runAt: request.runAt,
+            }
+          },
           { requireActiveLease: false },
         ),
       ),

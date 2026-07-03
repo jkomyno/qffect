@@ -334,6 +334,9 @@ export interface QffectStorageService {
    * is a success variant, never an error. The single-record `enqueue` path
    * wraps one record and reads the one result. The whole call is all-or-nothing:
    * a failure of any kind (e.g. a duplicate job id) leaves no record behind.
+   * Duplicate job ids are validated before idempotency resolution, so a record
+   * whose id already exists fails the batch even if its idempotency key would
+   * otherwise deduplicate.
    */
   readonly enqueueBatch: (
     request: EnqueueBatchStorageRequest,
@@ -356,6 +359,10 @@ export interface QffectStorageService {
    * recovery. For active queues, claims respect each queue's remaining durable
    * `concurrency` across all workers.
    *
+   * Progress is per run: every returned claim starts with no progress payload.
+   * `retry` and `release` also clear progress when they make a record runnable
+   * again; terminal settlement keeps the last progress payload.
+   *
    * Queues are visited in code-unit name order, matching claim-order
    * tiebreaks and PostgreSQL's pinned `COLLATE "C"` for ASCII queue names.
    * Within a queue both claimable populations compete in `(priority, runAt,
@@ -372,7 +379,12 @@ export interface QffectStorageService {
   ) => Effect.Effect<readonly ClaimedJobRecord[], QffectStorageError>
   /** Extends a `running` record's lease, conditional on the current lease token. */
   readonly heartbeat: (request: HeartbeatStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
-  /** Stores the latest progress payload for a `running` record, conditional on the current lease token. */
+  /**
+   * Stores the latest progress payload for a `running` record, conditional on
+   * the current lease token. Progress belongs to one run only: every claim
+   * starts with no progress, and retry/release clear it before the record is
+   * runnable again.
+   */
   readonly updateProgress: (
     request: UpdateJobProgressStorageRequest,
   ) => Effect.Effect<ClaimTransitionResult, QffectStorageError>

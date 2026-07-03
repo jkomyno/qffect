@@ -11,7 +11,11 @@ import {
   defineQueue,
 } from 'src'
 import { QffectStorageMemory } from 'src/memory'
-import { enqueueBatchIsAtomic, enqueueBatchIsPositionalAndDeduplicates } from '../enqueue-batch-contract'
+import {
+  enqueueBatchIsAtomic,
+  enqueueBatchIsPositionalAndDeduplicates,
+  enqueueBatchRejectsDuplicateIdBeforeDedup,
+} from '../enqueue-batch-contract'
 
 const BatchQueue = defineQueue({ name: 'enqueue-all', concurrency: 5 })
 
@@ -29,6 +33,10 @@ describe('batch enqueue (ADR-0024)', () => {
 
   it.effect('enqueueBatch is all-or-nothing: a duplicate job id writes nothing (memory adapter)', () =>
     enqueueBatchIsAtomic.pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('enqueueBatch rejects duplicate job ids before idempotency deduplication (memory adapter)', () =>
+    enqueueBatchRejectsDuplicateIdBeforeDedup.pipe(Effect.provide(QffectStorageMemory)),
   )
 
   it.effect('enqueueAll resolves each entry positionally, including within-batch duplicate keys', () =>

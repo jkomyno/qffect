@@ -32,7 +32,7 @@ import {
 } from '../storage'
 import { catchStorageError, isRetryableStorageCause, transitionResult } from './errors'
 import { decodeClaimedJob, rawRows, toDbDate, toInsert, toStoredFailure, toStoredProgress } from './rows'
-import { qffectJobs, qffectQueues } from './schema'
+import { advisoryLockKeys, qffectJobs, qffectQueues } from './schema'
 
 const claimOwnerMatches = (request: {
   readonly jobId: JobId
@@ -246,15 +246,47 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
       return yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            // Duplicate job ids are caller bugs and fail before idempotency
+            // deduplication, matching the memory adapter's all-or-nothing
+            // validation order.
+            const seenIds = new Set<JobId>()
+            for (const record of records) {
+              if (seenIds.has(record.jobId)) {
+                return yield* new QffectStorageError({
+                  operation: 'enqueueBatch',
+                  message: `Duplicate job id ${record.jobId}`,
+                })
+              }
+              seenIds.add(record.jobId)
+            }
+
+            const existingRows = yield* tx
+              .select({ jobId: qffectJobs.jobId })
+              .from(qffectJobs)
+              .where(
+                inArray(
+                  qffectJobs.jobId,
+                  records.map((record) => record.jobId),
+                ),
+              )
+            const existingIds = new Set(existingRows.map((row) => row.jobId))
+            const duplicate = records.find((record) => existingIds.has(record.jobId))
+            if (duplicate !== undefined) {
+              return yield* new QffectStorageError({
+                operation: 'enqueueBatch',
+                message: `Duplicate job id ${duplicate.jobId}`,
+              })
+            }
+
             const values = yield* Effect.forEach(records, (record) => toInsert(record))
 
             // One multi-row insert, conflict-guarded on (jobName,
             // idempotencyKey): `on conflict do nothing` skips a row whose key
             // already exists — a retained record, or an earlier row of this
             // same statement (first-wins within the batch) — while the partial
-            // index leaves keyless rows to insert unconditionally. A duplicate
-            // job id is not on this index, so it raises a constraint violation
-            // and rolls the whole batch back.
+            // index leaves keyless rows to insert unconditionally. Duplicate
+            // job ids were rejected above; the primary key remains the
+            // concurrent-insert backstop and rolls the whole batch back.
             const inserted = yield* tx
               .insert(qffectJobs)
               .values(values)
@@ -353,7 +385,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
               // after competing claim transactions have committed. Queues are
               // visited in sorted order by `queuesByName`, preserving deadlock
               // freedom when a request claims across multiple queues.
-              yield* tx.execute(sql`select pg_advisory_xact_lock(746339, hashtext(${queue.name}))`)
+              yield* tx.execute(sql`select pg_advisory_xact_lock(${advisoryLockKeys.claim}, hashtext(${queue.name}))`)
 
               // A holder so the two starvation phases share one queue capacity:
               // together they never exceed the queue's free slots or `maxCount`.
@@ -452,6 +484,8 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                             lease_expires_at = ${toDbDate(request.leaseExpiresAt)},
                             last_heartbeat_at = ${toDbDate(request.now)},
                             failure = null,
+                            progress = null,
+                            progress_updated_at = null,
                             attempt = case when j.state = 'running' then j.attempt + 1 else j.attempt end
                           where j.job_id in (select job_id from claimable_candidates)
                           returning ${claimReturning}
@@ -621,6 +655,8 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
           attempt: request.attempt,
           runAt: toDbDate(request.runAt),
           failure: null,
+          progress: null,
+          progressUpdatedAt: null,
         })
         .where(claimMatches(request, request.retriedAt))
         .returning({ jobId: qffectJobs.jobId })
@@ -722,9 +758,11 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
             // loses the race skips the pass and keeps claiming jobs instead
             // of stalling behind the winner — pruning is idempotent, and a
             // skipped pass is just "less work than requested" (ADR-0018).
+            // The first advisory-lock key names the prune family, so the
+            // second key only needs one process-wide subject.
             const lock = rawRows(
               yield* tx.execute<{ readonly acquired: boolean }>(
-                sql`select pg_try_advisory_xact_lock(746339, hashtext('qffect-prune')) as acquired`,
+                sql`select pg_try_advisory_xact_lock(${advisoryLockKeys.prune}, 0) as acquired`,
               ),
             )
             if (lock[0]?.acquired !== true) {
@@ -748,6 +786,8 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
           ...clearClaim,
           state: 'queued',
           runAt: toDbDate(request.runAt),
+          progress: null,
+          progressUpdatedAt: null,
         })
         .where(claimOwnerMatches(request))
         .returning({ jobId: qffectJobs.jobId })

@@ -3,6 +3,18 @@ import { index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from 'dr
 
 export const jobStates = ['queued', 'running', 'completed', 'failed'] as const
 
+/**
+ * PostgreSQL two-key advisory locks use `(family, subject)`: the first key
+ * separates unrelated qffect lock families, and the second key scopes the
+ * subject inside that family. Families must not share a first key, otherwise a
+ * queue-name hash can falsely contend with prune or migration work.
+ */
+export const advisoryLockKeys = {
+  migration: 746339,
+  claim: 746340,
+  prune: 746341,
+} as const
+
 export const qffectJobs = pgTable(
   'qffect_jobs',
   {
@@ -186,5 +198,5 @@ export const requiredRelations: readonly string[] = [
 ]
 
 export const migrationLock = sql`
-  select pg_advisory_xact_lock(746339, 0)
+  select pg_advisory_xact_lock(${advisoryLockKeys.migration}, 0)
 `

@@ -14,6 +14,11 @@ import {
 } from 'src'
 import type { StoredJobRecord, WorkerEvent } from 'src'
 import { QffectStorageMemory } from 'src/memory'
+import {
+  expiredReclaimClearsProgressBeforeNextRun,
+  releaseClearsProgressBeforeNextClaim,
+  retryClearsProgressBeforeNextClaim,
+} from '../progress-contract'
 
 const InspectQueue = defineQueue({
   name: 'inspect',
@@ -200,6 +205,18 @@ describe('Qffect queue inspection', () => {
       yield* Deferred.succeed(releaseRunning, void 0)
       yield* Fiber.interrupt(consumer)
     }).pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map())),
+  )
+
+  it.effect('clears memory progress on retry before the next claim', () =>
+    retryClearsProgressBeforeNextClaim.pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('clears memory progress on release before the next claim', () =>
+    releaseClearsProgressBeforeNextClaim.pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('clears memory progress on expired-lease reclaim', () =>
+    expiredReclaimClearsProgressBeforeNextRun.pipe(Effect.provide(QffectStorageMemory)),
   )
 
   it.effect('streams scheduled queue snapshots without consuming worker events', () =>
