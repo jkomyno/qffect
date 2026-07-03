@@ -4,6 +4,7 @@ import type { ClaimedJobRecord, PruneStorageResult, QueueSnapshot, QueueSnapshot
 
 type JobMetricRecord = Pick<ClaimedJobRecord, 'enqueuedAt' | 'jobName' | 'queueName'>
 type JobMetricTarget = Pick<ClaimedJobRecord, 'jobName' | 'queueName'>
+type LostJobReason = 'claim-lost' | 'stale-claim' | 'unknown-job'
 
 const jobAttributes = (target: JobMetricTarget) => ({
   'qffect.job.name': target.jobName,
@@ -183,21 +184,25 @@ export const recordFailedMetrics = Effect.fn('Qffect.recordFailedMetrics')(funct
   )
 })
 
+export const recordLostJobCount = Effect.fn('Qffect.recordLostJobCount')(function* (
+  record: JobMetricTarget,
+  reason: LostJobReason,
+) {
+  yield* Metric.update(
+    Metric.withAttributes(QffectLostJobsTotal, {
+      ...jobAttributes(record),
+      'qffect.lost.reason': reason,
+    }),
+    1,
+  )
+})
+
 export const recordLostMetrics = Effect.fn('Qffect.recordLostMetrics')(function* (
   record: JobMetricTarget,
-  reason: 'claim-lost' | 'stale-claim' | 'unknown-job',
+  reason: LostJobReason,
 ) {
   yield* Effect.all(
-    [
-      Metric.update(
-        Metric.withAttributes(QffectLostJobsTotal, {
-          ...jobAttributes(record),
-          'qffect.lost.reason': reason,
-        }),
-        1,
-      ),
-      Metric.modify(withJobAttributes(QffectRunningJobsGauge, record), -1),
-    ],
+    [recordLostJobCount(record, reason), Metric.modify(withJobAttributes(QffectRunningJobsGauge, record), -1)],
     { discard: true },
   )
 })

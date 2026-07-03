@@ -5,6 +5,7 @@ import {
   recordCompletedMetrics,
   recordFailedMetrics,
   recordJobStartedMetrics,
+  recordLostJobCount,
   recordLostMetrics,
   recordReleasedMetrics,
   recordRetryingMetrics,
@@ -24,7 +25,7 @@ import type {
 } from '../model'
 import { QffectHeartbeatInterval, QffectLeaseDuration, QffectPollInterval } from '../policy'
 import { computeRetryDelay } from '../retry'
-import type { ClaimedJobRecord, QffectStorageService, StoredJobRecord } from '../storage'
+import type { ClaimedJobRecord, ClaimTransitionResult, QffectStorageService, StoredJobRecord } from '../storage'
 import { claimedEvent, failedEvent, jobFailureFromCause, jobSpanAttributes, lostEvent, startedEvent } from './events'
 
 type ClaimedJobRunOutcome =
@@ -283,11 +284,15 @@ const runClaimedBatch = Effect.fn('Qffect.runClaimedBatch')(
           case 'ClaimLost': {
             // Partial loss is whole loss: a worker that no longer owns part
             // of the group must not keep applying side effects for the rest.
-            // Releases are token-conditional, so releasing genuinely stale
-            // records is a safe no-op, and every record reports `job.lost`.
-            yield* releaseClaims(storage, decodedRecords, { recordReleaseMetrics: false })
-            for (const record of decodedRecords) {
-              yield* recordLostMetrics(record, 'claim-lost')
+            // Releases are token-conditional and decrement the running gauge
+            // only when the release applies. Every record still reports
+            // `job.lost`; stale releases use the lost-path decrement because
+            // release accounting did not own that record's exit.
+            const released = yield* releaseClaims(storage, decodedRecords)
+            for (const { record, outcome: releaseOutcome } of released) {
+              yield* releaseOutcome === 'stale'
+                ? recordLostMetrics(record, 'claim-lost')
+                : recordLostJobCount(record, 'claim-lost')
               events.push(lostEvent(record))
             }
             return events
@@ -442,25 +447,33 @@ const releaseClaim = Effect.fn('Qffect.releaseClaim')(function* (
 
 /**
  * Returns still-owned claims to `queued`, due immediately, without consuming
- * an attempt. Every write is conditional on the claim's lease token, so
- * releasing a record another worker already reclaimed is a safe no-op.
+ * an attempt. Every write is conditional on the claim's lease token. The
+ * running-jobs gauge is decremented exactly once per claimed record: release
+ * accounting records the decrement only for `applied` releases, while `stale`
+ * releases record no release metrics because another settlement or lost-claim
+ * path already owned, or will own, that record's exit.
  */
 export const releaseClaims = Effect.fn('Qffect.releaseClaims')(function* (
   storage: QffectStorageService,
   records: readonly ClaimedJobRecord[],
-  options?: { readonly recordReleaseMetrics?: boolean },
-): Effect.fn.Return<void, QffectWorkerError> {
-  yield* Effect.uninterruptible(
+): Effect.fn.Return<
+  readonly { readonly record: ClaimedJobRecord; readonly outcome: ClaimTransitionResult }[],
+  QffectWorkerError
+> {
+  return yield* Effect.uninterruptible(
     Effect.gen(function* () {
       const releasedAt = yield* DateTime.now
-      const shouldRecordReleaseMetrics = options?.recordReleaseMetrics ?? true
-      yield* Effect.forEach(
+      return yield* Effect.forEach(
         records,
         (record) =>
-          storage
-            .release({ ...claimFor(record), releasedAt, runAt: releasedAt })
-            .pipe(Effect.andThen(shouldRecordReleaseMetrics ? recordReleasedMetrics(record) : Effect.void)),
-        { concurrency: 'unbounded', discard: true },
+          Effect.gen(function* () {
+            const outcome = yield* storage.release({ ...claimFor(record), releasedAt, runAt: releasedAt })
+            if (outcome === 'applied') {
+              yield* recordReleasedMetrics(record)
+            }
+            return { record, outcome } as const
+          }),
+        { concurrency: 'unbounded' },
       )
     }),
   )

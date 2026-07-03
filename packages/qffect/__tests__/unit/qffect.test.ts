@@ -46,7 +46,9 @@ import {
 } from 'src'
 import type { ClaimedJobRecord, RetryBackoff, StoredJobRecord } from 'src'
 import type { ReleaseStorageRequest } from 'src'
+import { recordClaimMetrics } from 'src/metrics'
 import { QffectStorageMemory } from 'src/memory'
+import { releaseClaims } from 'src/runtime/execution'
 
 const PdfQueue = defineQueue({
   name: 'test',
@@ -308,6 +310,133 @@ describe('Qffect memory runtime', () => {
         )
       }).pipe(Effect.provide(layer))
     }),
+  )
+
+  it.effect('keeps the running jobs gauge balanced when an interrupted unit and worker teardown both release', () =>
+    Effect.gen(function* () {
+      const handlerStarted = yield* Deferred.make<void>()
+      const interruptHandler = yield* Deferred.make<void>()
+      const firstReleaseRecorded = yield* Deferred.make<void>()
+      const releaseOutcomes: string[] = []
+      let claimCount = 0
+      const BlockingJob = defineJob({
+        name: 'test.interrupted-gauge',
+        queue: PdfQueue,
+        input: Input,
+      })
+      const BlockingHandler = defineHandler(BlockingJob, () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(handlerStarted, void 0)
+          yield* Deferred.await(interruptHandler)
+          return yield* Effect.interrupt
+        }),
+      )
+      const ReleaseTrackingMemoryStorage = Layer.effect(
+        QffectStorage,
+        Effect.gen(function* () {
+          const memory = yield* QffectStorage
+          return QffectStorage.of({
+            ...memory,
+            claimBatch: (request) =>
+              Effect.gen(function* () {
+                if (claimCount > 0) {
+                  return []
+                }
+                const claimed = yield* memory.claimBatch(request)
+                claimCount += claimed.length
+                return claimed
+              }),
+            release: (request) =>
+              memory
+                .release(request)
+                .pipe(
+                  Effect.tap((outcome) =>
+                    Effect.sync(() => void releaseOutcomes.push(outcome)).pipe(
+                      Effect.andThen(Deferred.succeed(firstReleaseRecorded, void 0)),
+                    ),
+                  ),
+                ),
+          })
+        }).pipe(Effect.provide(QffectStorageMemory)),
+      )
+      const layer = Qffect.layer({ jobs: [BlockingJob], queues: [PdfQueue] }).pipe(
+        Layer.provideMerge(ReleaseTrackingMemoryStorage),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        yield* qffect.enqueue(BlockingJob, { value: 'blocked' })
+
+        const worker = yield* Effect.forkChild(qffect.runWorker({ concurrency: 1, handlers: [BlockingHandler] }))
+        yield* Deferred.await(handlerStarted)
+        yield* Deferred.succeed(interruptHandler, void 0)
+        yield* Deferred.await(firstReleaseRecorded)
+        yield* Effect.yieldNow
+        yield* Fiber.interrupt(worker)
+
+        assert.deepStrictEqual(releaseOutcomes, ['applied', 'stale'])
+        const runningMetric = yield* Metric.value(
+          Metric.withAttributes(QffectRunningJobsGauge, {
+            'qffect.job.name': BlockingJob.name,
+            'qffect.queue.name': PdfQueue.name,
+          }),
+        )
+        assert.strictEqual(runningMetric.value, 0)
+      }).pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map()))
+    }),
+  )
+
+  it.effect('does not decrement the running jobs gauge for stale release outcomes', () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe('2024-01-02T03:04:05.006Z')
+      const record: ClaimedJobRecord = {
+        jobId: 'release-stale-gauge',
+        jobName: 'test.release-stale-gauge',
+        queueName: PdfQueue.name,
+        input: { value: 'release-stale-gauge' },
+        state: 'running',
+        attempt: 1,
+        maxAttempts: 1,
+        retryPolicy: { attempts: 1 },
+        priority: 0,
+        enqueuedAt: now,
+        runAt: now,
+        workerId: 'worker-a',
+        leaseToken: 'lease-a',
+        leaseExpiresAt: DateTime.addDuration(now, '1 minute'),
+        lastHeartbeatAt: now,
+      }
+      const releaseOutcomes = ['applied', 'stale'] as const
+      let releaseIndex = 0
+      const storage = QffectStorage.of({
+        enqueueBatch: Effect.fn('ReleaseGaugeStorage.enqueueBatch')(() => Effect.die('not used')),
+        claimBatch: Effect.fn('ReleaseGaugeStorage.claimBatch')(() => Effect.die('not used')),
+        heartbeat: Effect.fn('ReleaseGaugeStorage.heartbeat')(() => Effect.die('not used')),
+        updateProgress: Effect.fn('ReleaseGaugeStorage.updateProgress')(() => Effect.die('not used')),
+        complete: Effect.fn('ReleaseGaugeStorage.complete')(() => Effect.die('not used')),
+        retry: Effect.fn('ReleaseGaugeStorage.retry')(() => Effect.die('not used')),
+        fail: Effect.fn('ReleaseGaugeStorage.fail')(() => Effect.die('not used')),
+        release: Effect.fn('ReleaseGaugeStorage.release')(() =>
+          Effect.sync(() => releaseOutcomes[releaseIndex++] ?? 'stale'),
+        ),
+        pruneTerminalRecords: Effect.fn('ReleaseGaugeStorage.pruneTerminalRecords')(() => Effect.die('not used')),
+        inspectQueues: Effect.fn('ReleaseGaugeStorage.inspectQueues')(() => Effect.die('not used')),
+        setQueuePaused: Effect.fn('ReleaseGaugeStorage.setQueuePaused')(() => Effect.die('not used')),
+      })
+
+      yield* recordClaimMetrics([record])
+      yield* releaseClaims(storage, [record])
+      yield* releaseClaims(storage, [record])
+
+      const runningMetric = yield* Metric.value(
+        Metric.withAttributes(QffectRunningJobsGauge, {
+          'qffect.job.name': record.jobName,
+          'qffect.queue.name': record.queueName,
+        }),
+      )
+      assert.strictEqual(releaseIndex, 2)
+      assert.strictEqual(runningMetric.value, 0)
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
   )
 
   it.effect('drains in-flight claims when a finite consumer closes the worker stream mid-poll', () =>
