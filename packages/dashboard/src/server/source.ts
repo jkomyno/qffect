@@ -583,13 +583,20 @@ export const makePostgresSourceForTest = (
         const storage = yield* QffectStorage
         const now = yield* DateTime.now
         const snapshot = yield* storage.inspectQueues({ now })
+        const queueNames = queueNamesFromSnapshot(snapshot)
+        if (!queueNames.includes(queueName)) {
+          return yield* withPostgresControlSnapshot(readControlSnapshot, {
+            ok: false,
+            message: `Queue "${queueName}" is not known to this PostgreSQL source.`,
+          })
+        }
         const queue = defineQueue({ name: queueName, concurrency: 1 })
         const result = yield* Effect.gen(function* () {
           const qffect = yield* Qffect
           yield* qffect.pauseQueue(queue)
           return { ok: true, message: `Paused ${queueName}. Running jobs continue to settle.` }
         }).pipe(
-          Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))),
+          Effect.provide(qffectLayerForQueues(storage, queueNames)),
           Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
         )
         return yield* withPostgresControlSnapshot(readControlSnapshot, result)
@@ -606,13 +613,20 @@ export const makePostgresSourceForTest = (
         const storage = yield* QffectStorage
         const now = yield* DateTime.now
         const snapshot = yield* storage.inspectQueues({ now })
+        const queueNames = queueNamesFromSnapshot(snapshot)
+        if (!queueNames.includes(queueName)) {
+          return yield* withPostgresControlSnapshot(readControlSnapshot, {
+            ok: false,
+            message: `Queue "${queueName}" is not known to this PostgreSQL source.`,
+          })
+        }
         const queue = defineQueue({ name: queueName, concurrency: 1 })
         const result = yield* Effect.gen(function* () {
           const qffect = yield* Qffect
           yield* qffect.resumeQueue(queue)
           return { ok: true, message: `Resumed ${queueName}. New due claims are eligible again.` }
         }).pipe(
-          Effect.provide(qffectLayerForQueues(storage, queueNamesFromSnapshot(snapshot))),
+          Effect.provide(qffectLayerForQueues(storage, queueNames)),
           Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
         )
         return yield* withPostgresControlSnapshot(readControlSnapshot, result)

@@ -38,10 +38,11 @@ const databaseUrlPresent: Config.Config<Option.Option<string>> = Config.string('
   Config.option,
 )
 
-// Read-only when either the server flag or its VITE_-prefixed alias is set.
-// Absence is meaningful: demo mode stays mutable by default, while PostgreSQL
-// mode defaults to read-only unless a flag explicitly opts into writes.
-const readOnlyFlag = (name: string): Config.Config<Option.Option<boolean>> => Config.boolean(name).pipe(Config.option)
+// QFFECT_DASHBOARD_READONLY: optional server-side restriction. PostgreSQL mode
+// is always read-only by design; this flag can only force demo mode read-only.
+const demoReadOnlyConfig: Config.Config<Option.Option<boolean>> = Config.boolean('QFFECT_DASHBOARD_READONLY').pipe(
+  Config.option,
+)
 
 // QFFECT_DASHBOARD_SOURCE: explicit source selector, "demo" or "postgres".
 const explicitSourceConfig: Config.Config<Option.Option<DashboardSourceMode>> = Config.literals(
@@ -59,15 +60,10 @@ export type DashboardSourceMode = 'demo' | 'postgres'
 
 /** Whether mutating controls are disabled at the server boundary. */
 export const isDashboardReadOnly = (mode: DashboardSourceMode = dashboardSourceMode()): boolean => {
-  const server = Option.getOrUndefined(read(readOnlyFlag('QFFECT_DASHBOARD_READONLY')))
-  const vite = Option.getOrUndefined(read(readOnlyFlag('VITE_QFFECT_DASHBOARD_READONLY')))
-  if (server === true || vite === true) {
+  if (mode === 'postgres') {
     return true
   }
-  if (server === false || vite === false) {
-    return false
-  }
-  return mode === 'postgres'
+  return Option.getOrUndefined(read(demoReadOnlyConfig)) === true
 }
 
 /** The explicit source selector wins; otherwise a Postgres URL selects Postgres, else demo. */

@@ -24,6 +24,9 @@ dashboard build artifacts when intentionally refreshed.
 - Prefer read-only surfaces by default. Mutating controls must be explicit,
   reversible when the underlying qffect contract allows it, and visibly pending
   while the server confirms them.
+- PostgreSQL source mode is unconditionally server-side read-only for v1.
+  `QFFECT_DASHBOARD_READONLY` may only force demo mode read-only; client-bundle
+  `VITE_` variables must never arm server-side writes.
 - Scope mutating controls to the page that owns their target: pause/resume with
   the queues they affect, replay/delete on job detail, retention and the
   demo/stress harness on the Postgres Ops page. Keep overview, jobs list,
