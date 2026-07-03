@@ -318,6 +318,15 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
               if (claimed.length >= request.maxCount) {
                 break
               }
+              // READ COMMITTED fixes a statement's snapshot before the
+              // statement can block on a statement-local advisory lock. Take
+              // the transaction-scoped queue lock in its own statement so each
+              // later drain statement counts running jobs from a snapshot taken
+              // after competing claim transactions have committed. Queues are
+              // visited in sorted order by `queuesByName`, preserving deadlock
+              // freedom when a request claims across multiple queues.
+              yield* tx.execute(sql`select pg_advisory_xact_lock(746339, hashtext(${queue.name}))`)
+
               // A holder so the two starvation phases share one queue capacity:
               // together they never exceed the queue's free slots or `maxCount`.
               const cap = { value: request.maxCount - claimed.length }
@@ -330,10 +339,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                     const take = Math.min(cap.value, request.maxCount - claimed.length)
                     const rows = rawRows(
                       yield* tx.execute<ClaimPhaseRow>(sql`
-                        with lock_queue as (
-                          select pg_advisory_xact_lock(746339, hashtext(${queue.name}))
-                        ),
-                        active_running as (
+                        with active_running as (
                           select count(*)::integer as running
                           from qffect_jobs
                           where queue_name = ${queue.name}
@@ -343,7 +349,6 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                         capacity as (
                           select greatest(0, least(${take}, ${queue.concurrency} - active_running.running))::integer as take
                           from active_running
-                          cross join lock_queue
                         ),
                         queued_candidates as (
                           select q.job_id, q.state, q.attempt, q.max_attempts, q.priority, q.run_at, q.enqueued_at

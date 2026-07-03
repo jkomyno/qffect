@@ -135,6 +135,11 @@ const makeRecord = (jobId: string, maxAttempts = 1): StoredJobRecord => ({
   runAt: fixed,
 })
 
+const makeQueueRecord = (queueName: string, jobId: string, maxAttempts = 1): StoredJobRecord => ({
+  ...makeRecord(jobId, maxAttempts),
+  queueName,
+})
+
 const CrashClaimed = Schema.Struct({
   type: Schema.Literal('claimed'),
   leaseExpiresAt: Schema.String,
@@ -410,6 +415,47 @@ describe('QffectStoragePostgres', () => {
 
       assert.strictEqual(claims.flat().length, 1)
     }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('never exceeds queue concurrency under concurrent claims', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const pg = yield* Pg.PgClient
+
+      for (let i = 0; i < 15; i += 1) {
+        const queueName = `concurrency-race-${i}`
+        yield* storage.enqueueBatch({
+          records: [makeQueueRecord(queueName, `${queueName}-a`), makeQueueRecord(queueName, `${queueName}-b`)],
+        })
+
+        const claim = (workerId: string, leaseToken: string) =>
+          storage.claimBatch({
+            queues: [{ name: queueName, concurrency: 1 }],
+            now: fixed,
+            workerId,
+            leaseToken,
+            leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+            maxCount: 2,
+          })
+
+        const claims = yield* Effect.all(
+          [claim(`worker-a-${i}`, `lease-a-${i}`), claim(`worker-b-${i}`, `lease-b-${i}`)],
+          { concurrency: 2 },
+        )
+
+        assert.lengthOf(claims.flat(), 1)
+
+        const rows = yield* pg<{ running: number }>`
+          select count(*)::integer as running
+          from qffect_jobs
+          where queue_name = ${queueName}
+            and state = 'running'
+        `
+        const [row] = rows
+        assertDefined(row)
+        assert.strictEqual(row.running, 1)
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
   )
 
   it.effect('enforces durable queue capacity across jobs', () =>
