@@ -194,6 +194,15 @@ export interface QueueSnapshotCounts {
   readonly total: number
 }
 
+export interface QueueSnapshotBaseCounts {
+  readonly due: number
+  readonly delayed: number
+  readonly activeRunning: number
+  readonly expiredRunning: number
+  readonly completed: number
+  readonly failed: number
+}
+
 export interface RunningJobSnapshot {
   readonly jobId: JobId
   readonly queueName: string
@@ -235,21 +244,38 @@ type MutableQueueSnapshotCounts = {
   -readonly [Key in keyof QueueSnapshotCounts]: QueueSnapshotCounts[Key]
 }
 
-const emptyMutableQueueSnapshotCounts = (): MutableQueueSnapshotCounts => ({
-  backlog: 0,
-  queued: 0,
+const emptyQueueSnapshotBaseCounts = (): QueueSnapshotBaseCounts => ({
   due: 0,
   delayed: 0,
-  running: 0,
   activeRunning: 0,
   expiredRunning: 0,
   completed: 0,
   failed: 0,
-  terminal: 0,
-  total: 0,
 })
 
-export const emptyQueueSnapshotCounts = (): QueueSnapshotCounts => emptyMutableQueueSnapshotCounts()
+export const deriveQueueSnapshotCounts = (base: QueueSnapshotBaseCounts): QueueSnapshotCounts => {
+  const queued = base.due + base.delayed
+  const running = base.activeRunning + base.expiredRunning
+  const terminal = base.completed + base.failed
+  return {
+    backlog: queued + base.expiredRunning,
+    queued,
+    due: base.due,
+    delayed: base.delayed,
+    running,
+    activeRunning: base.activeRunning,
+    expiredRunning: base.expiredRunning,
+    completed: base.completed,
+    failed: base.failed,
+    terminal,
+    total: queued + running + terminal,
+  }
+}
+
+export const emptyQueueSnapshotCounts = (): QueueSnapshotCounts =>
+  deriveQueueSnapshotCounts(emptyQueueSnapshotBaseCounts())
+
+const emptyMutableQueueSnapshotCounts = (): MutableQueueSnapshotCounts => ({ ...emptyQueueSnapshotCounts() })
 
 export const makeQueueSnapshot = (
   inspectedAt: DateTime.Utc,
@@ -285,8 +311,12 @@ const addCounts = (target: MutableQueueSnapshotCounts, counts: QueueSnapshotCoun
 }
 
 /**
- * Storage port for queue adapters. The runtime owns all state-transition
- * decisions; adapters only persist the transitions described on each method.
+ * Storage port for queue adapters. The runtime owns settlement decisions:
+ * complete/retry/fail/release choices, retry due times, and handler timeouts.
+ * `claimBatch` is the adapter-owned decision point because durable concurrency,
+ * pause admission, expired-lease recovery, and atomic claim/fail transitions
+ * must be decided where state is persisted. Each method documents its exact
+ * obligations.
  */
 export interface QffectStorageService {
   /**
@@ -306,22 +336,31 @@ export interface QffectStorageService {
     request: EnqueueBatchStorageRequest,
   ) => Effect.Effect<Arr.NonEmptyReadonlyArray<EnqueueResult>, QffectStorageError>
   /**
-   * Atomically selects up to `maxCount` records that are claimable — `queued`
-   * and due (`runAt <= now`), or `running` with an expired lease — across the
-   * requested queues, subject to each queue's remaining durable capacity,
-   * flips them to `running` under the supplied lease token, and returns them.
+   * Adapter-owned claim decision point. In one atomic operation, selects up to
+   * `maxCount` records that are claimable and flips every returned record to
+   * `running` under the supplied worker id and one lease token for the whole
+   * batch; settlement remains conditional on (`jobId`, `workerId`,
+   * `leaseToken`) per record.
+   *
+   * Claimable records are due `queued` records (`runAt <= now`) and expired
+   * `running` records. An expired-lease reclaim increments `attempt`, because
+   * the abandoned run consumed the previous attempt. An expired `running`
+   * record with no attempts left is transitioned to `failed` with an
+   * `interrupted` failure instead of being returned, and that synthesized
+   * failure does not consume queue capacity or the request's `maxCount`.
+   *
+   * Paused queues admit nothing: neither due records nor expired-lease
+   * recovery. For active queues, claims respect each queue's remaining durable
+   * `concurrency` across all workers.
+   *
    * Queues are visited in stable name order; within a queue both claimable
    * populations compete in `(priority, runAt, enqueuedAt, jobId)` ascending
    * order (ADR-0023), except that records older than `request.agedBefore` are
    * claimed first, oldest-`(runAt, enqueuedAt, jobId)`-first, bounding how long
-   * priority can hold a record back (ADR-0027). The `jobId` tiebreak follows each adapter's native
-   * string ordering — code units in memory, database collation in
-   * PostgreSQL — which agree for the default ULID generator. One lease token
-   * covers every record of one claim batch; settlement stays conditional on
-   * (`jobId`, `workerId`, `leaseToken`) per record. An expired `running`
-   * record whose attempts are exhausted is failed with an `interrupted`
-   * failure instead of being reclaimed, without consuming capacity. Returns
-   * an empty array when nothing is claimable.
+   * priority can hold a record back (ADR-0027). The `jobId` tiebreak follows
+   * each adapter's native string ordering — code units in memory, database
+   * collation in PostgreSQL — which agree for the default ULID generator.
+   * Returns an empty array when nothing is claimable.
    */
   readonly claimBatch: (
     request: ClaimBatchStorageRequest,
@@ -346,7 +385,10 @@ export interface QffectStorageService {
    * attempt. The runtime calls this when a worker is interrupted before the
    * job settles, or when it finds a claim for a job this worker does not know
    * how to run, so the claim does not hold queue capacity forever. The write is
-   * conditional on the current lease token; the runtime owns the next due time.
+   * conditional on the owner triple (`jobId`, `workerId`, `leaseToken`) and
+   * applies even if the lease has expired: an expired but unstolen claim returns
+   * to `queued` without consuming an attempt, while a claim stolen by another
+   * lease reports `'stale'`. The runtime owns the next due time.
    */
   readonly release: (request: ReleaseStorageRequest) => Effect.Effect<ClaimTransitionResult, QffectStorageError>
   /**

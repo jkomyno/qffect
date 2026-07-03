@@ -192,6 +192,24 @@ export const makeStorageTransientRetrySchedule = (
   return policy.jitter ? Schedule.jittered(exponential) : exponential
 }
 
+export const findStorageRetryBudgetIssue = (
+  policy: StorageTransientRetryPolicy,
+  leaseDuration: Duration.Duration,
+  heartbeatInterval: Duration.Duration,
+): string | undefined => {
+  // Worst case for `times` exponential retries is baseDelay * (2^times - 1),
+  // stretched up to 1.2x by jitter. A heartbeat retrying on this budget must
+  // settle before the lease it renews can expire, so the budget has to fit
+  // inside `leaseDuration - heartbeatInterval` (ADR-0011's safety envelope).
+  // Computed in numeric millis: `Duration.times` would throw on a fractional
+  // multiplier when the base delay is nanos-backed (e.g. `500 micros`).
+  const worstCase = (2 ** policy.times - 1) * (policy.jitter ? 1.2 : 1)
+  const retryBudget = Duration.millis(Duration.toMillis(policy.baseDelay) * worstCase)
+  return Duration.isLessThan(retryBudget, Duration.subtract(leaseDuration, heartbeatInterval))
+    ? undefined
+    : 'must stay below leaseDuration minus heartbeatInterval'
+}
+
 const finite = Schema.makeFilter<Duration.Duration>((duration) => Duration.isFinite(duration) || 'must be finite')
 
 const positive = Schema.makeFilter<Duration.Duration>(
@@ -315,18 +333,19 @@ const findPolicyIssue = (policy: QffectRuntimePolicy): InvalidRuntimePolicyError
       reason: 'must be shorter than leaseDuration',
     })
   }
-  // Worst case for `times` exponential retries is baseDelay * (2^times - 1),
-  // stretched up to 1.2x by jitter. A heartbeat retrying on this budget must
-  // settle before the lease it renews can expire, so the budget has to fit
-  // inside `leaseDuration - heartbeatInterval` (ADR-0011's safety envelope).
-  // Computed in numeric millis: `Duration.times` would throw on a fractional
-  // multiplier when the base delay is nanos-backed (e.g. `500 micros`).
-  const worstCase = (2 ** policy.storageTransientRetryTimes - 1) * (policy.storageTransientRetryJitter ? 1.2 : 1)
-  const retryBudget = Duration.millis(Duration.toMillis(policy.storageTransientRetryBaseDelay) * worstCase)
-  if (!Duration.isLessThan(retryBudget, Duration.subtract(policy.leaseDuration, policy.heartbeatInterval))) {
+  const storageRetryIssue = findStorageRetryBudgetIssue(
+    {
+      times: policy.storageTransientRetryTimes,
+      baseDelay: policy.storageTransientRetryBaseDelay,
+      jitter: policy.storageTransientRetryJitter,
+    },
+    policy.leaseDuration,
+    policy.heartbeatInterval,
+  )
+  if (storageRetryIssue !== undefined) {
     return new InvalidRuntimePolicyError({
       subject: 'storageTransientRetryBudget',
-      reason: 'must stay below leaseDuration minus heartbeatInterval',
+      reason: storageRetryIssue,
     })
   }
   return undefined

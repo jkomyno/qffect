@@ -105,6 +105,7 @@ export {
   type QffectStorageService,
   type QueueClaimPolicy,
   type QueueJobSnapshot,
+  type QueueSnapshotBaseCounts,
   type QueueSnapshot,
   type QueueSnapshotCounts,
   type QueueSnapshotRequest,
@@ -117,6 +118,7 @@ export {
   type StoredJobState,
   type TerminalStatePruneRequest,
   type UpdateJobProgressStorageRequest,
+  deriveQueueSnapshotCounts,
   emptyQueueSnapshotCounts,
   makeQueueSnapshot,
 } from './storage'

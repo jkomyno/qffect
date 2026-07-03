@@ -605,8 +605,6 @@ const updateJobProgress = (
     const updatedAt = yield* DateTime.now
     yield* storage.updateProgress({ ...claimFor(record), updatedAt, progress })
   }).pipe(
-    Effect.catchTag('QffectStorageError', (error) =>
-      Effect.logWarning('qffect job progress update failed', error).pipe(Effect.asVoid),
-    ),
+    Effect.catchCause((cause) => Effect.logWarning('qffect job progress update failed', cause)),
     Effect.asVoid,
   )

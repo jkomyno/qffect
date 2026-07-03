@@ -681,6 +681,28 @@ describe('Qffect memory runtime', () => {
     }).pipe(Effect.provide(layerFor(SucceedJob))),
   )
 
+  it.effect('rejects programmatic storage retry budgets that exceed the heartbeat lease envelope', () =>
+    Effect.gen(function* () {
+      const qffect = yield* Qffect
+      const error = yield* qffect.processJobs({ concurrency: 1, handlers: [SucceedHandler] }).pipe(
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.provideService(QffectHeartbeatInterval, Duration.seconds(1)),
+        Effect.provideService(QffectLeaseDuration, Duration.seconds(2)),
+        Effect.provideService(QffectStorageTransientRetryPolicy, {
+          times: 3,
+          baseDelay: Duration.seconds(1),
+          jitter: false,
+        }),
+        Effect.flip,
+      )
+
+      assertInstanceOf(error, InvalidWorkerOptionsError)
+      assert.strictEqual(error.subject, 'storage transient retry budget')
+      assert.strictEqual(error.reason, 'must stay below leaseDuration minus heartbeatInterval')
+    }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
   it.effect('rejects worker concurrency that is not a positive integer', () =>
     Effect.gen(function* () {
       const qffect = yield* Qffect
@@ -1266,6 +1288,51 @@ describe('Qffect memory runtime', () => {
       const claimed = events.find((event) => event.type === 'job.claimed')
       assert.strictEqual(claimed?.jobId, result.jobId)
     }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('keeps the job successful when progress persistence defects', () =>
+    Effect.gen(function* () {
+      const ProgressJob = defineJob({
+        name: 'test.progress-defect',
+        queue: PdfQueue,
+        input: Input,
+      })
+      const ProgressHandler = defineHandler(ProgressJob, ({ ctx }) =>
+        ctx.updateProgress({ message: 'halfway' }).pipe(Effect.andThen(Effect.void)),
+      )
+      const DefectingProgressStorage = Layer.effect(
+        QffectStorage,
+        Effect.gen(function* () {
+          const memory = yield* QffectStorage
+          return QffectStorage.of({
+            ...memory,
+            updateProgress: Effect.fn('DefectingProgressStorage.updateProgress')(() =>
+              Effect.die(new Error('progress persistence exploded')),
+            ),
+          })
+        }).pipe(Effect.provide(QffectStorageMemory)),
+      )
+      const layer = Qffect.layer({ jobs: [ProgressJob], queues: [PdfQueue] }).pipe(
+        Layer.provideMerge(DefectingProgressStorage),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const result = yield* qffect.enqueue(ProgressJob, { value: 'ok' })
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [ProgressHandler] })
+          .pipe(Stream.take(3), Stream.runCollect)
+        const completed = events[2]
+        assertTrue(completed?.type === 'job.completed')
+        assert.strictEqual(completed.jobId, result.jobId)
+
+        const snapshot = yield* qffect.inspectQueues({ jobNames: [ProgressJob.name] })
+        const progressGroup = snapshot.groups.find((group) => group.jobName === ProgressJob.name)
+        assertDefined(progressGroup)
+        assert.strictEqual(progressGroup.counts.completed, 1)
+        assert.strictEqual(progressGroup.counts.failed, 0)
+      }).pipe(Effect.provide(layer))
+    }),
   )
 
   it.effect('emits job.lost and keeps polling when settlement finds a stale claim', () =>

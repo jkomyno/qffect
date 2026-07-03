@@ -6,6 +6,7 @@ import {
   InvalidInspectionOptionsError,
   Qffect,
   QffectSnapshotJobsGauge,
+  deriveQueueSnapshotCounts,
   defineHandler,
   defineJob,
   defineQueue,
@@ -50,6 +51,31 @@ const layer = Qffect.layer({ jobs: [RunningJob, DueJob, DelayedJob], queues: [In
 const base = DateTime.makeUnsafe('2026-06-14T00:00:00.000Z')
 
 describe('Qffect queue inspection', () => {
+  it('derives complete snapshot counts from base partitions', () => {
+    const counts = deriveQueueSnapshotCounts({
+      due: 2,
+      delayed: 3,
+      activeRunning: 5,
+      expiredRunning: 7,
+      completed: 11,
+      failed: 13,
+    })
+
+    assert.deepStrictEqual(counts, {
+      due: 2,
+      delayed: 3,
+      queued: 5,
+      activeRunning: 5,
+      expiredRunning: 7,
+      running: 12,
+      completed: 11,
+      failed: 13,
+      terminal: 24,
+      backlog: 12,
+      total: 41,
+    })
+  })
+
   it.effect('returns storage-backed counts and the latest running-job progress', () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.toEpochMillis(base))

@@ -11,6 +11,7 @@ import {
   QffectRetentionMaintenanceInterval,
   QffectStorage,
   QffectStorageError,
+  QffectStorageTransientRetryPolicy,
   QffectTerminalRetentionPolicy,
   defineBatchHandler,
   defineHandler,
@@ -114,6 +115,11 @@ describe('Qffect continuous claiming (ADR-0022)', () => {
             Effect.provideService(QffectPollInterval, Duration.seconds(1)),
             Effect.provideService(QffectLeaseDuration, Duration.seconds(1)),
             Effect.provideService(QffectHeartbeatInterval, Duration.millis(500)),
+            Effect.provideService(QffectStorageTransientRetryPolicy, {
+              times: 1,
+              baseDelay: Duration.millis(100),
+              jitter: false,
+            }),
             Effect.forkChild,
           )
         yield* Deferred.await(firstIdleSeen)

@@ -2,7 +2,12 @@ import { Duration, Effect } from 'effect'
 import { InvalidDefinitionError, InvalidWorkerOptionsError } from '../errors'
 import { isBatchHandler } from '../model'
 import type { AnyWorkerHandler, WorkerOptions } from '../model'
-import { QffectHeartbeatInterval, QffectLeaseDuration } from '../policy'
+import {
+  findStorageRetryBudgetIssue,
+  QffectHeartbeatInterval,
+  QffectLeaseDuration,
+  QffectStorageTransientRetryPolicy,
+} from '../policy'
 import { findPositiveDurationIssue, findRetryPolicyIssue } from '../retry'
 import type { QueueClaimPolicy } from '../storage'
 import type { QffectOptions } from './qffect'
@@ -14,10 +19,18 @@ export const validateWorkerTiming = Effect.fn('Qffect.validateWorkerTiming')(fun
 > {
   const heartbeatInterval = yield* QffectHeartbeatInterval
   const leaseDuration = yield* QffectLeaseDuration
+  const storageTransientRetryPolicy = yield* QffectStorageTransientRetryPolicy
   if (Duration.isGreaterThanOrEqualTo(heartbeatInterval, leaseDuration)) {
     return yield* new InvalidWorkerOptionsError({
       subject: 'heartbeat interval',
       reason: 'must be shorter than the lease duration',
+    })
+  }
+  const storageRetryIssue = findStorageRetryBudgetIssue(storageTransientRetryPolicy, leaseDuration, heartbeatInterval)
+  if (storageRetryIssue !== undefined) {
+    return yield* new InvalidWorkerOptionsError({
+      subject: 'storage transient retry budget',
+      reason: storageRetryIssue,
     })
   }
 })

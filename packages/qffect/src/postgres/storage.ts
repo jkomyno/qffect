@@ -18,6 +18,7 @@ import {
   type QueueClaimPolicy,
   type QueueJobSnapshot,
   type QueueSnapshot,
+  type QueueSnapshotBaseCounts,
   type QueueSnapshotCounts,
   type QueueSnapshotRequest,
   type RunningJobSnapshot,
@@ -26,7 +27,7 @@ import {
   type SetQueuePausedStorageRequest,
   type TerminalStatePruneRequest,
   type UpdateJobProgressStorageRequest,
-  emptyQueueSnapshotCounts,
+  deriveQueueSnapshotCounts,
   makeQueueSnapshot,
 } from '../storage'
 import { catchStorageError, isRetryableStorageCause, transitionResult } from './errors'
@@ -694,11 +695,8 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         .select({
           queueName: qffectJobs.queueName,
           jobName: qffectJobs.jobName,
-          total: sql<number>`count(*)::int`,
-          queued: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued')::int`,
           due: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued' and ${qffectJobs.runAt} <= ${now})::int`,
           delayed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued' and ${qffectJobs.runAt} > ${now})::int`,
-          running: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running')::int`,
           activeRunning: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running' and ${qffectJobs.leaseExpiresAt} > ${now})::int`,
           expiredRunning: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running' and (${qffectJobs.leaseExpiresAt} <= ${now} or ${qffectJobs.leaseExpiresAt} is null))::int`,
           completed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'completed')::int`,
@@ -826,26 +824,10 @@ const pausedQueuesWhere = (request: QueueSnapshotRequest): SQL | undefined => {
 }
 
 const countsFromSnapshotRow = (row: {
-  readonly total: number
-  readonly queued: number
   readonly due: number
   readonly delayed: number
-  readonly running: number
   readonly activeRunning: number
   readonly expiredRunning: number
   readonly completed: number
   readonly failed: number
-}): QueueSnapshotCounts => ({
-  ...emptyQueueSnapshotCounts(),
-  total: row.total,
-  queued: row.queued,
-  due: row.due,
-  delayed: row.delayed,
-  running: row.running,
-  activeRunning: row.activeRunning,
-  expiredRunning: row.expiredRunning,
-  completed: row.completed,
-  failed: row.failed,
-  terminal: row.completed + row.failed,
-  backlog: row.queued + row.expiredRunning,
-})
+}): QueueSnapshotCounts => deriveQueueSnapshotCounts(row satisfies QueueSnapshotBaseCounts)

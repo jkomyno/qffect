@@ -13,7 +13,7 @@ import {
   type JobClaim,
   type PruneStorageRequest,
   type PruneStorageResult,
-  type QueueSnapshotCounts,
+  type QueueSnapshotBaseCounts,
   type QueueSnapshotRequest,
   type RunningJobSnapshot,
   type ReleaseStorageRequest,
@@ -22,7 +22,7 @@ import {
   type StoredJobRecord,
   type TerminalStatePruneRequest,
   type UpdateJobProgressStorageRequest,
-  emptyQueueSnapshotCounts,
+  deriveQueueSnapshotCounts,
   makeQueueSnapshot,
 } from './storage'
 import { BucketedMinHeap } from './util/bucket-heap'
@@ -478,7 +478,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
             const group: MutableQueueJobSnapshot = {
               queueName: record.queueName,
               jobName: record.jobName,
-              counts: { ...emptyQueueSnapshotCounts() },
+              baseCounts: emptyMutableQueueSnapshotBaseCounts(),
               runningJobs: [],
             }
             groups.set(key, group)
@@ -494,15 +494,12 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
             }
 
             const group = groupFor(record)
-            group.counts.total += 1
             switch (record.state) {
               case 'queued': {
-                group.counts.queued += 1
-                group.counts.backlog += 1
                 if (DateTime.Order(record.runAt, request.now) <= 0) {
-                  group.counts.due += 1
+                  group.baseCounts.due += 1
                 } else {
-                  group.counts.delayed += 1
+                  group.baseCounts.delayed += 1
                 }
                 group.nextRunAt = minDateTime(group.nextRunAt, record.runAt)
                 group.oldestQueuedAt = minDateTime(group.oldestQueuedAt, record.enqueuedAt)
@@ -510,23 +507,19 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
               }
               case 'running': {
                 const active = hasActiveLease(record, request.now)
-                group.counts.running += 1
                 if (active) {
-                  group.counts.activeRunning += 1
+                  group.baseCounts.activeRunning += 1
                 } else {
-                  group.counts.expiredRunning += 1
-                  group.counts.backlog += 1
+                  group.baseCounts.expiredRunning += 1
                 }
                 group.runningJobs.push(runningJobSnapshot(record, active))
                 break
               }
               case 'completed':
-                group.counts.completed += 1
-                group.counts.terminal += 1
+                group.baseCounts.completed += 1
                 break
               case 'failed':
-                group.counts.failed += 1
-                group.counts.terminal += 1
+                group.baseCounts.failed += 1
                 break
             }
           }
@@ -542,7 +535,11 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           return makeQueueSnapshot(
             request.now,
             [...groups.values()].map((group) => ({
-              ...group,
+              queueName: group.queueName,
+              jobName: group.jobName,
+              counts: deriveQueueSnapshotCounts(group.baseCounts),
+              ...(group.nextRunAt !== undefined ? { nextRunAt: group.nextRunAt } : undefined),
+              ...(group.oldestQueuedAt !== undefined ? { oldestQueuedAt: group.oldestQueuedAt } : undefined),
               runningJobs: group.runningJobs.toSorted((left, right) => left.jobId.localeCompare(right.jobId)),
             })),
             pausedInSelection,
@@ -567,11 +564,24 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
 interface MutableQueueJobSnapshot {
   readonly queueName: string
   readonly jobName: string
-  readonly counts: { -readonly [Key in keyof QueueSnapshotCounts]: QueueSnapshotCounts[Key] }
+  readonly baseCounts: MutableQueueSnapshotBaseCounts
   nextRunAt?: DateTime.Utc
   oldestQueuedAt?: DateTime.Utc
   readonly runningJobs: RunningJobSnapshot[]
 }
+
+type MutableQueueSnapshotBaseCounts = {
+  -readonly [Key in keyof QueueSnapshotBaseCounts]: QueueSnapshotBaseCounts[Key]
+}
+
+const emptyMutableQueueSnapshotBaseCounts = (): MutableQueueSnapshotBaseCounts => ({
+  due: 0,
+  delayed: 0,
+  activeRunning: 0,
+  expiredRunning: 0,
+  completed: 0,
+  failed: 0,
+})
 
 const runningJobSnapshot = (record: StoredJobRecord, active: boolean): RunningJobSnapshot => ({
   jobId: record.jobId,
