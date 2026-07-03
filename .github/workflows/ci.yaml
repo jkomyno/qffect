@@ -71,6 +71,9 @@ jobs:
       - name: '🚨 Lint code'
         run: pnpm lint:ci
 
+      - name: '🔒 Check version lockstep'
+        run: pnpm check:lockstep
+
       - name: '🧳 Run unit tests'
         run: pnpm test:unit
 

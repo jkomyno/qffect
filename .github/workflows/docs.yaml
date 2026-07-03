@@ -40,3 +40,6 @@ jobs:
 
       - name: '🚨 Lint docs and repo guidance'
         run: pnpm lint:ci
+
+      - name: '🔒 Check version lockstep'
+        run: pnpm check:lockstep

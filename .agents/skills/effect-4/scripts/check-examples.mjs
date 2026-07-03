@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // Typechecks every fenced ts/typescript code block in this skill against the
-// pinned Effect version, so the examples stay honest when the beta bumps.
+// catalog-pinned Effect version, so the examples stay honest when the beta bumps.
 //
 // Usage:
 //   node check-examples.mjs              # checks SKILL.md + references/*.md
 //   node check-examples.mjs <file.md>... # checks the given markdown files
 //
 // First run bootstraps a scratch package under the OS temp dir (npm install of
-// the pinned effect + @effect/platform-node + typescript); later runs reuse it.
+// catalog-pinned effect + @effect/platform-node + typescript); later runs reuse it.
 // A fence tagged `ts no-check` is skipped — use sparingly, with a reason.
 //
 // Exit code 0 = every checked block compiles; 1 = at least one error.
@@ -15,13 +15,62 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-// Keep in sync with the `effect` entry in pnpm-workspace.yaml's catalog.
-const EFFECT_VERSION = '4.0.0-beta.78'
-const TYPESCRIPT_VERSION = '5.9.3'
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
+const SKILL_DIR = path.resolve(SCRIPT_DIR, '..')
+const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..', '..', '..')
 
-const SKILL_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
-const SCRATCH = path.join(os.tmpdir(), `effect4-skill-check-${EFFECT_VERSION}`)
+const stripQuotes = (value) => {
+  const trimmed = value.trim()
+  if ((trimmed.startsWith("'") && trimmed.endsWith("'")) || (trimmed.startsWith('"') && trimmed.endsWith('"'))) {
+    return trimmed.slice(1, -1)
+  }
+  return trimmed
+}
+
+const readCatalog = () => {
+  const catalog = new Map()
+  let inCatalog = false
+
+  for (const line of fs.readFileSync(path.join(REPO_ROOT, 'pnpm-workspace.yaml'), 'utf8').split('\n')) {
+    const trimmed = line.trim()
+
+    if (!inCatalog) {
+      if (/^catalog:\s*(?:#.*)?$/.test(line)) inCatalog = true
+      continue
+    }
+
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    if (/^\S/.test(line)) break
+
+    const match = line.match(/^\s+([^:]+):\s*(.*?)\s*(?:#.*)?$/)
+    if (!match) continue
+
+    catalog.set(stripQuotes(match[1]), stripQuotes(match[2]))
+  }
+
+  return catalog
+}
+
+const requireCatalogValue = (catalog, packageName) => {
+  const value = catalog.get(packageName)
+  if (value === undefined || value === '') {
+    console.error(`Missing ${packageName} in pnpm-workspace.yaml catalog`)
+    process.exit(1)
+  }
+  return value
+}
+
+const sanitizeCachePart = (value) => value.replace(/[^A-Za-z0-9.-]/g, '_')
+
+const catalog = readCatalog()
+const effectVersion = requireCatalogValue(catalog, 'effect')
+const typescriptSpec = requireCatalogValue(catalog, 'typescript')
+const SCRATCH = path.join(
+  os.tmpdir(),
+  `effect4-skill-check-${sanitizeCachePart(effectVersion)}-ts-${sanitizeCachePart(typescriptSpec)}`,
+)
 
 const bootstrap = () => {
   if (fs.existsSync(path.join(SCRATCH, 'node_modules', 'effect', 'package.json'))) return
@@ -36,9 +85,9 @@ const bootstrap = () => {
     [
       'install',
       '--silent',
-      `effect@${EFFECT_VERSION}`,
-      `@effect/platform-node@${EFFECT_VERSION}`,
-      `typescript@${TYPESCRIPT_VERSION}`,
+      `effect@${effectVersion}`,
+      `@effect/platform-node@${effectVersion}`,
+      `typescript@${typescriptSpec}`,
       '@types/node',
     ],
     { cwd: SCRATCH, stdio: 'inherit' },

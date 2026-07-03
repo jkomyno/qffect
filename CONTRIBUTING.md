@@ -40,7 +40,8 @@ Run the relevant subset while you work, and the full set before opening a pull
 request — these are exactly what CI runs:
 
 ```sh
-pnpm lint:ci    # oxfmt --check + oxlint
+pnpm lint:ci        # oxfmt --check + oxlint
+pnpm check:lockstep # effect / drizzle-orm pins move together across catalog, peers, docs
 pnpm typecheck
 pnpm test
 pnpm build

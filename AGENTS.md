@@ -98,6 +98,9 @@ pnpm build
 Documentation-only PR paths skipped by the main build workflow are covered by
 `.github/workflows/docs.yaml`, which runs `pnpm lint:ci`.
 
+Version pins that must move together are covered by `pnpm check:lockstep`,
+which runs in both the main CI and docs workflows.
+
 ## Decision Principles
 
 ### How to decide what to do
