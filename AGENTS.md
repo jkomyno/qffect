@@ -105,6 +105,18 @@ Documentation-only PR paths skipped by the main build workflow are covered by
 Version pins that must move together are covered by `pnpm check:lockstep`,
 which runs in both the main CI and docs workflows.
 
+## Releases
+
+Releases are changeset-driven: pushing changesets to `main` makes
+`.github/workflows/release.yaml` open or update a "chore: version packages"
+PR, and merging that PR publishes `qffect` to npm through trusted publishing
+(OIDC) — there is no `NPM_TOKEN` secret. The publisher identity is this
+repository plus the `release.yaml` workflow filename; the one-time bootstrap
+for a brand-new package (npm cannot first-publish through OIDC) is documented
+in the root README under "Publishing (OIDC)". `@qffect/dashboard` and
+`@qffect/examples` are private and ignored by changesets; only `qffect`
+is published.
+
 ## Decision Principles
 
 ### How to decide what to do

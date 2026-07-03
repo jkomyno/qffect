@@ -235,6 +235,41 @@ The dashboard runs on `http://localhost:3010` in demo mode by default. Set
 `QFFECT_DASHBOARD_POSTGRES_URL` to inspect a PostgreSQL-backed qffect database.
 PostgreSQL mode is read-only in v1.
 
+## Publishing (OIDC)
+
+Releases are driven by [changesets](.changeset/README.md) and the
+[Release workflow](.github/workflows/release.yaml). Pushing changesets to
+`main` opens (or updates) a "chore: version packages" PR; merging that PR runs
+`pnpm release`, which builds and publishes to npm through
+[npm trusted publishing (OIDC)](https://docs.npmjs.com/trusted-publishers) —
+no `NPM_TOKEN` secret exists in this repository. `pnpm -r publish` skips
+versions that are already on the registry, so re-running the job is safe.
+
+npm cannot publish the _first_ version of a package through OIDC, and a
+trusted publisher can only be configured for a package that already exists on
+the registry. Bootstrapping a brand-new package is therefore a one-time manual
+flow:
+
+1. Make sure the GitHub repository is public — `--provenance` refuses to
+   attest builds of private repositories.
+2. From a clean checkout of the release-ready commit, publish once with your
+   own npm account (use `pnpm publish`, not `npm publish`: it resolves the
+   `catalog:` dependency ranges at pack time):
+
+   ```sh
+   npm login
+   pnpm --filter qffect build
+   pnpm --filter qffect publish
+   ```
+
+3. Configure the trusted publisher for the package (npmjs.com → package →
+   Settings → Trusted publisher, or `npm trust`): provider **GitHub Actions**,
+   organization or user `jkomyno`, repository `qffect`, workflow filename
+   `release.yaml`, environment left empty.
+
+From then on the Release workflow handles every publish; nothing manual
+remains.
+
 ## License
 
 Published under the [MIT](./LICENSE) license.
