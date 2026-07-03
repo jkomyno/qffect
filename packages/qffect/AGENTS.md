@@ -18,6 +18,9 @@ and generated package build artifacts when intentionally refreshed.
 - Public API flows through `src/index.ts`, `src/memory.ts`, `src/postgres.ts`,
   and the package `exports` map. Keep source exports, built entrypoints, types,
   README tables, and package metadata aligned.
+- `engines.node` stays at `>=24` because the only runtime dependency (`uniku`)
+  declares `node >=24.13.0`; do not claim Node 22 support, and revisit if
+  `uniku` relaxes upstream.
 - Domain models, runtime execution, retry policy, queue inspection, metrics, and
   storage contracts stay Effect-first and Schema-backed. Model expected failures
   as typed errors.
