@@ -636,9 +636,13 @@ const replay = await Effect.runPromise(
     Effect.provide(Layer.mergeAll(PgLayer, QffectIdGenerator.layer)),
   ),
 )
+
+const throughput = await Effect.runPromise(
+  QffectStoragePostgres.inspectThroughput({ windowSeconds: 60 }).pipe(Effect.provide(PgLayer)),
+)
 ```
 
-`inspectJobs` returns qffect-owned DTOs with encoded payloads, retry-policy snapshots when present, terminal failure payloads, progress, and lease metadata. `inspectSchemaStatus` reads the real migration ledger and validates it against the current release. `deleteTerminalJob` deletes only `completed` or `failed` rows. `replayTerminalJob` clones one retained terminal row into a fresh `queued` row with a new job id, preserving the already-encoded input, queue/job names, priority, and retry-policy snapshot; it returns a `missing-retry-policy` outcome for legacy terminal rows that predate that snapshot.
+`inspectJobs` returns qffect-owned DTOs with encoded payloads, retry-policy snapshots when present, terminal failure payloads, progress, and lease metadata. `inspectSchemaStatus` reads the real migration ledger and validates it against the current release. `inspectThroughput` counts jobs that completed and failed within a trailing window (60 seconds by default, clamped to 1-86,400 seconds), using exact database counts served by the partial settle-timestamp indexes and returning safe JavaScript integers. `deleteTerminalJob` deletes only `completed` or `failed` rows. `replayTerminalJob` clones one retained terminal row into a fresh `queued` row with a new job id, preserving the already-encoded input, queue/job names, priority, and retry-policy snapshot; it returns a `missing-retry-policy` outcome for legacy terminal rows that predate that snapshot.
 
 Claims select due jobs with `FOR UPDATE SKIP LOCKED`, ordered by due time and enqueue order, and respect each queue's concurrency cap across every worker sharing the database. Lease and due-time comparisons use timestamps supplied by the qffect runtime's Effect clock, so workers sharing a database should run on reasonably synchronized clocks; skew larger than the lease and heartbeat budget can cause premature or delayed claim recovery.
 

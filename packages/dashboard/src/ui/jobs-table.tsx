@@ -11,7 +11,7 @@ import {
   type PaginationState,
   type SortingState,
 } from '@tanstack/react-table'
-import { Search } from 'lucide-react'
+import { ChevronDown, ChevronUp, Search } from 'lucide-react'
 import type { DashboardJobState, DashboardJobSummary } from '../domain'
 import { formatDateTime, stateTone } from './format'
 import { defaultJobsSearch, type JobsSearchState } from './jobs-search'
@@ -173,20 +173,26 @@ export function JobsTable({ jobs, search, onSearchChange }: JobsTableProps) {
           <thead>
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id}>
-                {headerGroup.headers.map((header) => (
-                  <th key={header.id}>
-                    <button
-                      className="sort-button"
-                      type="button"
-                      disabled={!header.column.getCanSort()}
-                      onClick={header.column.getToggleSortingHandler()}
+                {headerGroup.headers.map((header) => {
+                  const sorted = header.column.getIsSorted()
+                  return (
+                    <th
+                      key={header.id}
+                      aria-sort={sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : undefined}
                     >
-                      {flexRender(header.column.columnDef.header, header.getContext())}
-                      {header.column.getIsSorted() === 'asc' ? ' Asc' : null}
-                      {header.column.getIsSorted() === 'desc' ? ' Desc' : null}
-                    </button>
-                  </th>
-                ))}
+                      <button
+                        className="sort-button"
+                        type="button"
+                        disabled={!header.column.getCanSort()}
+                        onClick={header.column.getToggleSortingHandler()}
+                      >
+                        {flexRender(header.column.columnDef.header, header.getContext())}
+                        {sorted === 'asc' ? <ChevronUp aria-hidden="true" /> : null}
+                        {sorted === 'desc' ? <ChevronDown aria-hidden="true" /> : null}
+                      </button>
+                    </th>
+                  )
+                })}
               </tr>
             ))}
           </thead>

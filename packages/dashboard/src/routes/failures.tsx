@@ -1,9 +1,9 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { RefreshCw } from 'lucide-react'
-import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-store'
+import { useDashboardSnapshot } from '../data/dashboard-store'
 import { getDashboardSnapshot } from '../server/functions'
-import { ControlPanel } from '../ui/control-panel'
 import { formatCount, formatDateTime } from '../ui/format'
+import { InfoTooltip } from '../ui/info-tooltip'
 import { defaultJobsSearch } from '../ui/jobs-search'
 
 export const Route = createFileRoute('/failures')({
@@ -14,13 +14,15 @@ export const Route = createFileRoute('/failures')({
 function FailuresPage() {
   const initialSnapshot = Route.useLoaderData()
   const { snapshot, refresh, refreshing } = useDashboardSnapshot(initialSnapshot)
-  const controls = useDashboardControls(snapshot.ops)
 
   return (
     <>
       <header className="topbar">
         <div>
-          <h1>Failures</h1>
+          <div className="title-row">
+            <h1>Failures</h1>
+            <InfoTooltip concept="failure" label="a failure group" />
+          </div>
           <p>Failure groups by queue, job name, kind, message, and latest affected jobs.</p>
         </div>
         <div className="toolbar">
@@ -32,7 +34,6 @@ function FailuresPage() {
       </header>
 
       <div className="grid">
-        <ControlPanel controls={controls} ops={snapshot.ops} />
         <section className="panel">
           <div className="panel-header">
             <h2>Failure groups</h2>
@@ -64,11 +65,11 @@ function FailuresPage() {
                     <td>{formatDateTime(group.firstSeenAt)}</td>
                     <td>{formatDateTime(group.lastSeenAt)}</td>
                     <td>
-                      <div className="job-link-list">
+                      <div className="chip-row">
                         {group.latestJobIds.map((jobId) => (
                           <Link
                             key={jobId}
-                            className="mono table-link"
+                            className="chip mono"
                             to="/jobs/$jobId"
                             params={{ jobId }}
                             search={defaultJobsSearch}

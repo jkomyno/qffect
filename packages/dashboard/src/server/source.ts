@@ -1,5 +1,5 @@
 import * as Pg from '@effect/sql-pg/PgClient'
-import { DateTime, Effect, Layer, Redacted } from 'effect'
+import { DateTime, Effect, Layer } from 'effect'
 import {
   Qffect,
   QffectIdGenerator,
@@ -14,9 +14,11 @@ import {
   type QffectPostgresInspectedJob,
   type QffectPostgresReplayTerminalJobResult,
   type QffectPostgresSchemaStatus,
+  type QffectPostgresThroughput,
 } from 'qffect/postgres'
 import {
   emptyDashboardCounts,
+  emptyDashboardThroughput,
   type DashboardControlCapabilities,
   type DashboardControlResult,
   type DashboardCounts,
@@ -24,7 +26,9 @@ import {
   type DashboardOpsStatus,
   type DashboardQueueGroup,
   type DashboardSnapshot,
+  type DashboardThroughput,
 } from '../domain'
+import { dashboardSourceMode, databaseUrl, isDashboardReadOnly } from '../env'
 import {
   deleteDemoTerminalJob,
   enqueueDemoBurst,
@@ -123,17 +127,9 @@ const disabledCapabilities: DashboardControlCapabilities = {
 const withReadOnly = (capabilities: DashboardControlCapabilities, readOnly: boolean): DashboardControlCapabilities =>
   readOnly ? disabledCapabilities : capabilities
 
-const serverReadOnly = (): boolean =>
-  globalThis.process?.env.QFFECT_DASHBOARD_READONLY === 'true' ||
-  globalThis.process?.env.VITE_QFFECT_DASHBOARD_READONLY === 'true'
+const serverReadOnly = (): boolean => isDashboardReadOnly(sourceMode())
 
-const sourceMode = (): 'demo' | 'postgres' =>
-  globalThis.process?.env.QFFECT_DASHBOARD_SOURCE === 'postgres' ||
-  globalThis.process?.env.QFFECT_DASHBOARD_POSTGRES_URL !== undefined
-    ? 'postgres'
-    : 'demo'
-
-const postgresUrl = (): string | undefined => globalThis.process?.env.QFFECT_DASHBOARD_POSTGRES_URL
+const sourceMode = (): 'demo' | 'postgres' => dashboardSourceMode()
 
 const iso = (value: DateTime.Utc): string => DateTime.toDateUtc(value).toISOString()
 
@@ -148,6 +144,12 @@ const previewJson = (value: unknown): string => {
   }
   return encoded.length > 220 ? `${encoded.slice(0, 217)}...` : encoded
 }
+
+const throughputFromPostgres = (throughput: QffectPostgresThroughput): DashboardThroughput => ({
+  windowSeconds: throughput.windowSeconds,
+  completed: throughput.completed,
+  failed: throughput.failed,
+})
 
 const countsFromQueueSnapshot = (counts: QueueSnapshot['totals']): DashboardCounts => ({
   backlog: counts.backlog,
@@ -301,7 +303,9 @@ export const snapshotFromQueueSnapshot = (
     readonly readOnly: boolean
     readonly prune?: PruneStorageResult
     readonly jobs: readonly QffectPostgresInspectedJob[]
+    readonly jobsTruncated?: boolean
     readonly schema: QffectPostgresSchemaStatus
+    readonly throughput?: DashboardThroughput
   },
 ): DashboardSnapshot => {
   const inspectedAt = iso(snapshot.inspectedAt)
@@ -359,6 +363,11 @@ export const snapshotFromQueueSnapshot = (
       'PostgreSQL mode reads qffect-owned queue snapshots through the public storage service.',
       'Pause and resume use the Qffect queue-control runtime path; running jobs continue to settle.',
       'Retained job rows, replay, terminal deletion, and schema status are read through qffect/postgres admin effects.',
+      ...(options.jobsTruncated === true
+        ? [
+            'Retained job, failure, and worker lists show the newest 5,000 retained rows; aggregate queue totals stay complete.',
+          ]
+        : []),
       ...(options.schema.message === undefined ? [] : [options.schema.message]),
     ],
   }
@@ -370,6 +379,7 @@ export const snapshotFromQueueSnapshot = (
     jobs,
     failureGroups: makeFailureGroupsFromJobs(jobs),
     workers: makeWorkersFromJobs(jobs),
+    throughput: options.throughput ?? emptyDashboardThroughput(),
     ops,
   }
 }
@@ -386,6 +396,7 @@ export const makePostgresWarningSnapshot = (
   jobs: [],
   failureGroups: [],
   workers: [],
+  throughput: emptyDashboardThroughput(),
   ops: {
     mode: 'postgres',
     readOnly,
@@ -471,13 +482,9 @@ const unsupported = async (
   snapshot: await snapshot(),
 })
 
-const pgLayer = (): Layer.Layer<Pg.PgClient, unknown> => {
-  const url = postgresUrl()
-  if (url === undefined || url.length === 0) {
-    throw new Error('QFFECT_DASHBOARD_POSTGRES_URL is required for postgres dashboard mode')
-  }
-  return Pg.layer({ url: Redacted.make(url) })
-}
+// `databaseUrl()` validates QFFECT_DASHBOARD_POSTGRES_URL and throws a ConfigError
+// when it is missing or malformed, so postgres mode fails fast with a clear message.
+const pgLayer = (): Layer.Layer<Pg.PgClient, unknown> => Pg.layer({ url: databaseUrl() })
 
 const postgresAdminLayer = (): Layer.Layer<Pg.PgClient | QffectIdGenerator, unknown> =>
   Layer.mergeAll(pgLayer(), QffectIdGenerator.layer)
@@ -505,11 +512,22 @@ const readPostgresStorageSnapshotEffect = (
   Effect.gen(function* () {
     const storage = yield* QffectStorage
     const now = yield* DateTime.now
-    const [snapshot, jobs] = yield* Effect.all([
+    const jobPreviewLimit = 5_000
+    const [snapshot, jobs, throughput] = yield* Effect.all([
       storage.inspectQueues({ now }),
-      QffectStoragePostgres.inspectJobs({ limit: 5_000 }),
+      QffectStoragePostgres.inspectJobs({ limit: jobPreviewLimit + 1 }),
+      QffectStoragePostgres.inspectThroughput({ now }),
     ])
-    return snapshotFromQueueSnapshot(snapshot, { mode: 'postgres', readOnly: serverReadOnly(), prune, jobs, schema })
+    const jobsTruncated = jobs.length > jobPreviewLimit
+    return snapshotFromQueueSnapshot(snapshot, {
+      mode: 'postgres',
+      readOnly: serverReadOnly(),
+      prune,
+      jobs: jobs.slice(0, jobPreviewLimit),
+      jobsTruncated,
+      schema,
+      throughput: throughputFromPostgres(throughput),
+    })
   })
 
 const readPostgresSnapshot = async (prune?: PruneStorageResult): Promise<DashboardSnapshot> => {

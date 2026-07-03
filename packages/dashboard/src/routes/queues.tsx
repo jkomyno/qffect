@@ -2,8 +2,8 @@ import { createFileRoute } from '@tanstack/react-router'
 import { PauseCircle, PlayCircle, RefreshCw } from 'lucide-react'
 import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-store'
 import { getDashboardSnapshot } from '../server/functions'
-import { ControlPanel } from '../ui/control-panel'
 import { formatCount } from '../ui/format'
+import { InfoTooltip } from '../ui/info-tooltip'
 import { QueueTable } from '../ui/queue-table'
 import { queueNamesFromGroupsAndPaused } from '../ui/queue-view'
 
@@ -22,7 +22,10 @@ function QueuesPage() {
     <>
       <header className="topbar">
         <div>
-          <h1>Queues</h1>
+          <div className="title-row">
+            <h1>Queues</h1>
+            <InfoTooltip concept="queue" label="a queue" />
+          </div>
           <p>Grouped backlog, paused state, and lease pressure by queue and job name.</p>
         </div>
         <div className="toolbar">
@@ -61,8 +64,11 @@ function QueuesPage() {
             )
           })}
         </section>
-
-        <ControlPanel controls={controls} ops={snapshot.ops} queueName={queueNames[0]} />
+        {controls.message === undefined ? null : (
+          <p className="notice" role="status">
+            {controls.message}
+          </p>
+        )}
 
         <div className="panel">
           <div className="panel-header">

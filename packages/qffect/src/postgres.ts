@@ -5,10 +5,12 @@ export {
   type QffectPostgresConfig,
   type QffectPostgresInspectedJob,
   type QffectPostgresInspectJobsOptions,
+  type QffectPostgresInspectThroughputOptions,
   type QffectPostgresMigration,
   type QffectPostgresOptions,
   type QffectPostgresReplayTerminalJobOptions,
   type QffectPostgresReplayTerminalJobResult,
   type QffectPostgresSchemaStatus,
+  type QffectPostgresThroughput,
   type QffectPostgresUrlOptions,
 } from './postgres/index'

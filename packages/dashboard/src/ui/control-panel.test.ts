@@ -7,8 +7,8 @@ describe('control pending state', () => {
     expect(isControlDisabled({ readOnly: true, pending: 'pause:ingest' }, 'pause:ingest')).toBe(true)
   })
 
-  it('keeps the active pending control enabled while disabling other controls', () => {
-    expect(isControlDisabled({ readOnly: false, pending: 'pause:ingest' }, 'pause:ingest')).toBe(false)
+  it('disables every control while an operation is pending', () => {
+    expect(isControlDisabled({ readOnly: false, pending: 'pause:ingest' }, 'pause:ingest')).toBe(true)
     expect(isControlDisabled({ readOnly: false, pending: 'pause:ingest' }, 'resume:ingest')).toBe(true)
   })
 

@@ -1,6 +1,16 @@
 import type { ReactNode } from 'react'
 import { HeadContent, Link, Outlet, Scripts, createRootRoute, useRouterState } from '@tanstack/react-router'
-import { Activity, Database, Gauge, ListFilter, PauseCircle, Server, TriangleAlert } from 'lucide-react'
+import {
+  Database,
+  FlaskConical,
+  Gauge,
+  ListFilter,
+  PauseCircle,
+  ShieldCheck,
+  Server,
+  TriangleAlert,
+} from 'lucide-react'
+import { getDashboardStatus } from '../server/functions'
 import appStyles from '../styles.css?url'
 
 const navItems = [
@@ -21,6 +31,7 @@ export const Route = createRootRoute({
     ],
     links: [{ rel: 'stylesheet', href: appStyles }],
   }),
+  loader: () => getDashboardStatus(),
   component: RootComponent,
 })
 
@@ -48,6 +59,7 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
 
 function AppShell() {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const status = Route.useLoaderData()
 
   return (
     <div className="app-shell">
@@ -68,10 +80,28 @@ function AppShell() {
             )
           })}
         </nav>
-        <span className="status-pill info">
-          <Activity aria-hidden="true" />
-          Live source
-        </span>
+        <div className="source-status">
+          {status.mode === 'postgres' ? (
+            <span className="status-pill info" title="Reading from the configured Postgres source.">
+              <Database aria-hidden="true" />
+              Postgres source
+            </span>
+          ) : (
+            <span
+              className="status-pill warning"
+              title="Showing built-in demo data, not a database. Set QFFECT_DASHBOARD_POSTGRES_URL to read from Postgres."
+            >
+              <FlaskConical aria-hidden="true" />
+              Demo data
+            </span>
+          )}
+          {status.readOnly ? (
+            <span className="status-pill warning" title="Mutating controls are disabled by dashboard read-only policy.">
+              <ShieldCheck aria-hidden="true" />
+              Read-only
+            </span>
+          ) : null}
+        </div>
       </aside>
       <main className="main">
         <Outlet />

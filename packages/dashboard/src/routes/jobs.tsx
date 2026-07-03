@@ -1,8 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { RefreshCw } from 'lucide-react'
-import { useDashboardControls, useDashboardSnapshot } from '../data/dashboard-store'
+import { useDashboardSnapshot } from '../data/dashboard-store'
 import { getDashboardSnapshot } from '../server/functions'
-import { ControlPanel } from '../ui/control-panel'
+import { InfoTooltip } from '../ui/info-tooltip'
 import { normalizeJobsSearch, type JobsSearchState } from '../ui/jobs-search'
 import { JobsTable } from '../ui/jobs-table'
 
@@ -17,7 +17,6 @@ function JobsPage() {
   const navigate = Route.useNavigate()
   const initialSnapshot = Route.useLoaderData()
   const { snapshot, refresh, refreshing, error } = useDashboardSnapshot(initialSnapshot)
-  const controls = useDashboardControls(snapshot.ops)
   const setSearch = (next: JobsSearchState): void => {
     void navigate({ search: next })
   }
@@ -26,7 +25,10 @@ function JobsPage() {
     <>
       <header className="topbar">
         <div>
-          <h1>Jobs</h1>
+          <div className="title-row">
+            <h1>Jobs</h1>
+            <InfoTooltip concept="job" label="a job" />
+          </div>
           <p>Searchable queue records with priority, attempt, worker, progress, and failure context.</p>
         </div>
         <div className="toolbar">
@@ -39,7 +41,6 @@ function JobsPage() {
 
       <div className="grid">
         {error === undefined ? null : <div className="notice danger">{error}</div>}
-        <ControlPanel controls={controls} ops={snapshot.ops} />
         <section className="panel">
           <div className="panel-header">
             <h2>Job records</h2>
