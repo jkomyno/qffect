@@ -108,13 +108,12 @@ const runningJobSnapshotByCodeUnitJobId: Order.Order<RunningJobSnapshot> = Order
  * interleave mid-update and no extra locking is needed.
  *
  * Scale is a deliberate non-goal. The queued population is served by an indexed
- * heap walk (the per-queue claim index), but each claim also makes one linear
- * pass over the whole record map to count active leases and collect
- * expired-lease candidates — O(records) per claim. That stays cheap only while
- * the store is small: the expired-lease population exists only after crashes
- * and stays small by construction, and tests and demos hold few records. A
- * deployment that needs claim cost independent of backlog size uses PostgreSQL,
- * whose indexed, locked claim query the runtime is built around.
+ * heap walk (the per-queue claim index), while the running population is served
+ * by a per-queue running index that mirrors PostgreSQL's lease index shape:
+ * claim checks only the requested queues' running records to count active
+ * leases and collect expired-lease candidates. A deployment that needs
+ * durability or production-scale backlog handling uses PostgreSQL, whose
+ * indexed, locked claim query the runtime is built around.
  */
 export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
   QffectStorage,
@@ -139,6 +138,11 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
     // cannot drift from the record map: enqueue/retry/release push, claiming
     // pops, nothing else writes.
     const claimIndex = new Map<string, BucketedMinHeap<StoredJobRecord>>()
+    // Per-queue running index — the in-memory analogue of PostgreSQL's
+    // (queue_name, state, lease_expires_at) claim lease index. The inner map is
+    // keyed by job id because running records are rewritten on heartbeat and
+    // progress, so the current object must replace the previous one.
+    const runningIndex = new Map<string, Map<JobId, StoredJobRecord>>()
     // Paused queue name -> `pausedAt` (ADR-0028): the in-memory analogue of the
     // PostgreSQL `qffect_queues` control table, where presence means paused and
     // absence means active. It is the single write path for paused state — only
@@ -156,11 +160,21 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
       return index
     }
 
-    // The single write path for records: any transition that lands in
-    // `queued` or in a terminal state is indexed here, so no caller can
-    // forget to.
+    // The single write path for records: every derived record index is
+    // maintained here, so no caller can forget to.
     const setRecord = (record: StoredJobRecord): void => {
       records.set(record.jobId, record)
+      if (record.state === 'running') {
+        const running = runningIndex.get(record.queueName) ?? new Map<JobId, StoredJobRecord>()
+        running.set(record.jobId, record)
+        runningIndex.set(record.queueName, running)
+      } else {
+        const running = runningIndex.get(record.queueName)
+        running?.delete(record.jobId)
+        if (running?.size === 0) {
+          runningIndex.delete(record.queueName)
+        }
+      }
       if (record.state === 'queued') {
         claimIndexFor(record.queueName).push(record)
       } else if (record.state === 'completed' && record.completedAt !== undefined) {
@@ -254,25 +268,26 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
             .filter((queue) => !pausedQueues.has(queue.name))
             .toSorted(queueClaimPolicyByCodeUnitName)
 
-          // One pass over the record map serves both `running` populations:
+          // The per-queue running index serves both `running` populations:
           // active leases consume their queue's capacity, expired ones become
-          // that queue's reclaim candidates. Expired-lease reclaim keeps this
-          // linear scan — the population exists only after crashes and stays
-          // small by construction — but its candidates compete in the same
-          // claim order as the queued index walk; only the index shape
+          // that queue's reclaim candidates. Expired candidates compete in the
+          // same claim order as the queued index walk; only the index shape
           // differs (ADR-0023).
           const capacity = new Map(queues.map((queue) => [queue.name, queue.concurrency] as const))
           const expiredByQueue = new Map<string, StoredJobRecord[]>()
-          for (const record of records.values()) {
-            if (record.state !== 'running' || !capacity.has(record.queueName)) {
+          for (const queue of queues) {
+            const running = runningIndex.get(queue.name)
+            if (running === undefined) {
               continue
             }
-            if (hasActiveLease(record, request.now)) {
-              capacity.set(record.queueName, (capacity.get(record.queueName) ?? 0) - 1)
-            } else {
-              const candidates = expiredByQueue.get(record.queueName) ?? []
-              candidates.push(record)
-              expiredByQueue.set(record.queueName, candidates)
+            for (const record of running.values()) {
+              if (hasActiveLease(record, request.now)) {
+                capacity.set(queue.name, (capacity.get(queue.name) ?? 0) - 1)
+              } else {
+                const candidates = expiredByQueue.get(queue.name) ?? []
+                candidates.push(record)
+                expiredByQueue.set(queue.name, candidates)
+              }
             }
           }
           const isDue = (record: StoredJobRecord): boolean => DateTime.Order(record.runAt, request.now) <= 0
