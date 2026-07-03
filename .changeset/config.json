@@ -7,5 +7,5 @@
   "access": "public",
   "baseBranch": "main",
   "updateInternalDependencies": "patch",
-  "ignore": ["@qffect/examples"]
+  "ignore": ["@qffect/dashboard", "@qffect/examples"]
 }
