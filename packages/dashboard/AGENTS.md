@@ -11,8 +11,9 @@ tree when intentionally refreshed.
 
 This guidance owns `packages/dashboard/src/**`,
 `packages/dashboard/__tests__/**`, `packages/dashboard/package.json`, package
-TypeScript and Vite configs, `packages/dashboard/UI_FEATURES.md`, and generated
-dashboard build artifacts when intentionally refreshed.
+TypeScript and Vite configs, `packages/dashboard/README.md`,
+`packages/dashboard/UI_FEATURES.md`, and generated dashboard build artifacts
+when intentionally refreshed.
 
 ## Local Contracts
 
