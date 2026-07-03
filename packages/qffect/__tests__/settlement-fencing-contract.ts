@@ -139,6 +139,24 @@ export const stolenSettlementStaysStale = Effect.gen(function* () {
   })
   assert.strictEqual(staleFail, 'stale')
 
+  const staleRelease = yield* storage.release({
+    jobId: first.jobId,
+    workerId: first.workerId,
+    leaseToken: first.leaseToken,
+    releasedAt: minute(2),
+    runAt: minute(3),
+  })
+  assert.strictEqual(staleRelease, 'stale')
+
+  const staleHeartbeat = yield* storage.heartbeat({
+    jobId: first.jobId,
+    workerId: first.workerId,
+    leaseToken: first.leaseToken,
+    now: minute(2),
+    leaseExpiresAt: minute(4),
+  })
+  assert.strictEqual(staleHeartbeat, 'stale')
+
   const complete = yield* storage.complete({
     jobId: reclaimed.jobId,
     workerId: reclaimed.workerId,

@@ -43,6 +43,21 @@ import {
   retryClearsProgressBeforeNextClaim,
 } from '../progress-contract'
 import {
+  expiredLeaseReclaimConsumesAttemptsAndStopsAtMax,
+  heartbeatExtensionBlocksReclaimUntilNewExpiry,
+} from '../lease-contract'
+import {
+  expiredUnstolenReleaseRequeuesWithoutConsumingAttempt,
+  releaseHonorsRuntimeProvidedDueTime,
+} from '../release-contract'
+import {
+  batchLimitCapsDeletionsPerStatePerPass,
+  batchLimitSharedBetweenAgeBoundAndCountBackstop,
+  countBackstopEvictsOldestFirstAcrossJobNames,
+  pruneReleasesIdempotencyKeys,
+  prunesStrictlyOlderThanAgeCutoffsAndLeavesLiveRecords,
+} from '../retention-contract'
+import {
   expiredLivenessWritesStayStaleWhenUnstolen,
   lateSettlementAppliesWhenUnstolen,
   stolenSettlementStaysStale,
@@ -574,49 +589,6 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(StorageLayer)),
   )
 
-  it.effect('rejects stale settlement after another worker reclaims an expired lease', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* storage.enqueueBatch({ records: [makeRecord('job-stale', 2)] })
-
-      const [first] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: fixed,
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(first)
-
-      const [reclaimed] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: later,
-        workerId: 'worker-b',
-        leaseToken: 'lease-b',
-        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(reclaimed)
-
-      const staleResult = yield* storage.complete({
-        jobId: 'job-stale',
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        completedAt: later,
-      })
-      assert.strictEqual(staleResult, 'stale')
-
-      const completed = yield* storage.complete({
-        jobId: 'job-stale',
-        workerId: 'worker-b',
-        leaseToken: 'lease-b',
-        completedAt: later,
-      })
-      assert.strictEqual(completed, 'applied')
-    }).pipe(Effect.provide(StorageLayer)),
-  )
-
   it.effect('settles expired but unstolen claims by owner token', () =>
     lateSettlementAppliesWhenUnstolen.pipe(Effect.provide(StorageLayer)),
   )
@@ -629,202 +601,16 @@ describe('QffectStoragePostgres', () => {
     expiredLivenessWritesStayStaleWhenUnstolen.pipe(Effect.provide(StorageLayer)),
   )
 
-  it.effect('treats stale fail retry release and heartbeat as non-fatal outcomes', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* storage.enqueueBatch({ records: [makeRecord('job-stale-settlements', 3)] })
-
-      const [first] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: fixed,
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(first)
-
-      const [reclaimed] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: later,
-        workerId: 'worker-b',
-        leaseToken: 'lease-b',
-        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(reclaimed)
-
-      const failure = {
-        kind: 'expected' as const,
-        message: 'stale failure',
-        error: { _tag: 'StaleFailure' },
-      }
-
-      const fail = yield* storage.fail({
-        jobId: 'job-stale-settlements',
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        failedAt: later,
-        failure,
-      })
-      const retry = yield* storage.retry({
-        jobId: 'job-stale-settlements',
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        retriedAt: later,
-        attempt: 2,
-        runAt: later,
-      })
-      const release = yield* storage.release({
-        jobId: 'job-stale-settlements',
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        releasedAt: later,
-        runAt: later,
-      })
-      const heartbeat = yield* storage.heartbeat({
-        jobId: 'job-stale-settlements',
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        now: later,
-        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
-      })
-
-      assert.deepStrictEqual([fail, retry, release, heartbeat], ['stale', 'stale', 'stale', 'stale'])
-    }).pipe(Effect.provide(StorageLayer)),
-  )
-
   it.effect('uses runtime-provided release due time', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* storage.enqueueBatch({ records: [makeRecord('job-release-deferred')] })
-
-      const [first] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: fixed,
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(first)
-
-      const release = yield* storage.release({
-        jobId: 'job-release-deferred',
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        releasedAt: fixed,
-        runAt: later,
-      })
-      assert.strictEqual(release, 'applied')
-
-      const [beforeDue] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: DateTime.addDuration(fixed, '1 minute'),
-        workerId: 'worker-b',
-        leaseToken: 'lease-b',
-        leaseExpiresAt: DateTime.addDuration(fixed, '3 minutes'),
-        maxCount: 1,
-      })
-      assert.isUndefined(beforeDue)
-
-      const [afterDue] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: later,
-        workerId: 'worker-c',
-        leaseToken: 'lease-c',
-        leaseExpiresAt: DateTime.addDuration(fixed, '4 minutes'),
-        maxCount: 1,
-      })
-      assertDefined(afterDue)
-      assert.strictEqual(afterDue.jobId, 'job-release-deferred')
-    }).pipe(Effect.provide(StorageLayer)),
+    releaseHonorsRuntimeProvidedDueTime.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('releases an expired but unstolen claim without consuming an attempt', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* storage.enqueueBatch({ records: [makeRecord('job-release-expired', 2)] })
-
-      const [first] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: fixed,
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(first)
-
-      const release = yield* storage.release({
-        jobId: 'job-release-expired',
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        releasedAt: later,
-        runAt: later,
-      })
-      assert.strictEqual(release, 'applied')
-
-      const [reclaimed] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: later,
-        workerId: 'worker-b',
-        leaseToken: 'lease-b',
-        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(reclaimed)
-      assert.strictEqual(reclaimed.jobId, 'job-release-expired')
-      assert.strictEqual(reclaimed.attempt, 1)
-    }).pipe(Effect.provide(StorageLayer)),
+    expiredUnstolenReleaseRequeuesWithoutConsumingAttempt.pipe(Effect.provide(StorageLayer)),
   )
 
-  it.effect('extends active leases with heartbeat', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* storage.enqueueBatch({ records: [makeRecord('job-heartbeat', 2)] })
-
-      const [first] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: fixed,
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(first)
-
-      const heartbeatAt = DateTime.addDuration(fixed, '30 seconds')
-      const heartbeat = yield* storage.heartbeat({
-        jobId: 'job-heartbeat',
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        now: heartbeatAt,
-        leaseExpiresAt: DateTime.addDuration(fixed, '2 minutes'),
-      })
-      assert.strictEqual(heartbeat, 'applied')
-
-      const [blockedByHeartbeat] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: DateTime.addDuration(fixed, '90 seconds'),
-        workerId: 'worker-b',
-        leaseToken: 'lease-b',
-        leaseExpiresAt: DateTime.addDuration(fixed, '3 minutes'),
-        maxCount: 1,
-      })
-      assert.isUndefined(blockedByHeartbeat)
-
-      const [reclaimed] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: DateTime.addDuration(fixed, '3 minutes'),
-        workerId: 'worker-b',
-        leaseToken: 'lease-b',
-        leaseExpiresAt: DateTime.addDuration(fixed, '4 minutes'),
-        maxCount: 1,
-      })
-      assertDefined(reclaimed)
-      assert.strictEqual(reclaimed.attempt, 2)
-    }).pipe(Effect.provide(StorageLayer)),
+  it.effect('extends active leases with heartbeat, blocking reclaim until the new expiry', () =>
+    heartbeatExtensionBlocksReclaimUntilNewExpiry.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('inspects queue counts and latest progress across persisted records', () =>
@@ -1089,42 +875,7 @@ describe('QffectStoragePostgres', () => {
   )
 
   it.effect('consumes attempts when reclaiming expired leases and stops at max attempts', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* storage.enqueueBatch({ records: [makeRecord('job-reclaim', 2)] })
-
-      const [first] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: fixed,
-        workerId: 'worker-a',
-        leaseToken: 'lease-a',
-        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(first)
-      assert.strictEqual(first.attempt, 1)
-
-      const [reclaimed] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: later,
-        workerId: 'worker-b',
-        leaseToken: 'lease-b',
-        leaseExpiresAt: DateTime.addDuration(later, '1 minute'),
-        maxCount: 1,
-      })
-      assertDefined(reclaimed)
-      assert.strictEqual(reclaimed.attempt, 2)
-
-      const [exhausted] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: DateTime.addDuration(later, '2 minutes'),
-        workerId: 'worker-c',
-        leaseToken: 'lease-c',
-        leaseExpiresAt: DateTime.addDuration(later, '3 minutes'),
-        maxCount: 1,
-      })
-      assert.isUndefined(exhausted)
-    }).pipe(Effect.provide(StorageLayer)),
+    expiredLeaseReclaimConsumesAttemptsAndStopsAtMax.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('recovers a job leased by a killed OS process after the lease expires', () =>
@@ -1176,76 +927,12 @@ describe('QffectStoragePostgres', () => {
     ).pipe(Effect.provide(StorageLayer)),
   )
 
-  it.effect('prunes terminal records by age and count without touching live records', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      const claim = (jobId: string, leaseToken: string) =>
-        storage
-          .claimBatch({
-            queues: [{ name: TestQueue.name, concurrency: 1 }],
-            now: fixed,
-            workerId: 'prune-worker',
-            leaseToken,
-            leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
-            maxCount: 1,
-          })
-          .pipe(Effect.map(([first]) => first))
-      const addTerminal = (jobId: string, state: 'completed' | 'failed', terminalAt: DateTime.Utc) =>
-        Effect.gen(function* () {
-          yield* storage.enqueueBatch({ records: [makeRecord(jobId)] })
-          const claimed = yield* claim(jobId, `lease-${jobId}`)
-          assertDefined(claimed)
-          assert.strictEqual(claimed.jobId, jobId)
-          const settlement = { jobId, workerId: 'prune-worker', leaseToken: `lease-${jobId}` }
-          const outcome = yield* state === 'completed'
-            ? storage.complete({ ...settlement, completedAt: terminalAt })
-            : storage.fail({
-                ...settlement,
-                failedAt: terminalAt,
-                failure: { kind: 'expected', message: 'prune test', error: { _tag: 'PruneTest' } },
-              })
-          assert.strictEqual(outcome, 'applied')
-        })
+  it.effect('prunes records strictly older than the age cutoffs and leaves live records alone', () =>
+    prunesStrictlyOlderThanAgeCutoffsAndLeavesLiveRecords.pipe(Effect.provide(StorageLayer)),
+  )
 
-      const minute = (minutes: number) => DateTime.addDuration(fixed, `${minutes} minutes`)
-      yield* addTerminal('prune-completed-old', 'completed', minute(1))
-      yield* addTerminal('prune-completed-new', 'completed', minute(10))
-      yield* addTerminal('prune-failed-a', 'failed', minute(1))
-      yield* addTerminal('prune-failed-b', 'failed', minute(2))
-      yield* addTerminal('prune-failed-c', 'failed', minute(3))
-      yield* storage.enqueueBatch({ records: [makeRecord('prune-queued')] })
-      const running = yield* claim('prune-queued', 'lease-running')
-      assertDefined(running)
-      assert.strictEqual(running.jobId, 'prune-queued')
-
-      // Age prunes the old completed record (the cutoff is strictly-before,
-      // so minute(5) keeps minute(10)); the count backstop keeps the single
-      // newest failed record, evicting oldest-first.
-      const result = yield* storage.pruneTerminalRecords({
-        completed: { before: minute(5) },
-        failed: { maxCount: 1 },
-        batchLimit: 10,
-        now: minute(30),
-      })
-      assert.deepStrictEqual(result, { deletedCompleted: 1, deletedFailed: 2 })
-
-      const pg = yield* Pg.PgClient
-      const survivors = yield* pg<{ job_id: string }>`
-        select job_id from qffect_jobs order by job_id
-      `
-      assert.deepStrictEqual(
-        survivors.map((row) => row.job_id),
-        ['prune-completed-new', 'prune-failed-c', 'prune-queued'],
-      )
-
-      const secondPass = yield* storage.pruneTerminalRecords({
-        completed: { before: minute(5) },
-        failed: { maxCount: 1 },
-        batchLimit: 10,
-        now: minute(31),
-      })
-      assert.deepStrictEqual(secondPass, { deletedCompleted: 0, deletedFailed: 0 })
-    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
+  it.effect('enforces the count backstop oldest-first across job names', () =>
+    countBackstopEvictsOldestFirstAcrossJobNames.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('counts terminal records settled within the throughput window', () =>
@@ -1305,85 +992,16 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
   )
 
-  it.effect('caps prune deletions per state at the batch limit', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      for (const jobId of ['batch-a', 'batch-b', 'batch-c']) {
-        yield* storage.enqueueBatch({ records: [makeRecord(jobId)] })
-        const [claimed] = yield* storage.claimBatch({
-          queues: [{ name: TestQueue.name, concurrency: 1 }],
-          now: fixed,
-          workerId: 'prune-worker',
-          leaseToken: `lease-${jobId}`,
-          leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
-          maxCount: 1,
-        })
-        assertDefined(claimed)
-        assert.strictEqual(claimed.jobId, jobId)
-        yield* storage.complete({
-          jobId,
-          workerId: 'prune-worker',
-          leaseToken: `lease-${jobId}`,
-          completedAt: fixed,
-        })
-      }
+  it.effect('caps deletions per state at the batch limit on each pass', () =>
+    batchLimitCapsDeletionsPerStatePerPass.pipe(Effect.provide(StorageLayer)),
+  )
 
-      const request = {
-        completed: { before: DateTime.addDuration(fixed, '1 minute') },
-        failed: {},
-        batchLimit: 2,
-        now: later,
-      }
-      const first = yield* storage.pruneTerminalRecords(request)
-      assert.deepStrictEqual(first, { deletedCompleted: 2, deletedFailed: 0 })
-      const second = yield* storage.pruneTerminalRecords(request)
-      assert.deepStrictEqual(second, { deletedCompleted: 1, deletedFailed: 0 })
-    }).pipe(Effect.provide(StorageLayer)),
+  it.effect('shares the batch limit between the age bound and the count backstop', () =>
+    batchLimitSharedBetweenAgeBoundAndCountBackstop.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('releases idempotency keys when pruning deletes the terminal record', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* storage.enqueueBatch({
-        records: [{ ...makeRecord('prune-idem'), idempotencyKey: 'prune-key' }],
-      })
-      const [claimed] = yield* storage.claimBatch({
-        queues: [{ name: TestQueue.name, concurrency: 1 }],
-        now: fixed,
-        workerId: 'prune-worker',
-        leaseToken: 'lease-idem',
-        leaseExpiresAt: DateTime.addDuration(fixed, '1 hour'),
-        maxCount: 1,
-      })
-      assertDefined(claimed)
-      assert.strictEqual(claimed.jobId, 'prune-idem')
-      yield* storage.complete({
-        jobId: 'prune-idem',
-        workerId: 'prune-worker',
-        leaseToken: 'lease-idem',
-        completedAt: fixed,
-      })
-
-      // While the terminal record is retained, the key still deduplicates.
-      const [whileRetained] = yield* storage.enqueueBatch({
-        records: [{ ...makeRecord('prune-idem-duplicate'), idempotencyKey: 'prune-key' }],
-      })
-      assert.deepStrictEqual(whileRetained, { jobId: 'prune-idem', outcome: 'idempotent' })
-
-      const result = yield* storage.pruneTerminalRecords({
-        completed: { before: later },
-        failed: {},
-        batchLimit: 10,
-        now: later,
-      })
-      assert.strictEqual(result.deletedCompleted, 1)
-
-      // After pruning, the key may be used again (ADR-0018's bounded contract).
-      const [afterPrune] = yield* storage.enqueueBatch({
-        records: [{ ...makeRecord('prune-idem-fresh'), idempotencyKey: 'prune-key' }],
-      })
-      assert.deepStrictEqual(afterPrune, { jobId: 'prune-idem-fresh', outcome: 'enqueued' })
-    }).pipe(Effect.provide(StorageLayer)),
+    pruneReleasesIdempotencyKeys.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('round-trips the retry policy snapshot and schedules retries from it', () =>

@@ -14,6 +14,13 @@ import {
 } from 'src'
 import type { JobFailure, StoredJobRecord, TerminalRetentionPolicy } from 'src'
 import { QffectStorageMemory } from 'src/memory'
+import {
+  batchLimitCapsDeletionsPerStatePerPass,
+  batchLimitSharedBetweenAgeBoundAndCountBackstop,
+  countBackstopEvictsOldestFirstAcrossJobNames,
+  pruneReleasesIdempotencyKeys,
+  prunesStrictlyOlderThanAgeCutoffsAndLeavesLiveRecords,
+} from '../retention-contract'
 
 const queueName = 'retention'
 const base = DateTime.makeUnsafe('2026-06-12T00:00:00.000Z')
@@ -69,149 +76,25 @@ const addTerminalRecord = (
     assert.strictEqual(outcome, 'applied')
   })
 
-/**
- * Probes whether `jobId` still exists: a retained record rejects a duplicate
- * enqueue of its id, a pruned one accepts it (re-inserting a `queued` record,
- * which later prune passes must in turn never touch).
- */
-const assertRetained = (jobId: string, retained: boolean) =>
-  Effect.gen(function* () {
-    const storage = yield* QffectStorage
-    const outcome = yield* storage.enqueueBatch({ records: [makeRecord(jobId)] }).pipe(
-      Effect.map(() => 'inserted' as const),
-      Effect.catchTag('QffectStorageError', () => Effect.succeed('duplicate' as const)),
-    )
-    assert.strictEqual(outcome, retained ? 'duplicate' : 'inserted', `record ${jobId}`)
-  })
-
 describe('terminal record retention (memory adapter)', () => {
   it.effect('prunes records strictly older than the age cutoffs and leaves live records alone', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* addTerminalRecord('completed-old', 'completed', at(1))
-      yield* addTerminalRecord('completed-at-cutoff', 'completed', at(2))
-      yield* addTerminalRecord('failed-old', 'failed', at(1))
-      // A queued and a running record must never be deleted.
-      yield* storage.enqueueBatch({ records: [makeRecord('still-queued')] })
-      const [running] = yield* storage.claimBatch({
-        queues: [{ name: queueName, concurrency: 1 }],
-        now: base,
-        workerId: 'retention-worker',
-        leaseToken: 'lease-running',
-        leaseExpiresAt: at(10_000),
-        maxCount: 1,
-      })
-      assert.strictEqual(running?.jobId, 'still-queued')
-
-      const result = yield* storage.pruneTerminalRecords({
-        completed: { before: at(2) },
-        failed: { before: at(2) },
-        batchLimit: 10,
-        now: at(60),
-      })
-      assert.deepStrictEqual(result, { deletedCompleted: 1, deletedFailed: 1 })
-
-      // The record at exactly the cutoff survives: deletion is strictly-before.
-      yield* assertRetained('completed-at-cutoff', true)
-      yield* assertRetained('still-queued', true)
-      yield* assertRetained('completed-old', false)
-      yield* assertRetained('failed-old', false)
-
-      // Idempotent: a repeated pass (now also facing the re-inserted queued
-      // probes) deletes nothing further.
-      const secondPass = yield* storage.pruneTerminalRecords({
-        completed: { before: at(2) },
-        failed: { before: at(2) },
-        batchLimit: 10,
-        now: at(61),
-      })
-      assert.deepStrictEqual(secondPass, { deletedCompleted: 0, deletedFailed: 0 })
-    }).pipe(Effect.provide(QffectStorageMemory)),
+    prunesStrictlyOlderThanAgeCutoffsAndLeavesLiveRecords.pipe(Effect.provide(QffectStorageMemory)),
   )
 
   it.effect('enforces the count backstop oldest-first across job names', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* addTerminalRecord('count-a', 'completed', at(1), { jobName: 'retention.a' })
-      yield* addTerminalRecord('count-b', 'completed', at(2), { jobName: 'retention.b' })
-      yield* addTerminalRecord('count-c', 'completed', at(3), { jobName: 'retention.c' })
-
-      const result = yield* storage.pruneTerminalRecords({
-        completed: { maxCount: 1 },
-        failed: {},
-        batchLimit: 10,
-        now: at(60),
-      })
-      assert.deepStrictEqual(result, { deletedCompleted: 2, deletedFailed: 0 })
-
-      // Eviction is global and oldest-first: the newest record survives even
-      // though every record belongs to a different job name.
-      yield* assertRetained('count-c', true)
-      yield* assertRetained('count-a', false)
-      yield* assertRetained('count-b', false)
-    }).pipe(Effect.provide(QffectStorageMemory)),
+    countBackstopEvictsOldestFirstAcrossJobNames.pipe(Effect.provide(QffectStorageMemory)),
   )
 
   it.effect('caps deletions per state at the batch limit on each pass', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* addTerminalRecord('batch-1', 'completed', at(1))
-      yield* addTerminalRecord('batch-2', 'completed', at(2))
-      yield* addTerminalRecord('batch-3', 'completed', at(3))
-
-      const request = { completed: { before: at(10) }, failed: {}, batchLimit: 2, now: at(60) }
-      const first = yield* storage.pruneTerminalRecords(request)
-      assert.deepStrictEqual(first, { deletedCompleted: 2, deletedFailed: 0 })
-      const second = yield* storage.pruneTerminalRecords(request)
-      assert.deepStrictEqual(second, { deletedCompleted: 1, deletedFailed: 0 })
-    }).pipe(Effect.provide(QffectStorageMemory)),
+    batchLimitCapsDeletionsPerStatePerPass.pipe(Effect.provide(QffectStorageMemory)),
   )
 
   it.effect('shares the batch limit between the age bound and the count backstop', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* addTerminalRecord('mixed-1', 'completed', at(1))
-      yield* addTerminalRecord('mixed-2', 'completed', at(2))
-      yield* addTerminalRecord('mixed-3', 'completed', at(3))
-
-      // Age deletes mixed-1 and consumes one of the two slots; the count
-      // backstop (maxCount 1 against two survivors) gets the remaining slot.
-      const result = yield* storage.pruneTerminalRecords({
-        completed: { before: at(2), maxCount: 1 },
-        failed: {},
-        batchLimit: 2,
-        now: at(60),
-      })
-      assert.deepStrictEqual(result, { deletedCompleted: 2, deletedFailed: 0 })
-      yield* assertRetained('mixed-3', true)
-    }).pipe(Effect.provide(QffectStorageMemory)),
+    batchLimitSharedBetweenAgeBoundAndCountBackstop.pipe(Effect.provide(QffectStorageMemory)),
   )
 
   it.effect('releases idempotency keys when pruning deletes the terminal record', () =>
-    Effect.gen(function* () {
-      const storage = yield* QffectStorage
-      yield* addTerminalRecord('idem-original', 'completed', at(1), { idempotencyKey: 'retention-key' })
-
-      // While retained, the terminal record still deduplicates.
-      const [whileRetained] = yield* storage.enqueueBatch({
-        records: [makeRecord('idem-duplicate', { idempotencyKey: 'retention-key' })],
-      })
-      assert.deepStrictEqual(whileRetained, { jobId: 'idem-original', outcome: 'idempotent' })
-
-      const result = yield* storage.pruneTerminalRecords({
-        completed: { before: at(2) },
-        failed: {},
-        batchLimit: 10,
-        now: at(60),
-      })
-      assert.strictEqual(result.deletedCompleted, 1)
-
-      // After pruning, the key may be used again (ADR-0018's bounded contract).
-      const [afterPrune] = yield* storage.enqueueBatch({
-        records: [makeRecord('idem-fresh', { idempotencyKey: 'retention-key' })],
-      })
-      assert.deepStrictEqual(afterPrune, { jobId: 'idem-fresh', outcome: 'enqueued' })
-    }).pipe(Effect.provide(QffectStorageMemory)),
+    pruneReleasesIdempotencyKeys.pipe(Effect.provide(QffectStorageMemory)),
   )
 })
 
