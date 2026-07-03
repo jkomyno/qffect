@@ -13,6 +13,7 @@
     "build": "turbo run build",
     "build:watch": "turbo run build:watch",
     "check:exports": "turbo run check:exports",
+    "check:lockstep": "node scripts/check-version-lockstep.mjs",
     "typecheck": "turbo run typecheck",
     "clean": "turbo run clean",
     "format:ci": "oxfmt . --check",
@@ -31,10 +32,6 @@
     "version-packages": "changeset version && pnpm install",
     "release": "pnpm build && pnpm -r publish --no-git-checks --provenance",
     "prepare": "is-ci || husky"
-  },
-  "dependencies": {
-    "drizzle-orm": "catalog:",
-    "effect": "catalog:"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "catalog:",
@@ -55,10 +52,9 @@
     "vite": "catalog:",
     "vitest": "catalog:"
   },
-  "pre-commit": "lint-staged",
   "lint-staged": {
-    "*.{js,jsx,ts,tsx,cjs,mjs,cts,mts,json,jsonc,md,yml,yaml}": "oxfmt --check --no-error-on-unmatched-pattern",
-    "*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}": "oxlint . --disable-nested-config --no-error-on-unmatched-pattern"
+    "*.{js,jsx,ts,tsx,cjs,mjs,cts,mts,json,jsonc,md,yml,yaml}": "oxfmt --no-error-on-unmatched-pattern",
+    "*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}": "oxlint --disable-nested-config --no-error-on-unmatched-pattern --fix"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"

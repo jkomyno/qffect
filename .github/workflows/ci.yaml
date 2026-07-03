@@ -29,6 +29,7 @@ permissions:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17-alpine
@@ -69,6 +70,9 @@ jobs:
 
       - name: '🚨 Lint code'
         run: pnpm lint:ci
+
+      - name: '🔒 Check version lockstep'
+        run: pnpm check:lockstep
 
       - name: '🧳 Run unit tests'
         run: pnpm test:unit
