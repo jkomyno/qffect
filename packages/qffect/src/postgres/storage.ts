@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, inArray, isNotNull, lt, or, sql, type SQL } from 'drizzle-orm'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
-import { Array as Arr, DateTime, Effect } from 'effect'
+import { Array as Arr, DateTime, Effect, Order } from 'effect'
 import { QffectStorageError } from '../errors'
 import type { EnqueueResult, JobFailure, JobId, JobProgressUpdate } from '../model'
 import { makeStorageTransientRetrySchedule, QffectStorageTransientRetryPolicy } from '../policy'
@@ -208,11 +208,13 @@ const claimedRowDecodeFailure = (jobId: JobId, decodeError: QffectStorageError):
 // Length-prefixing the job name keeps the boundary unambiguous for any value.
 const idempotencyMapKey = (jobName: string, key: string): string => `${jobName.length}:${jobName}:${key}`
 
-const byQueueName = (left: QueueClaimPolicy, right: QueueClaimPolicy) => left.name.localeCompare(right.name)
+const byQueueName: Order.Order<QueueClaimPolicy> = Order.mapInput(Order.String, (queue: QueueClaimPolicy) => queue.name)
 
-// Stable name order, deduplicated by name (last entry wins, mirroring the
+// Code-unit name order, deduplicated by name (last entry wins, mirroring the
 // memory adapter's claim path and the capacity map below), so each queue is
-// locked, capacity-counted, and drained exactly once per claim attempt.
+// locked, capacity-counted, and drained exactly once per claim attempt. This
+// matches claim-order tiebreaks and PostgreSQL's pinned `COLLATE "C"` for
+// ASCII queue names.
 const queuesByName = (queues: readonly QueueClaimPolicy[]): readonly QueueClaimPolicy[] =>
   [...new Map(queues.map((queue) => [queue.name, queue] as const)).values()].toSorted(byQueueName)
 
@@ -762,46 +764,66 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
       const now = toDbDate(request.now)
       const runningWhere =
         where === undefined ? eq(qffectJobs.state, 'running') : and(where, eq(qffectJobs.state, 'running'))
-      const rows = yield* db
-        .select({
-          queueName: qffectJobs.queueName,
-          jobName: qffectJobs.jobName,
-          due: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued' and ${qffectJobs.runAt} <= ${now})::int`,
-          delayed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued' and ${qffectJobs.runAt} > ${now})::int`,
-          activeRunning: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running' and ${qffectJobs.leaseExpiresAt} > ${now})::int`,
-          expiredRunning: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running' and (${qffectJobs.leaseExpiresAt} <= ${now} or ${qffectJobs.leaseExpiresAt} is null))::int`,
-          completed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'completed')::int`,
-          failed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'failed')::int`,
-          nextRunAt: sql<Date | null>`min(${qffectJobs.runAt}) filter (where ${qffectJobs.state} = 'queued')`,
-          oldestQueuedAt: sql<Date | null>`min(${qffectJobs.enqueuedAt}) filter (where ${qffectJobs.state} = 'queued')`,
-        })
-        .from(qffectJobs)
-        .where(where)
-        .groupBy(qffectJobs.queueName, qffectJobs.jobName)
-        .orderBy(asc(qffectJobs.queueName), asc(qffectJobs.jobName))
+      const inspection = yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            // All inspection reads must share one PostgreSQL snapshot so
+            // counts, running-job rows, and paused queues are internally
+            // consistent. `read only` documents and enforces that inspection
+            // never writes.
+            yield* tx.execute(sql`set transaction isolation level repeatable read read only`)
+
+            const rows = yield* tx
+              .select({
+                queueName: qffectJobs.queueName,
+                jobName: qffectJobs.jobName,
+                due: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued' and ${qffectJobs.runAt} <= ${now})::int`,
+                delayed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'queued' and ${qffectJobs.runAt} > ${now})::int`,
+                activeRunning: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running' and ${qffectJobs.leaseExpiresAt} > ${now})::int`,
+                expiredRunning: sql<number>`count(*) filter (where ${qffectJobs.state} = 'running' and (${qffectJobs.leaseExpiresAt} <= ${now} or ${qffectJobs.leaseExpiresAt} is null))::int`,
+                completed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'completed')::int`,
+                failed: sql<number>`count(*) filter (where ${qffectJobs.state} = 'failed')::int`,
+                nextRunAt: sql<Date | null>`min(${qffectJobs.runAt}) filter (where ${qffectJobs.state} = 'queued')`,
+                oldestQueuedAt: sql<Date | null>`min(${qffectJobs.enqueuedAt}) filter (where ${qffectJobs.state} = 'queued')`,
+              })
+              .from(qffectJobs)
+              .where(where)
+              .groupBy(qffectJobs.queueName, qffectJobs.jobName)
+              .orderBy(asc(qffectJobs.queueName), asc(qffectJobs.jobName))
+
+            const runningRows = yield* tx
+              .select({
+                jobId: qffectJobs.jobId,
+                queueName: qffectJobs.queueName,
+                jobName: qffectJobs.jobName,
+                attempt: qffectJobs.attempt,
+                workerId: qffectJobs.workerId,
+                leaseExpiresAt: qffectJobs.leaseExpiresAt,
+                lastHeartbeatAt: qffectJobs.lastHeartbeatAt,
+                progress: qffectJobs.progress,
+                progressUpdatedAt: qffectJobs.progressUpdatedAt,
+              })
+              .from(qffectJobs)
+              .where(runningWhere)
+              .orderBy(asc(qffectJobs.queueName), asc(qffectJobs.jobName), asc(qffectJobs.jobId))
+
+            // Paused state is queue-level (ADR-0028): select the paused names
+            // among the inspected queues straight from the control table the
+            // claim enforces, so a fully drained paused queue with no job
+            // group still reports. The `jobNames` selector never narrows it.
+            const pausedRows = yield* tx
+              .select({ queueName: qffectQueues.queueName })
+              .from(qffectQueues)
+              .where(pausedQueuesWhere(request))
+
+            return { pausedRows, rows, runningRows }
+          }),
+        )
         .pipe(retryTransient)
         .pipe(catchStorageError('inspect queues'))
 
-      const runningRows = yield* db
-        .select({
-          jobId: qffectJobs.jobId,
-          queueName: qffectJobs.queueName,
-          jobName: qffectJobs.jobName,
-          attempt: qffectJobs.attempt,
-          workerId: qffectJobs.workerId,
-          leaseExpiresAt: qffectJobs.leaseExpiresAt,
-          lastHeartbeatAt: qffectJobs.lastHeartbeatAt,
-          progress: qffectJobs.progress,
-          progressUpdatedAt: qffectJobs.progressUpdatedAt,
-        })
-        .from(qffectJobs)
-        .where(runningWhere)
-        .orderBy(asc(qffectJobs.queueName), asc(qffectJobs.jobName), asc(qffectJobs.jobId))
-        .pipe(retryTransient)
-        .pipe(catchStorageError('inspect running jobs'))
-
       const runningByGroup = new Map<string, RunningJobSnapshot[]>()
-      for (const row of runningRows) {
+      for (const row of inspection.runningRows) {
         const key = snapshotGroupKey(row.queueName, row.jobName)
         const group = runningByGroup.get(key) ?? []
         group.push({
@@ -825,18 +847,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         runningByGroup.set(key, group)
       }
 
-      // Paused state is queue-level (ADR-0028): select the paused names among
-      // the inspected queues straight from the control table the claim enforces,
-      // so a fully drained paused queue with no job group still reports. The
-      // `jobNames` selector never narrows it.
-      const pausedRows = yield* db
-        .select({ queueName: qffectQueues.queueName })
-        .from(qffectQueues)
-        .where(pausedQueuesWhere(request))
-        .pipe(retryTransient)
-        .pipe(catchStorageError('inspect paused queues'))
-
-      const groups: QueueJobSnapshot[] = rows.map((row) => {
+      const groups: QueueJobSnapshot[] = inspection.rows.map((row) => {
         const counts = countsFromSnapshotRow(row)
         return {
           queueName: row.queueName,
@@ -850,7 +861,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
       return makeQueueSnapshot(
         request.now,
         groups,
-        pausedRows.map((row) => row.queueName),
+        inspection.pausedRows.map((row) => row.queueName),
       )
     }),
 

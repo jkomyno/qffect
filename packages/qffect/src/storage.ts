@@ -1,4 +1,4 @@
-import { Array as Arr, Context, DateTime, Effect } from 'effect'
+import { Array as Arr, Context, DateTime, Effect, Order } from 'effect'
 import type { QffectStorageError } from './errors'
 import type { EnqueueResult, JobFailure, JobId, JobProgress, JobProgressUpdate } from './model'
 import type { ResolvedRetryPolicy } from './retry'
@@ -277,6 +277,11 @@ export const emptyQueueSnapshotCounts = (): QueueSnapshotCounts =>
 
 const emptyMutableQueueSnapshotCounts = (): MutableQueueSnapshotCounts => ({ ...emptyQueueSnapshotCounts() })
 
+const queueSnapshotGroupByCodeUnitNames: Order.Order<QueueJobSnapshot> = Order.combine(
+  Order.mapInput(Order.String, (group: QueueJobSnapshot) => group.queueName),
+  Order.mapInput(Order.String, (group: QueueJobSnapshot) => group.jobName),
+)
+
 export const makeQueueSnapshot = (
   inspectedAt: DateTime.Utc,
   groups: readonly QueueJobSnapshot[],
@@ -288,11 +293,9 @@ export const makeQueueSnapshot = (
   }
   return {
     inspectedAt,
-    groups: [...groups].toSorted(
-      (left, right) => left.queueName.localeCompare(right.queueName) || left.jobName.localeCompare(right.jobName),
-    ),
+    groups: [...groups].toSorted(queueSnapshotGroupByCodeUnitNames),
     totals,
-    pausedQueues: [...pausedQueues].toSorted((left, right) => left.localeCompare(right)),
+    pausedQueues: [...pausedQueues].toSorted(Order.String),
   }
 }
 
@@ -353,14 +356,15 @@ export interface QffectStorageService {
    * recovery. For active queues, claims respect each queue's remaining durable
    * `concurrency` across all workers.
    *
-   * Queues are visited in stable name order; within a queue both claimable
-   * populations compete in `(priority, runAt, enqueuedAt, jobId)` ascending
-   * order (ADR-0023), except that records older than `request.agedBefore` are
-   * claimed first, oldest-`(runAt, enqueuedAt, jobId)`-first, bounding how long
-   * priority can hold a record back (ADR-0027). The `jobId` tiebreak follows
-   * code-unit order in memory; the PostgreSQL adapter pins `COLLATE "C"` for
-   * byte-wise/code-point order, which agrees for ASCII job ids such as the
-   * default ULID generator's.
+   * Queues are visited in code-unit name order, matching claim-order
+   * tiebreaks and PostgreSQL's pinned `COLLATE "C"` for ASCII queue names.
+   * Within a queue both claimable populations compete in `(priority, runAt,
+   * enqueuedAt, jobId)` ascending order (ADR-0023), except that records older
+   * than `request.agedBefore` are claimed first, oldest-`(runAt, enqueuedAt,
+   * jobId)`-first, bounding how long priority can hold a record back
+   * (ADR-0027). The `jobId` tiebreak follows code-unit order in memory; the
+   * PostgreSQL adapter pins `COLLATE "C"` for byte-wise/code-point order,
+   * which agrees for ASCII job ids such as the default ULID generator's.
    * Returns an empty array when nothing is claimable.
    */
   readonly claimBatch: (
@@ -410,6 +414,9 @@ export interface QffectStorageService {
    * group records by queue and job name, split queued work into due vs delayed,
    * split running work into active vs expired leases relative to `now`, and
    * return terminal counts plus the running records' latest progress payloads.
+   * Snapshot groups and paused queues are returned in code-unit order, matching
+   * claim-order tiebreaks and PostgreSQL's pinned `COLLATE "C"` for ASCII
+   * names and ids.
    */
   readonly inspectQueues: (request: QueueSnapshotRequest) => Effect.Effect<QueueSnapshot, QffectStorageError>
   /**

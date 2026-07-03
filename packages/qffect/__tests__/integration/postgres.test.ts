@@ -854,6 +854,106 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(StorageLayer)),
   )
 
+  it.effect('keeps inspectQueues internally consistent while running jobs settle', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const queueName = 'postgres-inspect-churn'
+      const records = [
+        makeQueueRecord(queueName, 'churn-0'),
+        makeQueueRecord(queueName, 'churn-1'),
+        makeQueueRecord(queueName, 'churn-2'),
+        makeQueueRecord(queueName, 'churn-3'),
+        makeQueueRecord(queueName, 'churn-4'),
+        makeQueueRecord(queueName, 'churn-5'),
+        makeQueueRecord(queueName, 'churn-6'),
+        makeQueueRecord(queueName, 'churn-7'),
+      ] as const
+
+      yield* storage.enqueueBatch({ records })
+      const claimed = yield* storage.claimBatch({
+        queues: [{ name: queueName, concurrency: records.length }],
+        now: fixed,
+        workerId: 'inspect-churn-worker',
+        leaseToken: 'inspect-churn-lease',
+        leaseExpiresAt: DateTime.addDuration(fixed, '10 minutes'),
+        maxCount: records.length,
+      })
+      assert.lengthOf(claimed, records.length)
+
+      const completer = Effect.gen(function* () {
+        for (const job of claimed) {
+          yield* Effect.yieldNow
+          const outcome = yield* storage.complete({
+            jobId: job.jobId,
+            workerId: job.workerId,
+            leaseToken: job.leaseToken,
+            completedAt: fixed,
+          })
+          assert.strictEqual(outcome, 'applied')
+        }
+      })
+
+      const inspector = Effect.gen(function* () {
+        for (let round = 0; round < 20; round += 1) {
+          const snapshot = yield* storage.inspectQueues({ now: fixed, queueNames: [queueName] })
+          assert.lengthOf(snapshot.groups, 1)
+          const [group] = snapshot.groups
+          assertDefined(group)
+          assert.strictEqual(group.counts.running, group.runningJobs.length)
+          assert.strictEqual(group.counts.total, records.length)
+          yield* Effect.yieldNow
+        }
+      })
+
+      yield* Effect.all([completer, inspector], { concurrency: 2 })
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('orders PostgreSQL inspection groups and running jobs by code units', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+
+      yield* storage.enqueueBatch({
+        records: [
+          makeQueueRecord('postgres-code-unit-running', 'a-first'),
+          makeQueueRecord('postgres-code-unit-running', 'B-second'),
+        ],
+      })
+      const claimed = yield* storage.claimBatch({
+        queues: [{ name: 'postgres-code-unit-running', concurrency: 2 }],
+        now: fixed,
+        workerId: 'postgres-code-unit-worker',
+        leaseToken: 'postgres-code-unit-lease',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 2,
+      })
+      assert.deepStrictEqual(
+        claimed.map((job) => job.jobId),
+        ['B-second', 'a-first'],
+      )
+
+      const runningSnapshot = yield* storage.inspectQueues({
+        now: fixed,
+        queueNames: ['postgres-code-unit-running'],
+      })
+      const [runningGroup] = runningSnapshot.groups
+      assertDefined(runningGroup)
+      assert.deepStrictEqual(
+        runningGroup.runningJobs.map((job) => job.jobId),
+        ['B-second', 'a-first'],
+      )
+
+      yield* storage.enqueueBatch({
+        records: [makeQueueRecord('a-queue', 'group-a'), makeQueueRecord('B-queue', 'group-B')],
+      })
+      const groupSnapshot = yield* storage.inspectQueues({ now: fixed, queueNames: ['a-queue', 'B-queue'] })
+      assert.deepStrictEqual(
+        groupSnapshot.groups.map((group) => group.queueName),
+        ['B-queue', 'a-queue'],
+      )
+    }).pipe(Effect.provide(StorageLayer)),
+  )
+
   it.effect('stores JSON null payloads through the runtime', () =>
     Effect.gen(function* () {
       const qffect = yield* Qffect

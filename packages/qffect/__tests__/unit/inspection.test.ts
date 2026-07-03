@@ -6,12 +6,13 @@ import {
   InvalidInspectionOptionsError,
   Qffect,
   QffectSnapshotJobsGauge,
+  QffectStorage,
   deriveQueueSnapshotCounts,
   defineHandler,
   defineJob,
   defineQueue,
 } from 'src'
-import type { WorkerEvent } from 'src'
+import type { StoredJobRecord, WorkerEvent } from 'src'
 import { QffectStorageMemory } from 'src/memory'
 
 const InspectQueue = defineQueue({
@@ -75,6 +76,64 @@ describe('Qffect queue inspection', () => {
       total: 41,
     })
   })
+
+  it.effect('orders memory inspection groups and running jobs by code units', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const record = (queueName: string, jobId: string): StoredJobRecord => ({
+        jobId,
+        jobName: 'inspection.code-unit',
+        queueName,
+        input: { value: jobId },
+        state: 'queued',
+        attempt: 1,
+        maxAttempts: 1,
+        retryPolicy: { attempts: 1 },
+        priority: 0,
+        enqueuedAt: base,
+        runAt: base,
+      })
+
+      yield* storage.enqueueBatch({
+        records: [
+          record('inspection-code-unit-running', 'a-first'),
+          record('inspection-code-unit-running', 'B-second'),
+        ],
+      })
+      const claimed = yield* storage.claimBatch({
+        queues: [{ name: 'inspection-code-unit-running', concurrency: 2 }],
+        now: base,
+        workerId: 'code-unit-worker',
+        leaseToken: 'code-unit-lease',
+        leaseExpiresAt: DateTime.addDuration(base, '1 minute'),
+        maxCount: 2,
+      })
+      assert.deepStrictEqual(
+        claimed.map((job) => job.jobId),
+        ['B-second', 'a-first'],
+      )
+
+      const runningSnapshot = yield* storage.inspectQueues({
+        now: base,
+        queueNames: ['inspection-code-unit-running'],
+      })
+      const [runningGroup] = runningSnapshot.groups
+      assertDefined(runningGroup)
+      assert.deepStrictEqual(
+        runningGroup.runningJobs.map((job) => job.jobId),
+        ['B-second', 'a-first'],
+      )
+
+      yield* storage.enqueueBatch({
+        records: [record('a-queue', 'group-a'), record('B-queue', 'group-B')],
+      })
+      const groupSnapshot = yield* storage.inspectQueues({ now: base, queueNames: ['a-queue', 'B-queue'] })
+      assert.deepStrictEqual(
+        groupSnapshot.groups.map((group) => group.queueName),
+        ['B-queue', 'a-queue'],
+      )
+    }).pipe(Effect.provide(QffectStorageMemory)),
+  )
 
   it.effect('returns storage-backed counts and the latest running-job progress', () =>
     Effect.gen(function* () {

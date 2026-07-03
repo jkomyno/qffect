@@ -13,6 +13,7 @@ import {
   type JobClaim,
   type PruneStorageRequest,
   type PruneStorageResult,
+  type QueueClaimPolicy,
   type QueueSnapshotBaseCounts,
   type QueueSnapshotRequest,
   type RunningJobSnapshot,
@@ -85,6 +86,16 @@ const earliestDueFirst: Order.Order<StoredJobRecord> = Order.combineAll([
 const claimOrder: Order.Order<StoredJobRecord> = Order.combine(
   Order.mapInput(Order.Number, (record: StoredJobRecord) => record.priority),
   earliestDueFirst,
+)
+
+const queueClaimPolicyByCodeUnitName: Order.Order<QueueClaimPolicy> = Order.mapInput(
+  Order.String,
+  (queue: QueueClaimPolicy) => queue.name,
+)
+
+const runningJobSnapshotByCodeUnitJobId: Order.Order<RunningJobSnapshot> = Order.mapInput(
+  Order.String,
+  (job: RunningJobSnapshot) => job.jobId,
 )
 
 /**
@@ -222,17 +233,18 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
       ),
       claimBatch: Effect.fn('QffectStorageMemory.claimBatch')((request: ClaimBatchStorageRequest) =>
         Effect.sync((): readonly ClaimedJobRecord[] => {
-          // Queues are visited in stable name order, mirroring the PostgreSQL
-          // adapter: priorities order records within one queue and never
-          // arbitrate between queues (ADR-0023). Deduplicated by name (last
-          // entry wins, like the capacity map) so each queue's expired
+          // Queues are visited in code-unit name order, matching claim-order
+          // tiebreaks and PostgreSQL's pinned `COLLATE "C"` for ASCII names.
+          // Priorities order records within one queue and never arbitrate
+          // between queues (ADR-0023). Deduplicated by name (last entry wins,
+          // like the capacity map) so each queue's expired
           // snapshot below is consumed exactly once. Paused queues (ADR-0028)
           // are dropped here, before any capacity is consumed or claim index
           // walked: a paused queue admits nothing — neither due records nor
           // expired-lease recovery — while the rest claim normally.
           const queues = [...new Map(request.queues.map((queue) => [queue.name, queue] as const)).values()]
             .filter((queue) => !pausedQueues.has(queue.name))
-            .toSorted((left, right) => left.name.localeCompare(right.name))
+            .toSorted(queueClaimPolicyByCodeUnitName)
 
           // One pass over the record map serves both `running` populations:
           // active leases consume their queue's capacity, expired ones become
@@ -540,7 +552,7 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
               counts: deriveQueueSnapshotCounts(group.baseCounts),
               ...(group.nextRunAt !== undefined ? { nextRunAt: group.nextRunAt } : undefined),
               ...(group.oldestQueuedAt !== undefined ? { oldestQueuedAt: group.oldestQueuedAt } : undefined),
-              runningJobs: group.runningJobs.toSorted((left, right) => left.jobId.localeCompare(right.jobId)),
+              runningJobs: group.runningJobs.toSorted(runningJobSnapshotByCodeUnitJobId),
             })),
             pausedInSelection,
           )
