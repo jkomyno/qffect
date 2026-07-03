@@ -278,7 +278,7 @@ Pause governs admission, not execution. While a queue is paused:
 - the queue's expired-lease records are not recovered until resume, since recovery is a form of claiming;
 - terminal-retention pruning is unaffected — terminal records are never claimed.
 
-Both methods validate the queue against the registry (an unregistered queue fails with `UnknownQueueError`) and are idempotent: pausing a paused queue and resuming an active one both succeed as no-ops. There is no auto-resume — a queue stays paused until something resumes it — and the state is observable through `inspectQueues` / `streamQueueSnapshots` as `pausedQueues`, including a fully drained queue that has no job groups. Enforcement lives in the claim itself, so a queue paused by any process takes effect on the very next claim of every worker, with no worker-side cache to invalidate.
+Both methods validate the queue against the registry (an unregistered queue fails with `UnknownQueueError`, and a same-name queue object that is not the registered contract fails with `InvalidDefinitionError`) and are idempotent: pausing a paused queue and resuming an active one both succeed as no-ops. There is no auto-resume — a queue stays paused until something resumes it — and the state is observable through `inspectQueues` / `streamQueueSnapshots` as `pausedQueues`, including a fully drained queue that has no job groups. Enforcement lives in the claim itself, so a queue paused by any process takes effect on the very next claim of every worker, with no worker-side cache to invalidate.
 
 ## Retries
 
@@ -527,7 +527,7 @@ Because configuration is read from the calling fiber's context, provide override
 
 All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 
-- `InvalidDefinitionError`: `Qffect.layer` was built with an invalid definition (duplicate names, non-positive `concurrency` or `attempts`, a retry backoff that violates its strategy's invariants, a job on an unregistered queue), or a worker started with a handler list that does not line up with the registered contracts (a handler for an unregistered job, a duplicate handler, a job on a polled queue with no handler). Surfaces in the layer's error channel at startup, or on the worker stream before the first claim.
+- `InvalidDefinitionError`: `Qffect.layer` was built with an invalid definition (duplicate names, non-positive `concurrency` or `attempts`, a retry backoff that violates its strategy's invariants, a job on an unregistered queue or a same-name queue object that is not the registered definition), a producer/control call passed a same-name job or queue object that is not the registered contract, or a worker started with a handler list that does not line up with the registered contracts (a handler for an unregistered job, a duplicate handler, a job on a polled queue with no handler). Surfaces in the layer's error channel at startup, from producer/control calls, or on the worker stream before the first claim.
 - `InvalidRuntimePolicyError`: resolved runtime policy values break a cross-policy invariant. Surfaces in the policy layer's error channel at startup.
 - `InvalidWorkerOptionsError`: worker configuration would violate a durable queue invariant, such as a heartbeat interval at or above the lease duration. Surfaces when the worker starts.
 - `InvalidInspectionOptionsError`: queue inspection stream options are malformed, such as a non-positive or invalid snapshot interval. Surfaces before the first snapshot read.

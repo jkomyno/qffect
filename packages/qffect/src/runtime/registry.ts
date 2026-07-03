@@ -1,5 +1,5 @@
 import { Effect } from 'effect'
-import { UnknownJobError, UnknownQueueError } from '../errors'
+import { InvalidDefinitionError, UnknownJobError, UnknownQueueError } from '../errors'
 import type { AnyJobDefinition, QueueDefinition } from '../model'
 import type { QffectOptions } from './qffect'
 
@@ -15,16 +15,38 @@ export const makeRegistry = (options: QffectOptions): Registry => ({
 
 export const ensureRegisteredJob = (
   registry: Registry,
-  jobName: string,
-): Effect.Effect<AnyJobDefinition, UnknownJobError> => {
-  const job = registry.jobs.get(jobName)
-  return job === undefined ? Effect.fail(new UnknownJobError({ jobName })) : Effect.succeed(job)
+  job: AnyJobDefinition,
+): Effect.Effect<AnyJobDefinition, InvalidDefinitionError | UnknownJobError> => {
+  const registered = registry.jobs.get(job.name)
+  if (registered === undefined) {
+    return Effect.fail(new UnknownJobError({ jobName: job.name }))
+  }
+  if (registered !== job) {
+    return Effect.fail(
+      new InvalidDefinitionError({
+        subject: `job ${job.name}`,
+        reason:
+          job.queue.name === registered.queue.name
+            ? 'job is not the registered contract'
+            : `job names queue ${job.queue.name} but is registered on queue ${registered.queue.name}`,
+      }),
+    )
+  }
+  return Effect.succeed(registered)
 }
 
 export const ensureRegisteredQueue = (
   registry: Registry,
-  queueName: string,
-): Effect.Effect<QueueDefinition, UnknownQueueError> => {
-  const queue = registry.queues.get(queueName)
-  return queue === undefined ? Effect.fail(new UnknownQueueError({ queueName })) : Effect.succeed(queue)
+  queue: QueueDefinition,
+): Effect.Effect<QueueDefinition, InvalidDefinitionError | UnknownQueueError> => {
+  const registered = registry.queues.get(queue.name)
+  if (registered === undefined) {
+    return Effect.fail(new UnknownQueueError({ queueName: queue.name }))
+  }
+  if (registered !== queue) {
+    return Effect.fail(
+      new InvalidDefinitionError({ subject: `queue ${queue.name}`, reason: 'queue is not the registered contract' }),
+    )
+  }
+  return Effect.succeed(registered)
 }

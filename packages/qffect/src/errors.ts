@@ -61,10 +61,11 @@ export class QffectStorageError extends Schema.TaggedErrorClass<QffectStorageErr
 
 /**
  * Raised when `Qffect.layer` is built with an invalid queue or job
- * definition, or when a worker starts with a handler list that does not
- * line up with the registered contracts (a handler for an unregistered job,
- * a duplicate handler, or a registered job on a selected queue with no
- * handler).
+ * definition, when producer/control calls pass a same-name definition object
+ * that is not the registered contract, or when a worker starts with a handler
+ * list that does not line up with the registered contracts (a handler for an
+ * unregistered job, a duplicate handler, or a registered job on a selected
+ * queue with no handler).
  */
 export class InvalidDefinitionError extends Schema.TaggedErrorClass<InvalidDefinitionError>()(
   'InvalidDefinitionError',
@@ -130,14 +131,19 @@ export class InvalidRuntimePolicyError extends Schema.TaggedErrorClass<InvalidRu
   }
 }
 
-/** Union of all typed errors that can surface from `Qffect.enqueue`. */
-export type QffectEnqueueError = EnqueueInputError | InvalidEnqueueOptionsError | QffectStorageError | UnknownJobError
+/** Union of all typed errors that can surface from `Qffect.enqueue` / `Qffect.enqueueAll`. */
+export type QffectEnqueueError =
+  | EnqueueInputError
+  | InvalidDefinitionError
+  | InvalidEnqueueOptionsError
+  | QffectStorageError
+  | UnknownJobError
 
 /** Union of all typed errors that can surface from queue inspection streams. */
 export type QffectInspectionError = InvalidInspectionOptionsError | QffectStorageError
 
 /** Union of all typed errors that can surface from `Qffect.pauseQueue` / `Qffect.resumeQueue`. */
-export type QffectQueueControlError = QffectStorageError | UnknownQueueError
+export type QffectQueueControlError = InvalidDefinitionError | QffectStorageError | UnknownQueueError
 
 /** Union of all typed errors that can surface from the job worker. */
 export type QffectWorkerError =

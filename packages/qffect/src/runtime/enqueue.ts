@@ -17,9 +17,9 @@ export const enqueue = Effect.fn('Qffect.enqueue')(function* (
   input: unknown,
   options?: EnqueueOptions,
 ) {
-  // The registry is the source of truth: the passed-in definition only
-  // contributes its name (and compile-time input typing at the call site).
-  const definition = yield* ensureRegisteredJob(registry, job.name)
+  // The registry is the source of truth: the passed-in definition must be the
+  // registered contract object, not merely a stale contract with the same name.
+  const definition = yield* ensureRegisteredJob(registry, job)
   const record = yield* prepareEnqueueRecord(definition, input, options)
   // The single-record path is the batch port with one record (ADR-0024):
   // there is one insert operation, so the two paths cannot drift.
@@ -54,7 +54,7 @@ export const enqueueAll = Effect.fn('Qffect.enqueueAll')(function* (
   entries: Arr.NonEmptyReadonlyArray<EnqueueAllEntry<unknown>>,
 ) {
   // Resolved once: every entry shares the one registered contract.
-  const definition = yield* ensureRegisteredJob(registry, job.name)
+  const definition = yield* ensureRegisteredJob(registry, job)
   const records = yield* Effect.forEach(entries, (entry, index) =>
     prepareEnqueueRecord(definition, entry.input, entry.options, `entries[${index}]`),
   )

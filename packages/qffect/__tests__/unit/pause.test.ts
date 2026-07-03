@@ -1,7 +1,7 @@
 import { assert, describe, it } from '@effect/vitest'
 import { assertInstanceOf } from '@effect/vitest/utils'
 import { Effect, Layer, Metric } from 'effect'
-import { Qffect, UnknownQueueError, defineQueue } from 'src'
+import { InvalidDefinitionError, Qffect, UnknownQueueError, defineQueue } from 'src'
 import { QffectStorageMemory } from 'src/memory'
 import {
   inspectQueuesReportsPausedQueues,
@@ -77,6 +77,19 @@ describe('Qffect.pauseQueue / Qffect.resumeQueue (ADR-0028)', () => {
       const resumeError = yield* qffect.resumeQueue(UnregisteredQueue).pipe(Effect.flip)
       assertInstanceOf(resumeError, UnknownQueueError)
       assert.strictEqual(resumeError.queueName, UnregisteredQueue.name)
+    }).pipe(Effect.provide(layer)),
+  )
+
+  it.effect('rejects a same-name queue object that is not the registered contract', () =>
+    Effect.gen(function* () {
+      const DivergentEmailQueue = defineQueue({ name: EmailQueue.name, concurrency: 5 })
+      const qffect = yield* Qffect
+
+      const error = yield* qffect.pauseQueue(DivergentEmailQueue).pipe(Effect.flip)
+
+      assertInstanceOf(error, InvalidDefinitionError)
+      assert.strictEqual(error.subject, 'queue pause-email')
+      assert.strictEqual(error.reason, 'queue is not the registered contract')
     }).pipe(Effect.provide(layer)),
   )
 

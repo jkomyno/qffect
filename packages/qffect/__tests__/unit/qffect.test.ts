@@ -137,6 +137,30 @@ describe('Qffect memory runtime', () => {
     }),
   )
 
+  it.effect('rejects a job whose queue is not the registered queue object when the layer is built', () =>
+    Effect.gen(function* () {
+      const RegisteredQueue = defineQueue({ name: 'test.queue-identity', concurrency: 1 })
+      const DivergentQueue = defineQueue({ name: RegisteredQueue.name, concurrency: 1 })
+      const DivergentQueueJob = defineJob({
+        name: 'test.queue-identity.job',
+        queue: DivergentQueue,
+        input: Input,
+      })
+      const layer = Qffect.layer({
+        jobs: [DivergentQueueJob],
+        queues: [RegisteredQueue],
+      }).pipe(Layer.provide(QffectStorageMemory))
+
+      const error = yield* Effect.gen(function* () {
+        yield* Qffect
+      }).pipe(Effect.provide(layer), Effect.flip)
+
+      assertInstanceOf(error, InvalidDefinitionError)
+      assert.strictEqual(error.subject, 'job test.queue-identity.job')
+      assert.strictEqual(error.reason, 'queue test.queue-identity is not the registered queue definition')
+    }),
+  )
+
   it.effect('rejects retry backoff values that violate their strategy invariants when the layer is built', () =>
     Effect.gen(function* () {
       const cases: ReadonlyArray<{ backoff: RetryBackoff; reason: RegExp }> = [
@@ -829,6 +853,23 @@ describe('Qffect memory runtime', () => {
       assert.strictEqual(first.outcome, 'enqueued')
       assert.strictEqual(second.outcome, 'idempotent')
       assert.strictEqual(second.jobId, first.jobId)
+    }).pipe(Effect.provide(layerFor(SucceedJob))),
+  )
+
+  it.effect('rejects enqueue with a same-name job object that is not the registered contract', () =>
+    Effect.gen(function* () {
+      const DivergentJob = defineJob({
+        name: SucceedJob.name,
+        queue: PdfQueue,
+        input: Schema.Struct({ count: Schema.Number }),
+      })
+      const qffect = yield* Qffect
+
+      const error = yield* qffect.enqueue(DivergentJob, { count: 1 }).pipe(Effect.flip)
+
+      assertInstanceOf(error, InvalidDefinitionError)
+      assert.strictEqual(error.subject, 'job test.succeed')
+      assert.strictEqual(error.reason, 'job is not the registered contract')
     }).pipe(Effect.provide(layerFor(SucceedJob))),
   )
 

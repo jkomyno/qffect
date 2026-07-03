@@ -47,13 +47,13 @@ export const validateDefinitions = (options: QffectOptions): Effect.Effect<void,
 }
 
 const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | undefined => {
-  const queueNames = new Set<string>()
+  const queuesByName = new Map<string, (typeof options.queues)[number]>()
   for (const queue of options.queues) {
     const subject = `queue ${queue.name}`
-    if (queueNames.has(queue.name)) {
+    if (queuesByName.has(queue.name)) {
       return new InvalidDefinitionError({ subject, reason: 'duplicate queue name' })
     }
-    queueNames.add(queue.name)
+    queuesByName.set(queue.name, queue)
     if (!Number.isInteger(queue.concurrency) || queue.concurrency < 1) {
       return new InvalidDefinitionError({
         subject,
@@ -75,8 +75,15 @@ const findDefinitionIssue = (options: QffectOptions): InvalidDefinitionError | u
       return new InvalidDefinitionError({ subject, reason: 'duplicate job name' })
     }
     jobNames.add(job.name)
-    if (!queueNames.has(job.queue.name)) {
+    const registeredQueue = queuesByName.get(job.queue.name)
+    if (registeredQueue === undefined) {
       return new InvalidDefinitionError({ subject, reason: `queue ${job.queue.name} is not registered` })
+    }
+    if (registeredQueue !== job.queue) {
+      return new InvalidDefinitionError({
+        subject,
+        reason: `queue ${job.queue.name} is not the registered queue definition`,
+      })
     }
     if (job.retry !== undefined) {
       const retryIssue = findRetryPolicyIssue(job.retry)

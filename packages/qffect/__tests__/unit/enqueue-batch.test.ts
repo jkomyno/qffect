@@ -1,7 +1,15 @@
 import { assert, describe, it } from '@effect/vitest'
 import { assertInstanceOf, assertTrue } from '@effect/vitest/utils'
 import { Effect, Layer, Schema, Stream } from 'effect'
-import { EnqueueInputError, InvalidEnqueueOptionsError, Qffect, defineHandler, defineJob, defineQueue } from 'src'
+import {
+  EnqueueInputError,
+  InvalidDefinitionError,
+  InvalidEnqueueOptionsError,
+  Qffect,
+  defineHandler,
+  defineJob,
+  defineQueue,
+} from 'src'
 import { QffectStorageMemory } from 'src/memory'
 import { enqueueBatchIsAtomic, enqueueBatchIsPositionalAndDeduplicates } from '../enqueue-batch-contract'
 
@@ -88,6 +96,23 @@ describe('batch enqueue (ADR-0024)', () => {
         .processJobs({ concurrency: 1, handlers: [Handler] })
         .pipe(Stream.take(1), Stream.runCollect)
       assert.strictEqual(events[0]?.type, 'worker.idle')
+    }).pipe(Effect.provide(layer)),
+  )
+
+  it.effect('enqueueAll rejects a same-name job object that is not the registered contract', () =>
+    Effect.gen(function* () {
+      const DivergentJob = defineJob({
+        name: Job.name,
+        queue: BatchQueue,
+        input: Schema.Struct({ count: Schema.Number }),
+      })
+      const qffect = yield* Qffect
+
+      const error = yield* qffect.enqueueAll(DivergentJob, [{ input: { count: 1 } }]).pipe(Effect.flip)
+
+      assertInstanceOf(error, InvalidDefinitionError)
+      assert.strictEqual(error.subject, 'job enqueue-all.job')
+      assert.strictEqual(error.reason, 'job is not the registered contract')
     }).pipe(Effect.provide(layer)),
   )
 

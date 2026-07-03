@@ -36,7 +36,7 @@ const setQueuePaused = Effect.fn('Qffect.setQueuePaused')(function* (
   queue: QueueDefinition,
   paused: boolean,
 ) {
-  const registered = yield* ensureRegisteredQueue(registry, queue.name)
+  const registered = yield* ensureRegisteredQueue(registry, queue)
   const now = yield* DateTime.now
   yield* storage.setQueuePaused({ queueName: registered.name, paused, now })
 })
