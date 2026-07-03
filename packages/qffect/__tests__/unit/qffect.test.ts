@@ -315,8 +315,6 @@ describe('Qffect memory runtime', () => {
   it.effect('keeps the running jobs gauge balanced when an interrupted unit and worker teardown both release', () =>
     Effect.gen(function* () {
       const handlerStarted = yield* Deferred.make<void>()
-      const interruptHandler = yield* Deferred.make<void>()
-      const firstReleaseRecorded = yield* Deferred.make<void>()
       const releaseOutcomes: string[] = []
       let claimCount = 0
       const BlockingJob = defineJob({
@@ -327,8 +325,7 @@ describe('Qffect memory runtime', () => {
       const BlockingHandler = defineHandler(BlockingJob, () =>
         Effect.gen(function* () {
           yield* Deferred.succeed(handlerStarted, void 0)
-          yield* Deferred.await(interruptHandler)
-          return yield* Effect.interrupt
+          yield* Effect.never
         }),
       )
       const ReleaseTrackingMemoryStorage = Layer.effect(
@@ -349,13 +346,7 @@ describe('Qffect memory runtime', () => {
             release: (request) =>
               memory
                 .release(request)
-                .pipe(
-                  Effect.tap((outcome) =>
-                    Effect.sync(() => void releaseOutcomes.push(outcome)).pipe(
-                      Effect.andThen(Deferred.succeed(firstReleaseRecorded, void 0)),
-                    ),
-                  ),
-                ),
+                .pipe(Effect.tap((outcome) => Effect.sync(() => void releaseOutcomes.push(outcome)))),
           })
         }).pipe(Effect.provide(QffectStorageMemory)),
       )
@@ -369,8 +360,9 @@ describe('Qffect memory runtime', () => {
 
         const worker = yield* Effect.forkChild(qffect.runWorker({ concurrency: 1, handlers: [BlockingHandler] }))
         yield* Deferred.await(handlerStarted)
-        yield* Deferred.succeed(interruptHandler, void 0)
-        yield* Deferred.await(firstReleaseRecorded)
+        // The handler can signal before `forkUnit` has registered the unit
+        // fiber; yield so teardown interrupts the registered unit first, then
+        // sweeps the same active claim.
         yield* Effect.yieldNow
         yield* Fiber.interrupt(worker)
 
@@ -383,6 +375,55 @@ describe('Qffect memory runtime', () => {
         )
         assert.strictEqual(runningMetric.value, 0)
       }).pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map()))
+    }),
+  )
+
+  it.effect('keeps the worker stream alive when a handler interrupts only its own unit', () =>
+    Effect.gen(function* () {
+      let invocations = 0
+      const SelfInterruptJob = defineJob({
+        name: 'test.self-interrupt',
+        queue: PdfQueue,
+        input: Input,
+      })
+      const SelfInterruptHandler = defineHandler(SelfInterruptJob, () =>
+        Effect.gen(function* () {
+          invocations += 1
+          if (invocations === 1) {
+            return yield* Effect.interrupt
+          }
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const enqueued = yield* qffect.enqueue(SelfInterruptJob, { value: 'once' })
+
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [SelfInterruptHandler] })
+          .pipe(Stream.take(5), Stream.runCollect)
+
+        assert.deepStrictEqual(
+          events.map((event) => event.type),
+          ['job.claimed', 'job.started', 'job.claimed', 'job.started', 'job.completed'],
+        )
+        assert.strictEqual(invocations, 2)
+
+        const firstStarted = events[1]
+        assertTrue(firstStarted?.type === 'job.started')
+        assert.strictEqual(firstStarted.jobId, enqueued.jobId)
+        assert.strictEqual(firstStarted.attempt, 1)
+
+        const secondStarted = events[3]
+        assertTrue(secondStarted?.type === 'job.started')
+        assert.strictEqual(secondStarted.jobId, enqueued.jobId)
+        assert.strictEqual(secondStarted.attempt, 1)
+
+        const completed = events[4]
+        assertTrue(completed?.type === 'job.completed')
+        assert.strictEqual(completed.jobId, enqueued.jobId)
+        assert.strictEqual(completed.attempt, 1)
+      }).pipe(Effect.provide(layerFor(SelfInterruptJob)))
     }),
   )
 

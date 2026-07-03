@@ -63,7 +63,8 @@ export const processJobs = (
             // closing drain for the worker's lifetime. Each structure has a
             // single write path — fibers enter at fork and leave through
             // their exit observer; claims enter inside the uninterruptible
-            // claim step and leave when their unit reports them settled.
+            // claim step and leave when their unit reports settlement or a
+            // unit-local interrupt release.
             const unitFibers = new Set<Fiber.Fiber<void>>()
             const activeClaims = new Map<JobId, ClaimedJobRecord>()
             // Slots are the unit of accounting, counted in records: a batch
@@ -75,6 +76,22 @@ export const processJobs = (
             const slotsFreed = yield* Latch.make(false)
             const context = yield* Effect.context<never>()
             const runFork = Effect.runForkWith(context)
+            let closed = false
+
+            const removeActiveClaims = (recordsToRemove: readonly ClaimedJobRecord[]): Effect.Effect<void> =>
+              Effect.sync(() => {
+                for (const record of recordsToRemove) {
+                  activeClaims.delete(record.jobId)
+                }
+              })
+
+            const freeHeldSlots = (recordsToFree: readonly ClaimedJobRecord[]): Effect.Effect<void> =>
+              Effect.gen(function* () {
+                yield* Effect.sync(() => {
+                  heldSlots -= recordsToFree.length
+                })
+                yield* slotsFreed.open
+              })
 
             const forkUnit = (unit: ExecutionUnit): void => {
               const records = unit._tag === 'BatchCall' ? unit.records : [unit.record]
@@ -85,24 +102,28 @@ export const processJobs = (
                   return yield* runExecutionUnit(storage, unit, startedAt)
                 }).pipe(
                   Effect.matchCauseEffect({
-                    onFailure: (cause) => Queue.failCause(queue, cause).pipe(Effect.asVoid),
+                    onFailure: (cause) =>
+                      Effect.gen(function* () {
+                        // An interrupt-only unit exit outside teardown means
+                        // the unit already released its claims and re-raised
+                        // interruption for its own fiber. Everything else —
+                        // typed worker errors, defects, or teardown
+                        // interruption — fails the worker stream.
+                        if (Cause.hasInterruptsOnly(cause) && !closed) {
+                          yield* removeActiveClaims(records)
+                          yield* freeHeldSlots(records)
+                          return
+                        }
+                        yield* Queue.failCause(queue, cause).pipe(Effect.asVoid)
+                      }),
                     onSuccess: (events) =>
                       Effect.gen(function* () {
-                        // Every record of this unit has settled, so the
-                        // teardown sweep no longer owes it a release.
-                        yield* Effect.sync(() => {
-                          for (const record of records) {
-                            activeClaims.delete(record.jobId)
-                          }
-                        })
+                        yield* removeActiveClaims(records)
                         // Refill is gated on terminal event delivery: this
                         // offer suspends while the consumer is not pulling,
                         // and the unit's slots stay held until it completes.
                         yield* Queue.offerAll(queue, events)
-                        yield* Effect.sync(() => {
-                          heldSlots -= records.length
-                        })
-                        yield* slotsFreed.open
+                        yield* freeHeldSlots(records)
                       }),
                   }),
                 ),
@@ -190,7 +211,6 @@ export const processJobs = (
             // units still owed. Releases are token-conditional, so sweeping a
             // record a unit already settled is a no-op, and a worker whose
             // units all reported sweeps nothing.
-            let closed = false
             let loopFiber: Fiber.Fiber<void, QffectWorkerError> | undefined
             yield* Effect.addFinalizer(() =>
               Effect.gen(function* () {

@@ -267,6 +267,52 @@ describe('Qffect batch handlers', () => {
     }),
   )
 
+  it.effect('keeps the worker stream alive when a batch handler interrupts only its own unit', () =>
+    Effect.gen(function* () {
+      let calls = 0
+      const InterruptJob = defineJob({ name: 'batch.self-interrupt', queue: BatchQueue, input: Input })
+      const InterruptHandler = defineBatchHandler(InterruptJob, { maxSize: 2 }, ({ items }) =>
+        Effect.gen(function* () {
+          calls += 1
+          if (calls === 1) {
+            return yield* Effect.interrupt
+          }
+          return completeAll(items)
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const qffect = yield* Qffect
+        const enqueued = yield* qffect.enqueue(InterruptJob, { value: 'batch' })
+
+        const events = yield* qffect
+          .processJobs({ concurrency: 1, handlers: [InterruptHandler] })
+          .pipe(Stream.take(5), Stream.runCollect)
+
+        assert.deepStrictEqual(
+          events.map((event) => event.type),
+          ['job.claimed', 'job.started', 'job.claimed', 'job.started', 'job.completed'],
+        )
+        assert.strictEqual(calls, 2)
+
+        const firstStarted = events[1]
+        assertTrue(firstStarted?.type === 'job.started')
+        assert.strictEqual(firstStarted.jobId, enqueued.jobId)
+        assert.strictEqual(firstStarted.attempt, 1)
+
+        const secondStarted = events[3]
+        assertTrue(secondStarted?.type === 'job.started')
+        assert.strictEqual(secondStarted.jobId, enqueued.jobId)
+        assert.strictEqual(secondStarted.attempt, 1)
+
+        const completed = events[4]
+        assertTrue(completed?.type === 'job.completed')
+        assert.strictEqual(completed.jobId, enqueued.jobId)
+        assert.strictEqual(completed.attempt, 1)
+      }).pipe(Effect.provide(layerFor(InterruptJob)))
+    }),
+  )
+
   it.effect('fails every record terminally when the batch handler defects', () =>
     Effect.gen(function* () {
       const DefectJob = defineJob({
