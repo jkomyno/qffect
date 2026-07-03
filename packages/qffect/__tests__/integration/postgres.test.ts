@@ -458,6 +458,72 @@ describe('QffectStoragePostgres', () => {
     }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
   )
 
+  it.effect('parks undecodable claimed rows without livelocking the queue', () =>
+    Effect.gen(function* () {
+      const storage = yield* QffectStorage
+      const pg = yield* Pg.PgClient
+
+      yield* storage.enqueueBatch({
+        records: [makeRecord('aaa-poison'), makeRecord('bbb-healthy'), makeRecord('ccc-healthy')],
+      })
+      yield* pg`
+        update qffect_jobs
+        set retry_policy = '{}'::jsonb
+        where job_id = 'aaa-poison'
+      `
+
+      const claims = yield* storage.claimBatch({
+        queues: [{ name: TestQueue.name, concurrency: 3 }],
+        now: fixed,
+        workerId: 'poison-worker',
+        leaseToken: 'poison-lease',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 3,
+      })
+
+      assert.deepStrictEqual(
+        claims.map((claim) => claim.jobId),
+        ['bbb-healthy', 'ccc-healthy'],
+      )
+
+      const rows = yield* pg<{
+        state: string
+        worker_id: string | null
+        lease_token: string | null
+        lease_expires_at: Date | null
+        last_heartbeat_at: Date | null
+        failure: { kind?: unknown; message?: unknown; defect?: unknown } | null
+      }>`
+        select state, worker_id, lease_token, lease_expires_at, last_heartbeat_at, failure
+        from qffect_jobs
+        where job_id = 'aaa-poison'
+      `
+      const [poison] = rows
+      assertDefined(poison)
+      assert.strictEqual(poison.state, 'failed')
+      assert.isNull(poison.worker_id)
+      assert.isNull(poison.lease_token)
+      assert.isNull(poison.lease_expires_at)
+      assert.isNull(poison.last_heartbeat_at)
+
+      const failure = poison.failure
+      assertTrue(failure !== null)
+      assert.strictEqual(failure.kind, 'defect')
+      assert.include(String(failure.message), 'aaa-poison')
+      assert.include(String(failure.message), 'decode')
+
+      const subsequent = yield* storage.claimBatch({
+        queues: [{ name: TestQueue.name, concurrency: 3 }],
+        now: fixed,
+        workerId: 'subsequent-worker',
+        leaseToken: 'subsequent-lease',
+        leaseExpiresAt: DateTime.addDuration(fixed, '1 minute'),
+        maxCount: 3,
+      })
+      assert.deepStrictEqual(subsequent, [])
+    }).pipe(Effect.provide(Layer.mergeAll(StorageLayer, PgLayer))),
+  )
+
   it.effect('enforces durable queue capacity across jobs', () =>
     Effect.gen(function* () {
       const storage = yield* QffectStorage

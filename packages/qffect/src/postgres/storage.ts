@@ -178,6 +178,32 @@ const claimedRowFromPhase = (row: ClaimPhaseRow): Record<string, unknown> => ({
   lastHeartbeatAt: row.lastHeartbeatAt,
 })
 
+const jobIdFromClaimedRawRow = Effect.fn('QffectStoragePostgres.jobIdFromClaimedRawRow')(function* (
+  row: Record<string, unknown>,
+  decodeError: QffectStorageError,
+): Effect.fn.Return<JobId, QffectStorageError> {
+  const jobId = row.jobId
+  if (typeof jobId !== 'string') {
+    return yield* new QffectStorageError({
+      operation: 'claimBatch',
+      message: 'PostgreSQL claimed row could not be decoded and did not expose a string jobId',
+      cause: { decodeError, rawJobId: jobId },
+    })
+  }
+  return jobId
+})
+
+const claimedRowDecodeFailure = (jobId: JobId, decodeError: QffectStorageError): JobFailure => ({
+  kind: 'defect',
+  message: `Claimed PostgreSQL job ${jobId} could not be decoded after claim: ${decodeError.message}`,
+  defect: {
+    jobId,
+    operation: decodeError.operation,
+    message: decodeError.message,
+    cause: decodeError.cause,
+  },
+})
+
 // Composes the per-job-name idempotency scope into one collision-free map key.
 // Length-prefixing the job name keeps the boundary unambiguous for any value.
 const idempotencyMapKey = (jobName: string, key: string): string => `${jobName.length}:${jobName}:${key}`
@@ -307,10 +333,10 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
       request: ClaimBatchStorageRequest,
     ): Effect.fn.Return<readonly ClaimedJobRecord[], QffectStorageError> {
       const queues = queuesByName(request.queues)
-      return yield* db
+      const rawClaimed = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
-            const claimed: ClaimedJobRecord[] = []
+            const claimed: Record<string, unknown>[] = []
             const failedExhausted = yield* toStoredFailure(expiredLeaseFailure)
             const failedExhaustedJson = JSON.stringify(failedExhausted)
 
@@ -454,7 +480,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                         })
                       }
                       if (row.outcome === 'claimed') {
-                        claimed.push(yield* decodeClaimedJob(claimedRowFromPhase(row)))
+                        claimed.push(claimedRowFromPhase(row))
                       }
                     }
                     cap.value -= rows.filter((row) => row.outcome === 'claimed').length
@@ -486,6 +512,46 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
         )
         .pipe(retryTransient)
         .pipe(catchStorageError('claimBatch'))
+
+      const failUndecodableClaimedRow = Effect.fn('QffectStoragePostgres.failUndecodableClaimedRow')(function* (
+        row: Record<string, unknown>,
+        decodeError: QffectStorageError,
+      ): Effect.fn.Return<void, QffectStorageError> {
+        const jobId = yield* jobIdFromClaimedRawRow(row, decodeError)
+        const failure = yield* toStoredFailure(claimedRowDecodeFailure(jobId, decodeError))
+
+        // Fail instead of release: releasing an undecodable row would put it
+        // straight back at the head of claim order and livelock the queue.
+        // Terminal failure leaves it for inspect/replay/delete admin flows.
+        yield* db
+          .update(qffectJobs)
+          .set({
+            ...clearClaim,
+            state: 'failed',
+            failedAt: toDbDate(request.now),
+            failure,
+          })
+          .where(claimOwnerMatches({ jobId, workerId: request.workerId, leaseToken: request.leaseToken }))
+          .returning({ jobId: qffectJobs.jobId })
+          .pipe(retryTransient)
+          .pipe(catchStorageError('fail undecodable claimed row'))
+      })
+
+      const claimed: ClaimedJobRecord[] = []
+      for (const row of rawClaimed) {
+        const decoded = yield* decodeClaimedJob(row).pipe(
+          Effect.catch((decodeError) =>
+            Effect.gen(function* () {
+              yield* failUndecodableClaimedRow(row, decodeError)
+              return undefined
+            }),
+          ),
+        )
+        if (decoded !== undefined) {
+          claimed.push(decoded)
+        }
+      }
+      return claimed
     }),
 
     heartbeat: Effect.fn('QffectStoragePostgres.heartbeat')(function* (
