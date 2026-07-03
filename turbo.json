@@ -5,6 +5,10 @@
       "dependsOn": ["^typecheck", "^build", "typecheck"],
       "outputs": ["build/**"]
     },
+    "@qffect/dashboard#build": {
+      "dependsOn": ["^typecheck", "^build", "typecheck"],
+      "outputs": ["dist/**"]
+    },
     "build:watch": {},
     "check:exports": {
       "dependsOn": ["^build"]
