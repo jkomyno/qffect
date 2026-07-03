@@ -115,9 +115,11 @@ whose root is not due holds nothing due, and the walk skips it whole.
 The index is maintained at the single record write path: every transition
 into `queued` (enqueue, retry, release) pushes, and only claiming pops —
 records leave `queued` no other way, and pruning never touches it — so heap
-membership cannot drift from the record map. Expired-lease reclaim keeps the
-linear scan, mirroring the PostgreSQL decision for the same small-population
-reason.
+membership cannot drift from the record map. Expired-lease reclaim reads a
+per-queue running-record index maintained at the same single write path (the
+in-memory analogue of the PostgreSQL lease index) and sorts its small
+candidate set at claim time, mirroring the PostgreSQL decision for the same
+small-population reason.
 
 **Batch grouping interaction (ADR-0020).** Records still group by job name in
 claim order; claim order is now priority-aware, so the records of one batch
