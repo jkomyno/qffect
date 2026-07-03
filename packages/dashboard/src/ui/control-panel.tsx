@@ -126,6 +126,8 @@ export function OpsControls({
   readonly controls: DashboardControls
   readonly ops: DashboardOpsStatus
 }) {
+  const workersRunning = ops.workerRunning === true
+
   return (
     <div className="panel control-panel">
       <div className="panel-header">
@@ -187,14 +189,14 @@ export function OpsControls({
             type="button"
             disabled={isControlDisabled(
               controls,
-              `worker:${ops.workerRunning ? 'stop' : 'start'}`,
+              `worker:${workersRunning ? 'stop' : 'start'}`,
               controls.capabilities.workerToggle,
             )}
-            title={ops.workerRunning ? 'Stop demo workers' : 'Start demo workers'}
-            onClick={() => void controls.setWorkerRunning(!ops.workerRunning)}
+            title={workersRunning ? 'Stop demo workers' : 'Start demo workers'}
+            onClick={() => void controls.setWorkerRunning(!workersRunning)}
           >
-            {ops.workerRunning ? <PauseCircle aria-hidden="true" /> : <PlayCircle aria-hidden="true" />}
-            {ops.workerRunning ? 'Stop workers' : 'Start workers'}
+            {workersRunning ? <PauseCircle aria-hidden="true" /> : <PlayCircle aria-hidden="true" />}
+            {workersRunning ? 'Stop workers' : 'Start workers'}
           </button>
           <ConfirmButton
             label="Reset"

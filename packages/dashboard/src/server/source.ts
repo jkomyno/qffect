@@ -1,5 +1,5 @@
 import * as Pg from '@effect/sql-pg/PgClient'
-import { DateTime, Effect, Layer } from 'effect'
+import { DateTime, Effect, Layer, ManagedRuntime, Redacted } from 'effect'
 import {
   Qffect,
   QffectIdGenerator,
@@ -348,7 +348,6 @@ export const snapshotFromQueueSnapshot = (
     schemaStatus: options.schema.schemaStatus,
     migrationVersion: options.schema.migrationVersion,
     latestKnownMigrationVersion: options.schema.latestKnownMigrationVersion,
-    workerRunning: snapshot.totals.running > 0,
     capabilities: withReadOnly(postgresCapabilities, options.readOnly),
     ...(options.prune === undefined
       ? undefined
@@ -403,7 +402,6 @@ export const makePostgresWarningSnapshot = (
     schemaStatus: schema.schemaStatus,
     migrationVersion: schema.migrationVersion,
     latestKnownMigrationVersion: schema.latestKnownMigrationVersion,
-    workerRunning: false,
     capabilities: disabledCapabilities,
     notes: [
       'PostgreSQL schema status is degraded; queue data and mutating controls are disabled until the schema is fixed.',
@@ -482,15 +480,12 @@ const unsupported = async (
   snapshot: await snapshot(),
 })
 
-// `databaseUrl()` validates QFFECT_DASHBOARD_POSTGRES_URL and throws a ConfigError
-// when it is missing or malformed, so postgres mode fails fast with a clear message.
-const pgLayer = (): Layer.Layer<Pg.PgClient, unknown> => Pg.layer({ url: databaseUrl() })
+type PostgresRuntimeServices = QffectStorage | Pg.PgClient | QffectIdGenerator
 
-const postgresAdminLayer = (): Layer.Layer<Pg.PgClient | QffectIdGenerator, unknown> =>
-  Layer.mergeAll(pgLayer(), QffectIdGenerator.layer)
+const pgLayer = (url: string): Layer.Layer<Pg.PgClient, unknown> => Pg.layer({ url: Redacted.make(url) })
 
-const postgresStorageLayer = (): Layer.Layer<QffectStorage | Pg.PgClient | QffectIdGenerator, unknown> => {
-  const pg = pgLayer()
+const postgresStorageLayer = (url: string): Layer.Layer<PostgresRuntimeServices, unknown> => {
+  const pg = pgLayer(url)
   return Layer.mergeAll(
     pg,
     QffectStoragePostgres.layer({ runMigrations: false }).pipe(Layer.provide(pg)),
@@ -498,12 +493,35 @@ const postgresStorageLayer = (): Layer.Layer<QffectStorage | Pg.PgClient | Qffec
   )
 }
 
-const runWithPostgresAdmin = <A, E>(effect: Effect.Effect<A, E, Pg.PgClient | QffectIdGenerator>): Promise<A> =>
-  Effect.runPromise(effect.pipe(Effect.provide(postgresAdminLayer())))
+const makePostgresRuntime = (url: string) => ManagedRuntime.make(postgresStorageLayer(url))
 
-const runWithPostgresStorage = <A, E>(
-  effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient | QffectIdGenerator>,
-): Promise<A> => Effect.runPromise(effect.pipe(Effect.provide(postgresStorageLayer())))
+type PostgresRuntime = ReturnType<typeof makePostgresRuntime>
+
+let postgresRuntimeMemo: { readonly url: string; readonly runtime: PostgresRuntime } | undefined
+
+const currentPostgresRuntime = async (): Promise<PostgresRuntime> => {
+  // `databaseUrl()` validates QFFECT_DASHBOARD_POSTGRES_URL and throws a
+  // ConfigError when it is missing or malformed, so postgres mode fails fast
+  // with a clear message before the runtime is built.
+  const url = Redacted.value(databaseUrl())
+  const existing = postgresRuntimeMemo
+  if (existing?.url === url) {
+    return existing.runtime
+  }
+
+  const runtime = makePostgresRuntime(url)
+  postgresRuntimeMemo = { url, runtime }
+  await existing?.runtime.dispose()
+  return runtime
+}
+
+const runWithPostgresRuntime = <A, E>(
+  runtime: PostgresRuntime,
+  effect: Effect.Effect<A, E, PostgresRuntimeServices>,
+): Promise<A> => runtime.runPromise(effect)
+
+const runWithPostgresStorage = async <A, E>(effect: Effect.Effect<A, E, PostgresRuntimeServices>): Promise<A> =>
+  runWithPostgresRuntime(await currentPostgresRuntime(), effect)
 
 const readPostgresStorageSnapshotEffect = (
   schema: QffectPostgresSchemaStatus,
@@ -531,16 +549,18 @@ const readPostgresStorageSnapshotEffect = (
   })
 
 const readPostgresSnapshot = async (prune?: PruneStorageResult): Promise<DashboardSnapshot> => {
-  const schema = await runWithPostgresAdmin(QffectStoragePostgres.inspectSchemaStatus())
+  const runtime = await currentPostgresRuntime()
+  const schema = await runWithPostgresRuntime(runtime, QffectStoragePostgres.inspectSchemaStatus())
   if (schema.schemaStatus !== 'ok') {
-    return runWithPostgresAdmin(
+    return runWithPostgresRuntime(
+      runtime,
       Effect.gen(function* () {
         const now = yield* DateTime.now
         return makePostgresWarningSnapshot(schema, now, serverReadOnly())
       }),
     )
   }
-  return runWithPostgresStorage(readPostgresStorageSnapshotEffect(schema, prune))
+  return runWithPostgresRuntime(runtime, readPostgresStorageSnapshotEffect(schema, prune))
 }
 
 const queueNamesFromSnapshot = (snapshot: QueueSnapshot): readonly string[] =>

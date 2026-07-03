@@ -31,7 +31,7 @@ describe('dashboard source policy', () => {
     expect(after.ops.capabilities.pauseResume).toBe(false)
   })
 
-  it('maps PostgreSQL snapshots without marking workers running for queued-only records', () => {
+  it('maps PostgreSQL snapshots without reporting worker liveness for queued-only records', () => {
     const fixed = DateTime.makeUnsafe('2026-06-15T00:00:00.000Z')
     const queueSnapshot = makeQueueSnapshot(fixed, [
       {
@@ -66,7 +66,7 @@ describe('dashboard source policy', () => {
       },
     })
 
-    expect(snapshot.ops.workerRunning).toBe(false)
+    expect(snapshot.ops.workerRunning).toBeUndefined()
     expect(snapshot.jobs).toHaveLength(1)
     expect(snapshot.jobs[0]?.payloadPreview).toBe('{"to":"ada@example.com"}')
   })
@@ -126,6 +126,7 @@ describe('dashboard source policy', () => {
     expect(snapshot.ops.schemaStatus).toBe('warning')
     expect(snapshot.ops.migrationVersion).toBe(7)
     expect(snapshot.ops.latestKnownMigrationVersion).toBe(8)
+    expect(snapshot.ops.workerRunning).toBeUndefined()
     expect(snapshot.ops.capabilities.pauseResume).toBe(false)
     expect(snapshot.ops.notes).toContain('PostgreSQL schema is behind this qffect release.')
   })
