@@ -39,9 +39,9 @@ const JobRow = Schema.Struct({
   state: Schema.Literals(jobStates),
   attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   maxAttempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  // Only claimable (non-terminal) rows are decoded, and migration version 3
-  // requires the snapshot on every one of them — a null here is data loss,
-  // not a legacy row, so it fails the decode loudly.
+  // Only claimable (non-terminal) rows are decoded, and the baseline schema
+  // requires the snapshot on every one of them. A null here is data loss, so
+  // it fails the decode loudly.
   retryPolicy: ResolvedRetryPolicy,
   priority: Schema.Int,
   enqueuedAt: Schema.DateTimeUtcFromDate,

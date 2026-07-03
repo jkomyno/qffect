@@ -24,6 +24,8 @@ and generated package build artifacts when intentionally refreshed.
 - Persistence stays behind `QffectStorage`. PostgreSQL-specific Drizzle schemas,
   row codecs, migrations, and query details stay inside `src/postgres/**` and
   must not leak into domain modules.
+- PostgreSQL migration steps run in one transaction under the advisory lock.
+  Do not use `CREATE INDEX CONCURRENTLY`; index steps are blocking by policy.
 - Storage adapters must preserve the same durable contract: payload validation,
   per-record retry and timeout behavior, idempotency, leases, heartbeats,
   progress, queue snapshots, retention, priority ordering, worker events, and

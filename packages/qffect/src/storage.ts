@@ -358,8 +358,9 @@ export interface QffectStorageService {
    * order (ADR-0023), except that records older than `request.agedBefore` are
    * claimed first, oldest-`(runAt, enqueuedAt, jobId)`-first, bounding how long
    * priority can hold a record back (ADR-0027). The `jobId` tiebreak follows
-   * each adapter's native string ordering — code units in memory, database
-   * collation in PostgreSQL — which agree for the default ULID generator.
+   * code-unit order in memory; the PostgreSQL adapter pins `COLLATE "C"` for
+   * byte-wise/code-point order, which agrees for ASCII job ids such as the
+   * default ULID generator's.
    * Returns an empty array when nothing is claimable.
    */
   readonly claimBatch: (

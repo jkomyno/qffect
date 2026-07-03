@@ -47,6 +47,9 @@ const StorageLayer = QffectStoragePostgres.layerUrl(Redacted.make(databaseUrl))
 
 const resetStorage = Effect.gen(function* () {
   const pg = yield* Pg.PgClient
+  yield* pg`drop table if exists qffect_jobs`
+  yield* pg`drop table if exists qffect_queues`
+  yield* pg`drop table if exists qffect_schema_migrations`
   yield* migrate()
   yield* pg`truncate table qffect_jobs`
   yield* pg`truncate table qffect_queues`
@@ -254,16 +257,7 @@ describe('QffectStoragePostgres', () => {
         order by version
       `
 
-      assert.deepStrictEqual(versions, [
-        { version: 1 },
-        { version: 2 },
-        { version: 3 },
-        { version: 4 },
-        { version: 5 },
-        { version: 6 },
-        { version: 7 },
-        { version: 8 },
-      ])
+      assert.deepStrictEqual(versions, [{ version: 1 }])
     }).pipe(Effect.provide(PgLayer)),
   )
 

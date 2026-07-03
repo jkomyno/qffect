@@ -21,8 +21,8 @@ export interface QffectPostgresInspectJobsOptions {
 
 export interface QffectPostgresInspectedJob extends Omit<StoredJobRecord, 'retryPolicy'> {
   /**
-   * Present for every non-terminal row and for terminal rows written after the
-   * retry-policy migration. Legacy terminal rows may not have a snapshot.
+   * Present for every non-terminal row and for terminal rows whose snapshot
+   * has not been removed out of band.
    */
   readonly retryPolicy?: ResolvedRetryPolicy
 }

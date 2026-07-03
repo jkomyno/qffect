@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto'
 import { sql, type SQL } from 'drizzle-orm'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
-import * as SqlError from 'effect/unstable/sql/SqlError'
-import { Cause, Effect, Predicate } from 'effect'
+import { Effect } from 'effect'
 import { QffectStorageError } from '../errors'
 import { catchStorageError } from './errors'
 import { rawRows } from './rows'
@@ -12,7 +11,6 @@ import {
   migrationSteps,
   qffectSchemaMigrations,
   requiredRelations,
-  retryPolicyDrainSqlState,
   type PostgresMigrationStep,
 } from './schema'
 
@@ -64,6 +62,14 @@ const renderArtifact = (step: PostgresMigrationStep, checksum: string): string =
  * The adapter's schema migrations as plain SQL artifacts, ascending by version.
  * Hand them to external migration tooling when the application role must not
  * run DDL; `runMigrations: false` then validates the result at startup.
+ *
+ * Migration steps run in a single transaction under the migration advisory
+ * lock, so `CREATE INDEX CONCURRENTLY` cannot be used. Future index-only
+ * versions accept blocking `CREATE INDEX` builds and must say so in their step
+ * description; if a deployment's table size ever makes a blocking build
+ * unacceptable, that version must introduce an explicit out-of-transaction
+ * step mechanism rather than weakening the single-transaction guarantee for
+ * DDL+ledger atomicity.
  */
 export const migrations: readonly QffectPostgresMigration[] = migrationSteps.map((step) => {
   const checksum = stepChecksum(step)
@@ -138,47 +144,6 @@ const failOnMissingRelations = (operation: string, missing: readonly string[]) =
         ),
       )
 
-/**
- * The `SqlError`s carried by a failed database effect: the error itself, or —
- * for transaction wrappers that surface an Effect `Cause` (mirroring
- * `isRetryableStorageCause`) — the failures inside it.
- */
-const sqlErrorsOf = (error: unknown): readonly SqlError.SqlError[] => {
-  if (SqlError.isSqlError(error)) {
-    return [error]
-  }
-  if (Predicate.hasProperty(error, 'cause') && Cause.isCause(error.cause)) {
-    return error.cause.reasons
-      .filter(Cause.isFailReason)
-      .map((reason) => reason.error)
-      .filter(SqlError.isSqlError)
-  }
-  return []
-}
-
-/**
- * The remediation text of a version-3 drain guard failure, or `undefined`
- * for every other error. Recognized by the custom SQLSTATE the checksummed
- * guard raises with — never by parsing message text — so `migrate` can
- * surface the guard's own message as a first-class validation error.
- */
-const retryPolicyDrainIssue = (error: unknown): string | undefined => {
-  for (const sqlError of sqlErrorsOf(error)) {
-    const cause = sqlError.reason.cause
-    if (
-      typeof cause === 'object' &&
-      cause !== null &&
-      'code' in cause &&
-      cause.code === retryPolicyDrainSqlState &&
-      'message' in cause &&
-      typeof cause.message === 'string'
-    ) {
-      return cause.message
-    }
-  }
-  return undefined
-}
-
 const recordApplied = (step: PostgresMigrationStep) => sql`
   insert into qffect_schema_migrations (version, checksum, description)
   values (${step.version}, ${stepChecksum(step)}, ${step.description})
@@ -244,13 +209,7 @@ export const migrate = Effect.fn('QffectStoragePostgres.migrate')(function* () {
         yield* failOnMissingRelations('migrate', missing)
       }),
     )
-    .pipe(
-      Effect.catch((error) => {
-        const drainIssue = retryPolicyDrainIssue(error)
-        return drainIssue !== undefined ? Effect.fail(validationError('migrate', drainIssue)) : Effect.fail(error)
-      }),
-      catchStorageError('migrate'),
-    )
+    .pipe(catchStorageError('migrate'))
 })
 
 /**
