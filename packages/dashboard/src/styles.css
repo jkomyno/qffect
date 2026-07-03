@@ -215,6 +215,14 @@ button:disabled {
   transform: translateX(-50%) translateY(0);
 }
 
+.info-tip.info-tip-dismissed .info-tip-bubble,
+.info-tip.info-tip-dismissed:hover .info-tip-bubble,
+.info-tip.info-tip-dismissed:focus-within .info-tip-bubble {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-50%) translateY(-2px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .info-tip-bubble {
     transition:
@@ -225,6 +233,12 @@ button:disabled {
 
   .info-tip:hover .info-tip-bubble,
   .info-tip:focus-within .info-tip-bubble {
+    transform: translateX(-50%);
+  }
+
+  .info-tip.info-tip-dismissed .info-tip-bubble,
+  .info-tip.info-tip-dismissed:hover .info-tip-bubble,
+  .info-tip.info-tip-dismissed:focus-within .info-tip-bubble {
     transform: translateX(-50%);
   }
 }

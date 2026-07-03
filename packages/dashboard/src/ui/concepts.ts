@@ -17,8 +17,6 @@ export const concepts = {
   running: 'Jobs currently claimed by a worker and executing.',
   expiredClaims:
     'Jobs whose lease lapsed without a heartbeat. The worker likely died, so the job becomes claimable again.',
-  failed: 'Jobs that exhausted their retries or hit an unrecoverable error.',
-  completed: 'Jobs that finished successfully.',
   terminal:
     'Completed and failed jobs together. Terminal records are retained for inspection and removed by the retention policy.',
   pausedQueue: 'A queue where new claims are blocked. Jobs already running keep going and settle normally.',
@@ -26,10 +24,7 @@ export const concepts = {
     'A time-bound hold a worker takes on a job. The worker must heartbeat before the lease expires or the job is reclaimed.',
   heartbeat: 'A periodic signal from a worker that it is still running a job, which extends the lease.',
   idempotencyKey: 'A caller-supplied key that stops the same logical job from being enqueued twice.',
-  priority: 'Lower numbers run first. Within a priority, jobs run in the order they became due.',
   retryPolicy: 'How many attempts a failed job gets, and how long to wait between them (fixed or exponential backoff).',
-  prune: 'Remove terminal job records according to the retention policy to reclaim storage.',
-  replay: 'Re-enqueue a terminal job as a brand new job, leaving the original record untouched.',
   throughput:
     'Jobs that reached a terminal state per second, measured over a trailing window. It reflects how fast workers are settling jobs right now.',
 } as const

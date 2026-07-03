@@ -14,6 +14,7 @@ const colors = {
   failed: 'var(--danger)',
   muted: 'var(--muted)',
   line: 'var(--line)',
+  track: 'var(--panel-muted)',
 } as const
 
 const failureColors = ['var(--danger)', 'var(--warn)', 'var(--info)'] as const
@@ -85,7 +86,7 @@ export function QueueBacklogChart({ groups }: QueueBacklogChartProps) {
               <text x="0" y={y + 14} fill={colors.muted} fontSize="12">
                 {group.name}
               </text>
-              <rect x={barLeft} y={y} width={barMaxWidth} height="16" rx="4" fill="oklch(0.95 0.01 248)" />
+              <rect x={barLeft} y={y} width={barMaxWidth} height="16" rx="4" fill={colors.track} />
               <rect x={barLeft} y={y} width={backlogWidth} height="16" rx="4" fill={colors.backlog} />
               <rect x={barLeft + backlogWidth} y={y} width={runningWidth} height="16" fill={colors.running} />
               <rect
@@ -127,7 +128,7 @@ export function FailureChart({ groups }: FailureChartProps) {
   return (
     <div className="chart-frame" role="img" aria-label="Failure count by failure kind">
       <svg viewBox="0 0 420 260" width="100%" height="100%">
-        <circle cx="118" cy="118" r="80" fill="oklch(0.95 0.01 248)" />
+        <circle cx="118" cy="118" r="80" fill={colors.track} />
         {data.map((group, index) => {
           const start = angle
           const end = angle + (group.count / total) * 360
