@@ -5,6 +5,7 @@ import * as SqlError from 'effect/unstable/sql/SqlError'
 import { Cause, Effect, Predicate } from 'effect'
 import { QffectStorageError } from '../errors'
 import { catchStorageError } from './errors'
+import { rawRows } from './rows'
 import {
   ledgerBootstrapStatements,
   migrationLock,
@@ -117,7 +118,7 @@ const missingRelations = <E>(executeProbe: (probe: SQL) => Effect.Effect<readonl
   Effect.gen(function* () {
     const missing: string[] = []
     for (const relation of requiredRelations) {
-      const rows = yield* executeProbe(sql`select to_regclass(${relation}) is not null as present`)
+      const rows = rawRows(yield* executeProbe(sql`select to_regclass(${relation}) is not null as present`))
       if (rows[0]?.present !== true) {
         missing.push(relation)
       }
@@ -262,8 +263,8 @@ export const migrate = Effect.fn('QffectStoragePostgres.migrate')(function* () {
 export const validateSchema = Effect.fn('QffectStoragePostgres.validateSchema')(function* () {
   const db = yield* PgDrizzle.makeWithDefaults()
   yield* Effect.gen(function* () {
-    const ledgerProbe = yield* db.execute<RelationProbeRow>(
-      sql`select to_regclass('qffect_schema_migrations') is not null as present`,
+    const ledgerProbe = rawRows(
+      yield* db.execute<RelationProbeRow>(sql`select to_regclass('qffect_schema_migrations') is not null as present`),
     )
     if (ledgerProbe[0]?.present !== true) {
       return yield* Effect.fail(
@@ -274,16 +275,18 @@ export const validateSchema = Effect.fn('QffectStoragePostgres.validateSchema')(
       )
     }
 
-    const checksumColumnProbe = yield* db.execute<RelationProbeRow>(
-      sql`
-        select exists (
-          select 1
-          from pg_attribute
-          where attrelid = to_regclass('qffect_schema_migrations')
-            and attname = 'checksum'
-            and not attisdropped
-        ) as present
-      `,
+    const checksumColumnProbe = rawRows(
+      yield* db.execute<RelationProbeRow>(
+        sql`
+          select exists (
+            select 1
+            from pg_attribute
+            where attrelid = to_regclass('qffect_schema_migrations')
+              and attname = 'checksum'
+              and not attisdropped
+          ) as present
+        `,
+      ),
     )
     if (checksumColumnProbe[0]?.present !== true) {
       return yield* Effect.fail(

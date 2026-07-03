@@ -9,9 +9,9 @@
 
 ## Decision
 
-Pin the workspace catalog to `drizzle-orm@1.0.0-rc.4-5d5b77c`.
+Pin the workspace catalog to `drizzle-orm@1.0.0-rc.4`.
 
-Add `vendor/drizzle-orm` as a git submodule from `https://github.com/drizzle-team/drizzle-orm.git`, pinned to commit `5d5b77c4fe30a3a16f98bb663f1d7bbf6e39227c`.
+Add `vendor/drizzle-orm` as a git submodule from `https://github.com/drizzle-team/drizzle-orm.git`, pinned to commit `748058e837d9c4247330e3d45580cbdae52bffda`.
 
 Drizzle usage belongs behind SQL persistence adapters. Domain modules must not expose Drizzle row types, query builder types, or migration details.
 

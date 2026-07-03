@@ -114,7 +114,7 @@ const program = Effect.gen(function* () {
 
 ### Trap: `withDefault` swallows malformed JSON config values
 
-`Config.withDefault` falls back whenever the failure consists **only of missing-data issues** (`MissingKey`, missing `AnyOf` members). After `Schema.fromJsonString`, a present-but-structurally-wrong value — a JSON document missing a required key, or a tagged union whose discriminant matches no member — fails with exactly those issues, indistinguishable from "env var absent". The deployment misconfiguration is silently masked by the default (verified against beta.78).
+`Config.withDefault` falls back whenever the failure consists **only of missing-data issues** (`MissingKey`, missing `AnyOf` members). After `Schema.fromJsonString`, a present-but-structurally-wrong value — a JSON document missing a required key, or a tagged union whose discriminant matches no member — fails with exactly those issues, indistinguishable from "env var absent". The deployment misconfiguration is silently masked by the default (verified against beta.83).
 
 ```ts
 import { Config, Effect, Option, Schema } from 'effect'

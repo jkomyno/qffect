@@ -7,7 +7,7 @@
 > Effect-first durable queue for TypeScript. Jobs and queues are data, payloads cross a `Schema` boundary, workers are `Stream`s of typed events, and storage hides behind a port you can swap without touching a job definition.
 
 > [!IMPORTANT]
-> qffect is currently based on Effect v4 and Drizzle ORM v1. Neither is stable yet: Effect v4 ships as a beta, Drizzle v1 as release candidates. Since both dependencies can still break between releases, you should install them through the commands in [Install](#install) rather than the registry's `latest` tags, and expect qffect to bump its version floors in lockstep with upstream. The current floors are `effect@4.0.0-beta.78` and `drizzle-orm@1.0.0-rc.4-5d5b77c`; anything newer within the same major is accepted. qffect will not reach 1.0 before Effect v4 and Drizzle v1 do.
+> qffect is currently based on Effect v4 and Drizzle ORM v1. Neither is stable yet: Effect v4 ships as a beta, Drizzle v1 as release candidates. Since both dependencies can still break between releases, you should install them through the commands in [Install](#install) rather than the registry's `latest` tags, and expect qffect to bump its version floors in lockstep with upstream. The current floors are `effect@4.0.0-beta.83` and `drizzle-orm@1.0.0-rc.4`; anything newer within the same major is accepted. qffect will not reach 1.0 before Effect v4 and Drizzle v1 do.
 
 ## Features
 
@@ -42,10 +42,10 @@ bun add qffect
 The PostgreSQL adapter lives behind optional peer dependencies, which no package manager auto-installs. Add them only if you use `qffect/postgres`:
 
 ```sh
-pnpm add @effect/sql-pg@beta drizzle-orm@rc4
+pnpm add @effect/sql-pg@beta drizzle-orm@1.0.0-rc.4
 ```
 
-The dist-tags matter here too. `latest` points at `@effect/sql-pg`'s Effect v3 line and at Drizzle releases that predate the `drizzle-orm/effect-postgres` entrypoint the adapter is built on; `beta` and `rc4` track the lines qffect supports. These two packages are everything `qffect/postgres` needs: the `pg` driver comes with `@effect/sql-pg` as a regular dependency, so nothing else has to be installed. Importing `qffect/postgres` without them fails at module resolution, not at runtime; `qffect` and `qffect/memory` never load them.
+The version selectors matter here too. `latest` points at `@effect/sql-pg`'s Effect v3 line and at Drizzle releases that predate the `drizzle-orm/effect-postgres` entrypoint the adapter is built on; `beta` tracks the Effect SQL line qffect supports, and the Drizzle install pins the current floor explicitly. These two packages are everything `qffect/postgres` needs: the `pg` driver comes with `@effect/sql-pg` as a regular dependency, so nothing else has to be installed. Importing `qffect/postgres` without them fails at module resolution, not at runtime; `qffect` and `qffect/memory` never load them.
 
 qffect's `peerDependencies` are the authoritative compatibility contract: each range floors at the version qffect is built against and accepts anything newer within the same major. If a dist-tag above ever resolves to a version outside that window, your package manager will tell you, naming the range it expected.
 

@@ -3,8 +3,8 @@
 Thanks for your interest in qffect! This guide covers the local setup, the
 checks every change must pass, and the conventions the codebase follows.
 
-qffect is pre-1.0 and tracks beta dependencies (`effect@4.0.0-beta.78`,
-`drizzle-orm@1.0.0-rc.4-5d5b77c`). The public API is small and deliberately
+qffect is pre-1.0 and tracks beta dependencies (`effect@4.0.0-beta.83`,
+`drizzle-orm@1.0.0-rc.4`). The public API is small and deliberately
 shaped; substantial design changes are worked out in an [ADR](#architecture-decision-records)
 before code, so opening an issue first — especially for new features — saves
 everyone a round trip.

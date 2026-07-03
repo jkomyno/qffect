@@ -9,7 +9,7 @@
 
 ## Decision
 
-Pin the workspace catalog to `effect@4.0.0-beta.78`.
+Pin the workspace catalog to `effect@4.0.0-beta.83`.
 
 New runtime and domain work should prefer Effect and Schema APIs over ad hoc Promise orchestration, untyped validation, or thrown domain exceptions.
 

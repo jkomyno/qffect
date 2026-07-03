@@ -30,7 +30,7 @@ import {
   makeQueueSnapshot,
 } from '../storage'
 import { catchStorageError, isRetryableStorageCause, transitionResult } from './errors'
-import { decodeClaimedJob, toDbDate, toInsert, toStoredFailure, toStoredProgress } from './rows'
+import { decodeClaimedJob, rawRows, toDbDate, toInsert, toStoredFailure, toStoredProgress } from './rows'
 import { qffectJobs, qffectQueues } from './schema'
 
 const claimMatches = (
@@ -322,112 +322,114 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
                 Effect.gen(function* () {
                   while (cap.value > 0 && claimed.length < request.maxCount) {
                     const take = Math.min(cap.value, request.maxCount - claimed.length)
-                    const rows = yield* tx.execute<ClaimPhaseRow>(sql`
-                      with lock_queue as (
-                        select pg_advisory_xact_lock(746339, hashtext(${queue.name}))
-                      ),
-                      active_running as (
-                        select count(*)::integer as running
-                        from qffect_jobs
-                        where queue_name = ${queue.name}
-                          and state = 'running'
-                          and lease_expires_at > ${toDbDate(request.now)}
-                      ),
-                      capacity as (
-                        select greatest(0, least(${take}, ${queue.concurrency} - active_running.running))::integer as take
-                        from active_running
-                        cross join lock_queue
-                      ),
-                      queued_candidates as (
-                        select q.job_id, q.state, q.attempt, q.max_attempts, q.priority, q.run_at, q.enqueued_at
-                        from qffect_jobs q
-                        cross join capacity
-                        where capacity.take > 0
-                          and q.queue_name = ${queue.name}
-                          and q.state = 'queued'
-                          and q.run_at <= ${toDbDate(request.now)}
-                          and not exists (select 1 from qffect_queues pq where pq.queue_name = q.queue_name)
-                          ${phaseFilter}
-                        order by ${claimOrderFor('q', order)}
-                        limit (select take from capacity)
-                        for update of q skip locked
-                      ),
-                      expired_candidates as (
-                        select q.job_id, q.state, q.attempt, q.max_attempts, q.priority, q.run_at, q.enqueued_at
-                        from qffect_jobs q
-                        cross join capacity
-                        where capacity.take > 0
-                          and q.queue_name = ${queue.name}
-                          and q.state = 'running'
-                          and q.lease_expires_at <= ${toDbDate(request.now)}
-                          and not exists (select 1 from qffect_queues pq where pq.queue_name = q.queue_name)
-                          ${phaseFilter}
-                        order by ${claimOrderFor('q', order)}
-                        limit (select take from capacity)
-                        for update of q skip locked
-                      ),
-                      ordered_candidates as (
-                        select *
-                        from (
-                          select * from queued_candidates
-                          union all
-                          select * from expired_candidates
-                        ) candidates
-                        order by ${claimOrderFor('unqualified', order)}
-                        limit (select take from capacity)
-                      ),
-                      exhausted_candidates as (
-                        select *
-                        from ordered_candidates
-                        where state = 'running'
-                          and attempt >= max_attempts
-                      ),
-                      failed as (
-                        update qffect_jobs j
-                        set
-                          worker_id = null,
-                          lease_token = null,
-                          lease_expires_at = null,
-                          last_heartbeat_at = null,
-                          state = 'failed',
-                          failed_at = ${toDbDate(request.now)},
-                          failure = ${failedExhaustedJson}::jsonb
-                        where j.job_id in (select job_id from exhausted_candidates)
-                          and j.state = 'running'
-                          and j.lease_expires_at <= ${toDbDate(request.now)}
-                        returning j.job_id
-                      ),
-                      claimable_candidates as (
-                        select *
-                        from ordered_candidates
-                        where state <> 'running'
-                          or attempt < max_attempts
-                      ),
-                      claimed as (
-                        update qffect_jobs j
-                        set
-                          state = 'running',
-                          worker_id = ${request.workerId},
-                          lease_token = ${request.leaseToken},
-                          lease_expires_at = ${toDbDate(request.leaseExpiresAt)},
-                          last_heartbeat_at = ${toDbDate(request.now)},
-                          failure = null,
-                          attempt = case when j.state = 'running' then j.attempt + 1 else j.attempt end
-                        where j.job_id in (select job_id from claimable_candidates)
-                        returning ${claimReturning}
-                      )
-                      select
-                        case
-                          when claimed."jobId" is not null then 'claimed'
-                          when failed.job_id is not null then 'failed'
-                          else 'skipped'
-                        end as "outcome",
-                        ${claimRowSelection}
-                      from ordered_candidates c
-                      left join claimed on claimed."jobId" = c.job_id
-                      left join failed on failed.job_id = c.job_id
-                      order by ${claimOrderFor('c', order)}
-                    `)
+                    const rows = rawRows(
+                      yield* tx.execute<ClaimPhaseRow>(sql`
+                        with lock_queue as (
+                          select pg_advisory_xact_lock(746339, hashtext(${queue.name}))
+                        ),
+                        active_running as (
+                          select count(*)::integer as running
+                          from qffect_jobs
+                          where queue_name = ${queue.name}
+                            and state = 'running'
+                            and lease_expires_at > ${toDbDate(request.now)}
+                        ),
+                        capacity as (
+                          select greatest(0, least(${take}, ${queue.concurrency} - active_running.running))::integer as take
+                          from active_running
+                          cross join lock_queue
+                        ),
+                        queued_candidates as (
+                          select q.job_id, q.state, q.attempt, q.max_attempts, q.priority, q.run_at, q.enqueued_at
+                          from qffect_jobs q
+                          cross join capacity
+                          where capacity.take > 0
+                            and q.queue_name = ${queue.name}
+                            and q.state = 'queued'
+                            and q.run_at <= ${toDbDate(request.now)}
+                            and not exists (select 1 from qffect_queues pq where pq.queue_name = q.queue_name)
+                            ${phaseFilter}
+                          order by ${claimOrderFor('q', order)}
+                          limit (select take from capacity)
+                          for update of q skip locked
+                        ),
+                        expired_candidates as (
+                          select q.job_id, q.state, q.attempt, q.max_attempts, q.priority, q.run_at, q.enqueued_at
+                          from qffect_jobs q
+                          cross join capacity
+                          where capacity.take > 0
+                            and q.queue_name = ${queue.name}
+                            and q.state = 'running'
+                            and q.lease_expires_at <= ${toDbDate(request.now)}
+                            and not exists (select 1 from qffect_queues pq where pq.queue_name = q.queue_name)
+                            ${phaseFilter}
+                          order by ${claimOrderFor('q', order)}
+                          limit (select take from capacity)
+                          for update of q skip locked
+                        ),
+                        ordered_candidates as (
+                          select *
+                          from (
+                            select * from queued_candidates
+                            union all
+                            select * from expired_candidates
+                          ) candidates
+                          order by ${claimOrderFor('unqualified', order)}
+                          limit (select take from capacity)
+                        ),
+                        exhausted_candidates as (
+                          select *
+                          from ordered_candidates
+                          where state = 'running'
+                            and attempt >= max_attempts
+                        ),
+                        failed as (
+                          update qffect_jobs j
+                          set
+                            worker_id = null,
+                            lease_token = null,
+                            lease_expires_at = null,
+                            last_heartbeat_at = null,
+                            state = 'failed',
+                            failed_at = ${toDbDate(request.now)},
+                            failure = ${failedExhaustedJson}::jsonb
+                          where j.job_id in (select job_id from exhausted_candidates)
+                            and j.state = 'running'
+                            and j.lease_expires_at <= ${toDbDate(request.now)}
+                          returning j.job_id
+                        ),
+                        claimable_candidates as (
+                          select *
+                          from ordered_candidates
+                          where state <> 'running'
+                            or attempt < max_attempts
+                        ),
+                        claimed as (
+                          update qffect_jobs j
+                          set
+                            state = 'running',
+                            worker_id = ${request.workerId},
+                            lease_token = ${request.leaseToken},
+                            lease_expires_at = ${toDbDate(request.leaseExpiresAt)},
+                            last_heartbeat_at = ${toDbDate(request.now)},
+                            failure = null,
+                            attempt = case when j.state = 'running' then j.attempt + 1 else j.attempt end
+                          where j.job_id in (select job_id from claimable_candidates)
+                          returning ${claimReturning}
+                        )
+                        select
+                          case
+                            when claimed."jobId" is not null then 'claimed'
+                            when failed.job_id is not null then 'failed'
+                            else 'skipped'
+                          end as "outcome",
+                          ${claimRowSelection}
+                        from ordered_candidates c
+                        left join claimed on claimed."jobId" = c.job_id
+                        left join failed on failed.job_id = c.job_id
+                        order by ${claimOrderFor('c', order)}
+                      `),
+                    )
 
                     if (rows.length === 0) {
                       break
@@ -641,8 +643,10 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
             // loses the race skips the pass and keeps claiming jobs instead
             // of stalling behind the winner — pruning is idempotent, and a
             // skipped pass is just "less work than requested" (ADR-0018).
-            const lock = yield* tx.execute<{ readonly acquired: boolean }>(
-              sql`select pg_try_advisory_xact_lock(746339, hashtext('qffect-prune')) as acquired`,
+            const lock = rawRows(
+              yield* tx.execute<{ readonly acquired: boolean }>(
+                sql`select pg_try_advisory_xact_lock(746339, hashtext('qffect-prune')) as acquired`,
+              ),
             )
             if (lock[0]?.acquired !== true) {
               return { deletedCompleted: 0, deletedFailed: 0 }

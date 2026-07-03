@@ -37,8 +37,8 @@ Typed job contracts, Schema-backed payloads, streaming workers, and swappable st
 </p>
 
 > [!IMPORTANT]
-> qffect is pre-1.0 and tracks moving dependencies: `effect@4.0.0-beta.78`
-> and `drizzle-orm@1.0.0-rc.4-5d5b77c`. Install peer dependencies through the
+> qffect is pre-1.0 and tracks moving dependencies: `effect@4.0.0-beta.83`
+> and `drizzle-orm@1.0.0-rc.4`. Install peer dependencies through the
 > commands below instead of unqualified `latest` tags, and treat minor releases
 > as potentially breaking until 1.0.
 
@@ -87,7 +87,7 @@ the `beta` dist-tag; a bare `pnpm add effect` installs the incompatible v3 line.
 Install the PostgreSQL adapter peers only when you import `qffect/postgres`:
 
 ```sh
-pnpm add @effect/sql-pg@beta drizzle-orm@rc4
+pnpm add @effect/sql-pg@beta drizzle-orm@1.0.0-rc.4
 ```
 
 See the [package manual](./packages/qffect/README.md#install) for package-manager

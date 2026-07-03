@@ -17,7 +17,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 // Keep in sync with the `effect` entry in pnpm-workspace.yaml's catalog.
-const EFFECT_VERSION = '4.0.0-beta.78'
+const EFFECT_VERSION = '4.0.0-beta.83'
 const TYPESCRIPT_VERSION = '5.9.3'
 
 const SKILL_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')

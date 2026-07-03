@@ -9,7 +9,7 @@ Effect is central to `qffect`'s domain and runtime design. A pinned source refer
 
 ## Decision
 
-Add `vendor/effect` as a git submodule from `https://github.com/Effect-TS/effect-smol.git`, pinned to commit `a948948de01de4a625dc2962de18c6b11c2636ef`, which corresponds to `effect@4.0.0-beta.78`.
+Add `vendor/effect` as a git submodule from `https://github.com/Effect-TS/effect-smol.git`, pinned to commit `cd7ab658994104bd6fe8f841f1440bea32c387f5`, which corresponds to `effect@4.0.0-beta.83`.
 
 The submodule is a read-only reference. Code must import Effect from installed package dependencies, not from `vendor/effect`.
 

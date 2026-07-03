@@ -5,10 +5,10 @@ catalog:
   '@arethetypeswrong/cli': ^0.18.2
   '@changesets/changelog-github': ^0.7.0
   '@changesets/cli': ^2.27.10
-  '@effect/opentelemetry': 4.0.0-beta.78
-  '@effect/platform-node': 4.0.0-beta.78
-  '@effect/sql-pg': 4.0.0-beta.78
-  '@effect/vitest': 4.0.0-beta.78
+  '@effect/opentelemetry': 4.0.0-beta.83
+  '@effect/platform-node': 4.0.0-beta.83
+  '@effect/sql-pg': 4.0.0-beta.83
+  '@effect/vitest': 4.0.0-beta.83
   '@opentelemetry/api': 1.9.1
   '@opentelemetry/api-logs': 0.218.0
   '@opentelemetry/exporter-trace-otlp-http': 0.218.0
@@ -28,8 +28,8 @@ catalog:
   '@types/react': 19.2.17
   '@types/react-dom': 19.2.3
   '@vitejs/plugin-react': 5.2.0
-  drizzle-orm: 1.0.0-rc.4-5d5b77c
-  effect: 4.0.0-beta.78
+  drizzle-orm: 1.0.0-rc.4
+  effect: 4.0.0-beta.83
   husky: ^9.1.7
   is-ci: ^4.1.0
   lint-staged: ^16.2.7
@@ -50,6 +50,7 @@ catalog:
 minimumReleaseAge: 4320
 
 overrides:
+  '@effect/platform-node-shared': 4.0.0-beta.83
   '@isaacs/brace-expansion': ^5.0.1
   defu: ^6.1.5
   minimatch: ^10.2.3

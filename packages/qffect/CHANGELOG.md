@@ -29,4 +29,4 @@ qffect models queue behavior as data: jobs and queues are plain definitions, pay
 ### Packaging
 
 - ESM-only with three entrypoints (`qffect`, `qffect/memory`, `qffect/postgres`); the core's only runtime dependency is `uniku`. `effect` is a required peer dependency, and `@effect/sql-pg` and `drizzle-orm` are optional peers needed only by `qffect/postgres`.
-- Pre-1.0 on beta dependencies: `effect@4.0.0-beta.78` and `drizzle-orm@1.0.0-rc.4-5d5b77c`. Version floors bump in lockstep with upstream until both stabilize; treat each minor as potentially breaking until 1.0.
+- Pre-1.0 on beta dependencies: `effect@4.0.0-beta.83` and `drizzle-orm@1.0.0-rc.4`. Version floors bump in lockstep with upstream until both stabilize; treat each minor as potentially breaking until 1.0.

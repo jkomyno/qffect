@@ -9,7 +9,7 @@ import { ResolvedRetryPolicy } from '../retry'
 import type { StoredJobRecord, StoredJobState } from '../storage'
 import { catchStorageError, toStorageError } from './errors'
 import { validateSchema } from './migrations'
-import { PersistedFailure, PersistedProgress, toInsert } from './rows'
+import { PersistedFailure, PersistedProgress, rawRows, toInsert } from './rows'
 import { jobStates, migrationSteps, qffectJobs, qffectSchemaMigrations } from './schema'
 
 export interface QffectPostgresInspectJobsOptions {
@@ -276,11 +276,13 @@ export const inspectSchemaStatus = Effect.fn('QffectStoragePostgres.inspectSchem
   function* (): Effect.fn.Return<QffectPostgresSchemaStatus, QffectStorageError, Pg.PgClient> {
     const db = yield* PgDrizzle.makeWithDefaults()
     const latestKnown = latestKnownMigrationVersion()
-    const ledgerProbe = yield* db
-      .execute<{ readonly present: boolean }>(
-        sql`select to_regclass('qffect_schema_migrations') is not null as present`,
-      )
-      .pipe(catchStorageError('inspect schema status'))
+    const ledgerProbe = rawRows(
+      yield* db
+        .execute<{ readonly present: boolean }>(
+          sql`select to_regclass('qffect_schema_migrations') is not null as present`,
+        )
+        .pipe(catchStorageError('inspect schema status')),
+    )
 
     if (ledgerProbe[0]?.present !== true) {
       return {

@@ -5,7 +5,7 @@ description: Guides writing correct Effect v4 TypeScript (effect@4.0.0-beta.x). 
 
 # Effect v4
 
-This repository pins `effect@4.0.0-beta.78`; all `@effect/*` packages share one version. Effect v4 is NOT the Effect you know from training data (v3). Assume any remembered API name is wrong until verified — see the reference map below and the verification section at the bottom.
+This repository pins `effect@4.0.0-beta.83`; all `@effect/*` packages share one version. Effect v4 is NOT the Effect you know from training data (v3). Assume any remembered API name is wrong until verified — see the reference map below and the verification section at the bottom.
 
 ## Non-negotiables
 

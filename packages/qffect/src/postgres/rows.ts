@@ -66,6 +66,15 @@ const decodeRetryPolicy = Schema.decodeUnknownEffect(ResolvedRetryPolicy)
 
 export const toDbDate = DateTime.toDateUtc
 
+// Drizzle rc4 raw `execute` returns the driver result; prior builds returned rows.
+type RawRowsResult<TRow> = readonly TRow[] | { readonly rows: readonly TRow[] }
+
+const hasRawRows = <TRow>(result: RawRowsResult<TRow>): result is { readonly rows: readonly TRow[] } =>
+  !Array.isArray(result)
+
+export const rawRows = <TRow>(result: RawRowsResult<TRow>): readonly TRow[] =>
+  hasRawRows(result) ? result.rows : result
+
 export const decodeClaimedJob = Effect.fn('QffectStoragePostgres.decodeClaimedJob')(function* (
   row: unknown,
 ): Effect.fn.Return<ClaimedJobRecord, QffectStorageError> {

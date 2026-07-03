@@ -6,8 +6,8 @@ Open this when an API detail is uncertain or examples may drift from the pinned 
 
 Pinned versions live in `pnpm-workspace.yaml`:
 
-- `drizzle-orm@1.0.0-rc.4-5d5b77c`
-- `effect@4.0.0-beta.78`
+- `drizzle-orm@1.0.0-rc.4`
+- `effect@4.0.0-beta.83`
 
 ## Source Locations
 
