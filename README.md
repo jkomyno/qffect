@@ -48,9 +48,18 @@ Use qffect when queue work should stay native to Effect: typed services,
 typed failures, `Schema` validation, `Stream` workers, and testable time should
 survive the handoff from producer to worker.
 
+Beyond the Effect-native surface, the durable core makes commitments most queues
+leave implicit:
+
+- Retry behavior is resolved at enqueue into a serializable policy snapshot persisted with the record; backoff is closed tagged data, never functions, so redeploys never change the retries of jobs already stored ([retries](./packages/qffect/README.md#retries)).
+- Failure taxonomy is enforced: expected typed errors retry, defects never do, interruptions release the claim without consuming an attempt, permanent failures settle immediately ([permanent failures](./packages/qffect/README.md#permanent-failures)).
+- Settlements are token-fenced and handler starts are lease-gated, so a stale worker cannot settle a stolen record and the duplicate-execution window is bounded by the lease ([storage adapters](./packages/qffect/README.md#storage-adapters)).
+- Backpressure reaches storage: a consumer that stops pulling worker events stops claiming within one bounded buffer, so worker memory is sized by concurrency, not backlog ([worker events](./packages/qffect/README.md#worker-events)).
+- Both adapters pass one shared contract suite (claim order, idempotency, pause, release, leases, retention, settlement fencing), plus a crash test that `SIGKILL`s a claiming process, so what tests observe on memory holds on PostgreSQL ([storage adapters](./packages/qffect/README.md#storage-adapters)).
+
 The runtime is intentionally small. It proves durable queue semantics through a
 single-process worker, a storage port, an in-memory adapter for tests and demos,
-and a PostgreSQL adapter with leases, heartbeats, versioned migrations,
+and a PostgreSQL adapter with leases, heartbeats, checksummed migrations,
 retention, inspection, and queue control.
 
 ## Features
@@ -181,7 +190,8 @@ const AppLayer = Qffect.layer({
 
 - [`packages/qffect`](./packages/qffect): published queue package.
 - [`packages/dashboard`](./packages/dashboard): private self-hosted
-  observability dashboard and queue control panel.
+  observability dashboard; queue controls in demo mode, read-only against
+  PostgreSQL in v1.
 - [`packages/examples`](./packages/examples): private demos, example jobs, and
   example tests.
 - [`vendor/effect`](./vendor/effect), [`vendor/drizzle-orm`](./vendor/drizzle-orm):
@@ -223,6 +233,7 @@ pnpm --filter @qffect/dashboard dev
 
 The dashboard runs on `http://localhost:3010` in demo mode by default. Set
 `QFFECT_DASHBOARD_POSTGRES_URL` to inspect a PostgreSQL-backed qffect database.
+PostgreSQL mode is read-only in v1.
 
 ## License
 
