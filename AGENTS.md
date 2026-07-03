@@ -63,6 +63,10 @@ The current runtime stays intentionally small: a single-process worker runtime p
 - Do not use `ts-node`.
 - Do not use `bun` or `bunx` unless the user explicitly requests it.
 - Prefer `pnpm`, `node`, and built ESM artifacts for local scripts and demos.
+- Renovate (`renovate.json`) covers SHA-pinned GitHub Actions updates only.
+  Do not widen it to npm or other managers: the Effect beta, Drizzle rc, and
+  mise tool pins are bumped by hand, in lockstep, with `pnpm check:lockstep`
+  as the guard.
 
 ## Testing Rules
 
