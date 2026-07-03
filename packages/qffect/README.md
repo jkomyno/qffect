@@ -9,6 +9,15 @@
 > [!IMPORTANT]
 > qffect is currently based on Effect v4 and Drizzle ORM v1. Neither is stable yet: Effect v4 ships as a beta, Drizzle v1 as release candidates. Since both dependencies can still break between releases, you should install them through the commands in [Install](#install) rather than the registry's `latest` tags, and expect qffect to bump its version floors in lockstep with upstream. The current floors are `effect@4.0.0-beta.83` and `drizzle-orm@1.0.0-rc.4`; anything newer within the same major is accepted. qffect will not reach 1.0 before Effect v4 and Drizzle v1 do.
 
+## Why qffect
+
+- [Retries](#retries) are decided at enqueue, not at failure time: the job, queue, and global precedence chain resolves into a Schema-validated, JSON-serializable policy snapshot persisted with the record, and backoff is a closed set of tagged data shapes (never functions), so redeploying with different definitions never changes stored jobs' retry behavior, and any record's policy can be inspected after the fact.
+- Failure taxonomy survives execution: expected typed errors retry, defects never do, interruptions release the claim without consuming an attempt, and [permanent failures](#permanent-failures) settle immediately, so a bug is never retried into a repeated side effect and a business rejection is never misrecorded as a crash.
+- [Storage adapters](#storage-adapters) fence ownership: settlements are token-fenced and handler starts are lease-gated, so a stale worker cannot settle a record another worker owns, and the duplicate-execution window is bounded by the lease.
+- [Worker events](#worker-events) carry backpressure to storage: a consumer that stops pulling worker events stops the worker from claiming within one bounded buffer, so worker memory is sized by concurrency, not backlog.
+- Both [storage adapters](#storage-adapters) pass one shared behavior suite: one contract set covers claim order, enqueue idempotency, batch-enqueue semantics, pause, release, lease recovery, terminal retention, progress, and token-fenced settlement, so what tests observe on memory transfers to PostgreSQL.
+- [Worker storage failures](#worker-storage-failures) state the operational contract: heartbeat storage failure is worker-fatal by design with a supervision recipe, and lease correctness assumes bounded clock skew.
+
 ## Features
 
 - Jobs and queues are plain data: `defineQueue` and `defineJob` declare names, concurrency, retry policies, and a `Schema` codec for the payload. Inputs are validated on enqueue, persisted in encoded form, and decoded again before each run.
@@ -228,6 +237,8 @@ Enqueueing is typed against the contract alone, so an enqueue-only process regis
 | `worker.pruned` | A terminal-retention maintenance pass ran; `deletedCompleted` and `deletedFailed` count the deleted records.                                                               |
 
 The worker claims whenever it has free slots: a slot frees as soon as its record settles, and the next claim refills however many slots are free at that moment, so utilization tracks job completion instead of waiting out the slowest job of a claim set. Records in flight never exceed the worker's concurrency, a job's events surface as soon as that job settles, and a consumer that stops pulling events stops the worker from claiming more work. `unknown-job` means the worker claimed a job name outside its registry and released the claim, so a better-matched worker can pick it up; such a claim surfaces as a single `job.lost` event with no `job.claimed` or `job.started` before it.
+
+A handler never starts on a claim whose lease has already expired; the worker releases the unit and surfaces it as `job.lost` (`stale-claim`) instead. Combined with token-fenced settlement, the window in which two workers can run the same record is bounded by the lease duration, never by queue depth or event backpressure.
 
 Interrupting a worker never strands claims: the running job is interruptible, but the storage write that settles it is not, and interrupted claims are released back to `queued` without consuming an attempt.
 
@@ -572,6 +583,8 @@ export const supervisedWorker = Effect.retry(qffect.runWorker({ handlers }), {
 
 `QffectStorageMemory` stores records in process-local memory. It exists for tests, demos, and local development; every operation is a single synchronous step, so operations never interleave mid-update.
 
+The adapter is contract-tested against the same shared modules as PostgreSQL: one set of contract modules pins claim order, enqueue idempotency, batch-enqueue semantics, pause, release, lease recovery, terminal retention, progress, and token-fenced settlement, and runs unchanged against both adapters. Its internal structures mirror the PostgreSQL index shapes (per-queue claim heaps bucketed by priority, per-state retention heaps ordered oldest-first, and a per-queue running index), so claim order and capacity behavior observed in memory tests transfer to the durable adapter. Beyond the shared contracts, randomized stale-settlement interleavings are fuzzed property-based against this adapter, and a PostgreSQL integration test `SIGKILL`s a separate OS process mid-claim, verifying that expired-lease recovery reclaims the record and that the dead process's settlement stays stale.
+
 ### PostgreSQL
 
 Provide the adapter layer where the quick start used `QffectStorageMemory`:
@@ -610,7 +623,7 @@ const AppLayer = Qffect.layer({
 
 Whether the layer runs qffect's built-in versioned migrations on startup follows connection ownership. `layerUrl` and `layerConfig` own their connection, so they default to `runMigrations: true`. `layer` borrows a `PgClient` the application owns, and running DDL on someone else's pool is a stronger action, so it defaults to `runMigrations: false` and validates the schema on startup instead; pass `{ runMigrations: true }` to opt in. Either default can be overridden explicitly.
 
-Migrations run inside a single transaction guarded by a PostgreSQL advisory lock. Job records live in `qffect_jobs`; paused queues live in the `qffect_queues` control table, where one row per paused queue means paused and no row means active; applied versions are recorded in `qffect_schema_migrations` together with a SHA-256 checksum of each step's SQL, so every later startup can verify that the schema in front of it is the one this qffect release expects.
+Migrations run inside a single transaction guarded by a PostgreSQL advisory lock. Job records live in `qffect_jobs`; paused queues live in the `qffect_queues` control table, where one row per paused queue means paused and no row means active; applied versions are recorded in `qffect_schema_migrations` together with a SHA-256 checksum of each step's SQL, so every later startup can verify that the schema in front of it is the one this qffect release expects. The current release defines a single baseline version: one step that creates `qffect_jobs`, the `qffect_queues` control table, and the claim, idempotency, retention, and inspection indexes.
 
 Deployments where the application role must not run DDL pass `{ runMigrations: false }` and own the schema in one of two ways. Either run the same migration program from a deploy step with a DDL-capable role:
 
@@ -636,6 +649,8 @@ for (const { version, sql } of QffectStoragePostgres.migrations) {
 ```
 
 With `runMigrations: false` the layer validates the schema at startup instead of trusting it: the ledger must exist, record every migration this release defines with a matching checksum and nothing it does not define, and the required relations — the `qffect_jobs` relations and the `qffect_queues` control table — must be present. Any divergence (an uninitialized database, a pending or hand-edited migration, a schema from a newer qffect) fails the layer with a `QffectStorageError` naming the problem and the fix, rather than surfacing later as an arbitrary storage error mid-operation. The same check is exported as `QffectStoragePostgres.validateSchema` for deploy-time preflight gates.
+
+When migrations run (`runMigrations: true`) and the ledger verifies but a required relation is missing (out-of-band loss, for example a dropped index), the runner replays the idempotent steps inside the same transaction to restore it instead of failing. With `runMigrations: false`, validation fails and names the missing relation and the artifact to re-apply.
 
 When a qffect upgrade ships a new schema version, deployments with `runMigrations: false` fail fast at startup until the pending version is applied through either path above. A future migration that cannot derive required data will refuse to guess and fail with a remediation that names the records or columns to fix.
 
@@ -665,7 +680,7 @@ const throughput = await Effect.runPromise(
 
 `inspectJobs` returns qffect-owned DTOs with encoded payloads, retry-policy snapshots when present, terminal failure payloads, progress, and lease metadata. `inspectSchemaStatus` reads the real migration ledger and validates it against the current release. `inspectThroughput` counts jobs that completed and failed within a trailing window (60 seconds by default, clamped to 1-86,400 seconds), using exact database counts served by the partial settle-timestamp indexes and returning safe JavaScript integers. `deleteTerminalJob` deletes only `completed` or `failed` rows. `replayTerminalJob` clones one retained terminal row into a fresh `queued` row with a new job id, preserving the already-encoded input, queue/job names, priority, and retry-policy snapshot; it returns a `missing-retry-policy` outcome for terminal rows whose snapshot was removed out of band.
 
-Claims select due jobs with `FOR UPDATE SKIP LOCKED`, ordered by due time and enqueue order, and respect each queue's concurrency cap across every worker sharing the database. Lease and due-time comparisons use timestamps supplied by the qffect runtime's Effect clock, not database-local `now()`, so workers sharing a database should run on reasonably synchronized clocks; a skewed worker can reclaim early or late by up to the skew, and lease duration should comfortably exceed the maximum skew. Settlement is token-fenced rather than time-fenced: an expired but unstolen claim can still complete, retry, fail, or release, while heartbeat and progress writes still require an active lease.
+Each claim takes a per-queue transaction-scoped advisory lock before reading the queue's snapshot, then selects candidates with `FOR UPDATE SKIP LOCKED` in the claim order documented in [Priorities](#priorities): `(priority, runAt, enqueuedAt, jobId)`, with records past the starvation threshold claimed first, oldest-first. Serializing claims per queue makes the queue concurrency cap exact across concurrent claimers: the count of running jobs is read after competing claim transactions commit, so two workers claiming at once cannot overshoot the cap. `job_id` and `queue_name` are pinned to `collate "C"`, so SQL ordering tiebreaks agree with the memory adapter's code-unit ordering. A claimed row that fails to decode is failed terminally under the claim's own token rather than released: releasing it would put it back at the head of claim order and livelock the queue, while a terminal failure leaves it to the admin inspect/replay/delete flows. Lease and due-time comparisons use timestamps supplied by the qffect runtime's Effect clock, not database-local `now()`, so workers sharing a database should run on reasonably synchronized clocks; a skewed worker can reclaim early or late by up to the skew, and lease duration should comfortably exceed the maximum skew. Settlement is token-fenced rather than time-fenced: an expired but unstolen claim can still complete, retry, fail, or release, while heartbeat and progress writes still require an active lease.
 
 ### Writing your own
 
@@ -676,6 +691,16 @@ Adapters implement the `QffectStorage` port: `enqueue`, a lease-aware batch clai
 The split of responsibilities is deliberate. The runtime owns settlement: it decides whether a failure retries or fails terminally, computes the next attempt number for `retry`, and computes the retry due time from the record's persisted policy snapshot — adapters persist `StoredJobRecord.retryPolicy` as the qffect-owned, JSON-serializable data it is and never run retry math themselves. The adapter owns claim-time recovery: when `claimBatch` meets a `running` record whose lease expired, it increments the attempt on reclaim, or fails the record with an `interrupted` failure once attempts are exhausted. Every settlement write is conditional on the claim's lease token, so a stale worker cannot complete, retry, fail, or release a record that another worker has reclaimed. Adapters must not leak infrastructure types into domain modules.
 
 Retention follows the same split: the runtime resolves the policy and computes cutoff timestamps from Effect's clock, and the adapter only executes the resolved request — it never reads configuration or calls database-local time functions to decide eligibility. `pruneTerminalRecords` must never delete `queued` or `running` records, must evict count overflow oldest-first across job names, and must release the idempotency key of every record it deletes.
+
+## Performance
+
+`pnpm --filter qffect bench` runs the benchmarks with enforced thresholds; a scheduled CI workflow runs the same suite. Thresholds are local smoke bounds calibrated on a developer machine with 2-3x headroom: they catch gross regressions and are not portable performance guarantees. A bench run that produces errors or zero samples fails instead of passing silently. Indicative numbers from one developer machine (Node.js 24, PostgreSQL 17 in local Docker), not promises:
+
+- PostgreSQL `claimBatch` of 64 records from a 120,000-row `qffect_jobs` table (12 queues, 10,000 queued each): about 10 ms mean, about 15 ms p99.
+- Memory `claimBatch` of 64 from 1,000 queued records: about 0.25 ms mean.
+- End-to-end PostgreSQL load harness, 10,000 no-op jobs at worker concurrency 64: about 1,600 jobs/s settled.
+
+Numbers regenerate with `pnpm --filter qffect bench` and the `bench:postgres-load:node` script; results land in the repository-level `bench-results/` directory.
 
 ## Development
 
