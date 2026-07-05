@@ -31,11 +31,13 @@ import {
 } from '../enqueue-batch-contract'
 import {
   inspectQueuesReportsPausedQueues,
+  inspectQueuesSortsPausedQueuesByName,
   pausedQueueAdmitsNothingWhileActiveQueuesClaim,
   pausedQueueDefersExpiredLeaseRecovery,
   pausedQueueExcludedFromAgedAndPriorityPhases,
   pausedQueueSettlesInflightWork,
   pausedQueueStillPrunesTerminalRecords,
+  repausingPausedQueuePreservesPausedAt,
 } from '../pause-contract'
 import {
   expiredReclaimClearsProgressBeforeNextRun,
@@ -385,6 +387,14 @@ describe('QffectStoragePostgres', () => {
 
   it.effect('reports paused queues in inspectQueues, including a fully drained one (ADR-0028)', () =>
     inspectQueuesReportsPausedQueues.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('preserves pausedAt when an already-paused queue is paused again (ADR-0031)', () =>
+    repausingPausedQueuePreservesPausedAt.pipe(Effect.provide(StorageLayer)),
+  )
+
+  it.effect('reports paused queues sorted by queue name (ADR-0031)', () =>
+    inspectQueuesSortsPausedQueuesByName.pipe(Effect.provide(StorageLayer)),
   )
 
   it.effect('enqueueBatch returns positional results and deduplicates per name', () =>

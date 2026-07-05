@@ -52,6 +52,7 @@ today.
 | [ADR-0025](./ADR-0025-add-per-job-execution-timeouts.md)                   | Accepted | Add per-job execution timeouts                                     |                                          |
 | [ADR-0026](./ADR-0026-add-recurring-schedules.md)                          | Rejected | Recurring schedules stay in userland                               |                                          |
 | [ADR-0027](./ADR-0027-bound-priority-starvation.md)                        | Accepted | Bound priority starvation with a max-wait override                 |                                          |
-| [ADR-0028](./ADR-0028-pause-and-resume-queues.md)                          | Accepted | Pause and resume queues                                            |                                          |
+| [ADR-0028](./ADR-0028-pause-and-resume-queues.md)                          | Accepted | Pause and resume queues                                            | 0031                                     |
 | [ADR-0029](./ADR-0029-add-postgres-admin-inspection-effects.md)            | Accepted | Add PostgreSQL admin inspection effects                            |                                          |
 | [ADR-0030](./ADR-0030-expose-handler-execution-identity.md)                | Accepted | Expose handler execution identity                                  |                                          |
+| [ADR-0031](./ADR-0031-name-addressed-operator-surface.md)                  | Accepted | Name-addressed operator surface                                    |                                          |

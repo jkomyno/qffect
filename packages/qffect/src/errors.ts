@@ -28,6 +28,15 @@ export class UnknownQueueError extends Schema.TaggedErrorClass<UnknownQueueError
   }
 }
 
+/** Raised when name-addressed operator calls target a queue with no storage trace. */
+export class UnknownQueueNameError extends Schema.TaggedErrorClass<UnknownQueueNameError>()('UnknownQueueNameError', {
+  queueName: Schema.String,
+}) {
+  override get message(): string {
+    return `Unknown queue name ${this.queueName}`
+  }
+}
+
 /**
  * Raised when a handler exceeds its declared execution timeout (ADR-0025).
  * Not a `QffectWorkerError`: it never reaches the worker stream's error
@@ -144,6 +153,9 @@ export type QffectInspectionError = InvalidInspectionOptionsError | QffectStorag
 
 /** Union of all typed errors that can surface from `Qffect.pauseQueue` / `Qffect.resumeQueue`. */
 export type QffectQueueControlError = InvalidDefinitionError | QffectStorageError | UnknownQueueError
+
+/** Union of all typed errors that can surface from name-addressed operator controls. */
+export type QffectQueueOperationError = QffectStorageError | UnknownQueueNameError
 
 /** Union of all typed errors that can surface from the job worker. */
 export type QffectWorkerError =

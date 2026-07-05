@@ -8,10 +8,12 @@ export {
   JobTimeoutError,
   QffectStorageError,
   UnknownJobError,
+  UnknownQueueNameError,
   UnknownQueueError,
   type QffectEnqueueError,
   type QffectInspectionError,
   type QffectQueueControlError,
+  type QffectQueueOperationError,
   type QffectWorkerError,
 } from './errors'
 export { QffectIdGenerator, type JobId, type MakeJobId } from './id-generator'
@@ -30,6 +32,7 @@ export {
   QffectRunningJobsGauge,
   QffectSnapshotJobsGauge,
 } from './metrics'
+export { inspectQueues, pauseQueue, resumeQueue, type QueueOperationOptions } from './operate'
 export {
   defineBatchHandler,
   defineHandler,
@@ -105,6 +108,7 @@ export {
   type QffectStorageService,
   type QueueClaimPolicy,
   type QueueJobSnapshot,
+  type PausedQueueSnapshot,
   type QueueSnapshotBaseCounts,
   type QueueSnapshot,
   type QueueSnapshotCounts,

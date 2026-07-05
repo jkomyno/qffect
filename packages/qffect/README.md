@@ -244,7 +244,7 @@ Interrupting a worker never strands claims: the running job is interruptible, bu
 
 ## Queue inspection and progress
 
-`inspectQueues` reads a storage-backed snapshot, grouped by queue and job name. It reports queued counts split into `due` and `delayed`, running counts split into `activeRunning` and `expiredRunning`, terminal counts, `backlog`, `nextRunAt`, `oldestQueuedAt`, and the running records' latest progress payloads. The snapshot also carries `pausedQueues`, the paused queues within the inspected selection (see below). Because it reads storage, the counts are cross-worker; `runWorker` may keep draining events while a separate fiber samples snapshots:
+`inspectQueues` reads a storage-backed snapshot, grouped by queue and job name. It reports queued counts split into `due` and `delayed`, running counts split into `activeRunning` and `expiredRunning`, terminal counts, `backlog`, `nextRunAt`, `oldestQueuedAt`, and the running records' latest progress payloads. The snapshot also carries `pausedQueues`, the paused queues within the inspected selection with the timestamp at which each pause took effect (see below). Because it reads storage, the counts are cross-worker; `runWorker` may keep draining events while a separate fiber samples snapshots:
 
 ```ts
 const snapshot = yield * qffect.inspectQueues()
@@ -271,9 +271,38 @@ const SendEmailHandler = defineHandler(SendEmail, ({ ctx }) =>
 )
 ```
 
-## Pausing and resuming queues
+## Operating a queue
 
 `pauseQueue` quarantines a single queue across the whole fleet; `resumeQueue` lifts it. Paused state is durable and shared — it survives restarts and applies to every worker in every process — so it is the lever for draining a misbehaving downstream, holding a queue through a migration, or stopping a poison workload while the rest of the system keeps running.
+
+Operator tools do not need the application's queue definitions or a running
+worker registry. The main `qffect` entrypoint exports name-addressed functions
+that read only the storage service:
+
+```ts
+import { Effect, Redacted } from 'effect'
+import { inspectQueues, pauseQueue, resumeQueue } from 'qffect'
+import { QffectStoragePostgres } from 'qffect/postgres'
+
+const Storage = QffectStoragePostgres.layerUrl(Redacted.make('postgres://qffect:qffect@localhost:5432/app'))
+
+await Effect.runPromise(pauseQueue('email').pipe(Effect.provide(Storage)))
+const snapshot = await Effect.runPromise(inspectQueues({ queueNames: ['email'] }).pipe(Effect.provide(Storage)))
+await Effect.runPromise(resumeQueue('email').pipe(Effect.provide(Storage)))
+```
+
+By-name calls validate that the queue is known to storage: a queue is known when
+it has job records or an existing paused row. Unknown names fail with
+`UnknownQueueNameError`. Pass `{ allowUnknown: true }` when you deliberately
+want to pre-pause a queue that has no storage trace yet, such as before the
+deploy that starts producing it; blank names are still rejected.
+
+`pausedQueues` is sorted by queue name and reports `{ queueName, pausedAt }`.
+Re-pausing an already-paused queue preserves the original `pausedAt`; resuming
+and pausing again records a fresh timestamp.
+
+Application code that already has the queue definitions can keep using the
+registry-scoped service methods:
 
 ```ts
 yield * qffect.pauseQueue(EmailQueue)
@@ -289,7 +318,22 @@ Pause governs admission, not execution. While a queue is paused:
 - the queue's expired-lease records are not recovered until resume, since recovery is a form of claiming;
 - terminal-retention pruning is unaffected — terminal records are never claimed.
 
-Both methods validate the queue against the registry (an unregistered queue fails with `UnknownQueueError`, and a same-name queue object that is not the registered contract fails with `InvalidDefinitionError`) and are idempotent: pausing a paused queue and resuming an active one both succeed as no-ops. There is no auto-resume — a queue stays paused until something resumes it — and the state is observable through `inspectQueues` / `streamQueueSnapshots` as `pausedQueues`, including a fully drained queue that has no job groups. Enforcement lives in the claim itself, so a queue paused by any process takes effect on the very next claim of every worker, with no worker-side cache to invalidate.
+The service methods validate the queue against the registry (an unregistered
+queue fails with `UnknownQueueError`, and a same-name queue object that is not
+the registered contract fails with `InvalidDefinitionError`) and are
+idempotent: pausing a paused queue and resuming an active one both succeed as
+no-ops. There is no auto-resume — a queue stays paused until something resumes
+it — and the state is observable through `inspectQueues` /
+`streamQueueSnapshots`, including a fully drained queue that has no job groups.
+Enforcement lives in the claim itself, so a queue paused by any process takes
+effect on the very next claim of every worker, with no worker-side cache to
+invalidate.
+
+PostgreSQL deployments also get adapter-specific operator effects under
+`qffect/postgres`: `inspectJobs`, `inspectSchemaStatus`, `inspectThroughput`,
+`replayTerminalJob`, and `deleteTerminalJob`. Keep those under the PostgreSQL
+subpath; the main entrypoint only exposes adapter-agnostic queue controls and
+snapshots.
 
 ## Retries
 
@@ -544,11 +588,13 @@ All expected failures are `Schema.TaggedErrorClass` errors with typed fields:
 - `InvalidInspectionOptionsError`: queue inspection stream options are malformed, such as a non-positive or invalid snapshot interval. Surfaces before the first snapshot read.
 - `EnqueueInputError`: enqueue input failed Schema validation; `issues` lists every field-level issue.
 - `UnknownJobError` / `UnknownQueueError`: a name with no registered definition.
+- `UnknownQueueNameError`: a name-addressed operator call targeted a queue with no storage trace, or an empty queue name.
 - `QffectStorageError`: a storage adapter operation failed; `operation` names the failed method.
 
 `Qffect.enqueue` fails with `QffectEnqueueError`; `Qffect.streamQueueSnapshots`
 fails with `QffectInspectionError`; `Qffect.pauseQueue` / `Qffect.resumeQueue`
-fail with `QffectQueueControlError`; the worker stream fails with
+fail with `QffectQueueControlError`; top-level `pauseQueue` / `resumeQueue`
+fail with `QffectQueueOperationError`; the worker stream fails with
 `QffectWorkerError`. Each union is exported alongside the classes above.
 
 ### Worker Storage Failures
