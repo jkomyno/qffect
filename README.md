@@ -77,8 +77,9 @@ retention, inspection, and queue control.
 - **Streaming observability.** Workers emit typed lifecycle events, and
   `inspectQueues` / `streamQueueSnapshots` expose storage-backed queue progress
   across workers.
-- **Queue control.** `pauseQueue` and `resumeQueue` gate future claims while
-  running work keeps heartbeating and settling.
+- **Queue control.** `pauseQueue`, `resumeQueue`, and `inspectQueues` can
+  operate by queue name with only a storage layer, while registry-scoped service
+  methods remain available for application code.
 - **Swappable storage.** Use `qffect/memory` for tests and local demos, then
   swap to `qffect/postgres` without changing job contracts or handlers.
 - **ESM-only package shape.** The package exposes `qffect`, `qffect/memory`,
@@ -177,7 +178,7 @@ const AppLayer = Qffect.layer({
 ## Documentation
 
 - [Package manual](./packages/qffect/README.md) covers the full API: batch
-  handlers, worker events, inspection, pause/resume, retries, idempotency,
+  handlers, worker events, inspection, queue operation, retries, idempotency,
   priorities, retention, configuration, errors, storage adapters, and
   migrations.
 - [Comparison](./COMPARISON.md) compares qffect with other TypeScript queue
