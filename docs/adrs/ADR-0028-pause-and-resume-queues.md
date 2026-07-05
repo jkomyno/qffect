@@ -1,7 +1,7 @@
 # ADR-0028: Pause and resume queues
 
 - Date: 2026-06-14
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0031](./ADR-0031-name-addressed-operator-surface.md) (operator controls can address queues by name, snapshots expose `pausedAt`, and repeated pause preserves the original timestamp)
 
 ## Context
 
