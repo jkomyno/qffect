@@ -3,7 +3,10 @@ import { DateTime, Effect, Layer, ManagedRuntime, Redacted } from 'effect'
 import {
   Qffect,
   QffectStorage,
+  UnknownQueueNameError,
   defineQueue,
+  pauseQueue as pauseQffectQueue,
+  resumeQueue as resumeQffectQueue,
   type PruneStorageResult,
   type QueueDefinition,
   type QueueSnapshot,
@@ -307,11 +310,12 @@ export const snapshotFromQueueSnapshot = (
   },
 ): DashboardSnapshot => {
   const inspectedAt = iso(snapshot.inspectedAt)
+  const pausedQueues = snapshot.pausedQueues.map((queue) => queue.queueName)
   const queueGroups: DashboardQueueGroup[] = snapshot.groups.map((group) => ({
     id: `${group.queueName}\0${group.jobName}`,
     queueName: group.queueName,
     jobName: group.jobName,
-    paused: snapshot.pausedQueues.includes(group.queueName),
+    paused: pausedQueues.includes(group.queueName),
     counts: countsFromQueueSnapshot(group.counts),
     nextRunAt: group.nextRunAt === undefined ? undefined : iso(group.nextRunAt),
     oldestQueuedAt: group.oldestQueuedAt === undefined ? undefined : iso(group.oldestQueuedAt),
@@ -358,7 +362,7 @@ export const snapshotFromQueueSnapshot = (
         }),
     notes: [
       'PostgreSQL mode reads qffect-owned queue snapshots through the public storage service.',
-      'Pause and resume use the Qffect queue-control runtime path; running jobs continue to settle.',
+      'Pause and resume use qffect name-addressed queue operations; running jobs continue to settle.',
       'Retained job rows, replay, terminal deletion, and schema status are read through qffect/postgres admin effects.',
       ...(options.jobsTruncated === true
         ? [
@@ -371,7 +375,7 @@ export const snapshotFromQueueSnapshot = (
   return {
     inspectedAt,
     totals: countsFromQueueSnapshot(snapshot.totals),
-    pausedQueues: snapshot.pausedQueues,
+    pausedQueues,
     queueGroups,
     jobs,
     failureGroups: makeFailureGroupsFromJobs(jobs),
@@ -558,7 +562,12 @@ const readPostgresSnapshot = async (prune?: PruneStorageResult): Promise<Dashboa
 }
 
 const queueNamesFromSnapshot = (snapshot: QueueSnapshot): readonly string[] =>
-  [...new Set([...snapshot.groups.map((group) => group.queueName), ...snapshot.pausedQueues])].toSorted()
+  [
+    ...new Set([
+      ...snapshot.groups.map((group) => group.queueName),
+      ...snapshot.pausedQueues.map((queue) => queue.queueName),
+    ]),
+  ].toSorted()
 
 const queueDefinitionsFromSnapshot = (
   snapshot: QueueSnapshot,
@@ -602,24 +611,19 @@ export const makePostgresSourceForTest = (
     }
     return runStorage(
       Effect.gen(function* () {
-        const storage = yield* QffectStorage
-        const now = yield* DateTime.now
-        const snapshot = yield* storage.inspectQueues({ now })
-        const queueNames = queueNamesFromSnapshot(snapshot)
-        if (!queueNames.includes(queueName)) {
-          return yield* withPostgresControlSnapshot(readControlSnapshot, {
-            ok: false,
-            message: `Queue "${queueName}" is not known to this PostgreSQL source.`,
-          })
-        }
-        const queue = defineQueue({ name: queueName, concurrency: 1 })
         const result = yield* Effect.gen(function* () {
-          const qffect = yield* Qffect
-          yield* qffect.pauseQueue(queue)
+          yield* pauseQffectQueue(queueName)
           return { ok: true, message: `Paused ${queueName}. Running jobs continue to settle.` }
         }).pipe(
-          Effect.provide(qffectLayerForQueues(storage, queueDefinitionsFromSnapshot(snapshot, queue))),
-          Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ok: false,
+              message:
+                error instanceof UnknownQueueNameError
+                  ? `Queue "${queueName}" is not known to this PostgreSQL source.`
+                  : errorMessage(error),
+            }),
+          ),
         )
         return yield* withPostgresControlSnapshot(readControlSnapshot, result)
       }),
@@ -632,24 +636,19 @@ export const makePostgresSourceForTest = (
     }
     return runStorage(
       Effect.gen(function* () {
-        const storage = yield* QffectStorage
-        const now = yield* DateTime.now
-        const snapshot = yield* storage.inspectQueues({ now })
-        const queueNames = queueNamesFromSnapshot(snapshot)
-        if (!queueNames.includes(queueName)) {
-          return yield* withPostgresControlSnapshot(readControlSnapshot, {
-            ok: false,
-            message: `Queue "${queueName}" is not known to this PostgreSQL source.`,
-          })
-        }
-        const queue = defineQueue({ name: queueName, concurrency: 1 })
         const result = yield* Effect.gen(function* () {
-          const qffect = yield* Qffect
-          yield* qffect.resumeQueue(queue)
+          yield* resumeQffectQueue(queueName)
           return { ok: true, message: `Resumed ${queueName}. New due claims are eligible again.` }
         }).pipe(
-          Effect.provide(qffectLayerForQueues(storage, queueDefinitionsFromSnapshot(snapshot, queue))),
-          Effect.catch((error) => Effect.succeed({ ok: false, message: errorMessage(error) })),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ok: false,
+              message:
+                error instanceof UnknownQueueNameError
+                  ? `Queue "${queueName}" is not known to this PostgreSQL source.`
+                  : errorMessage(error),
+            }),
+          ),
         )
         return yield* withPostgresControlSnapshot(readControlSnapshot, result)
       }),

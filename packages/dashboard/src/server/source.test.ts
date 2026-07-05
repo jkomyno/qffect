@@ -182,8 +182,9 @@ describe('dashboard source policy', () => {
     // Leave env in demo mode to open the server-side guard; postgres mode can
     // never write, and this test exercises postgres control plumbing directly.
     const snapshot = postgresFixture()
+    const controlWrites: string[] = []
     const source = makePostgresSourceForTest(
-      runWithFixtureEffects(snapshot),
+      runWithFixtureEffects(snapshot, controlWrites),
       async () => snapshot,
       fixtureAdminEffects,
       () => Effect.succeed(snapshot),
@@ -210,12 +211,14 @@ describe('dashboard source policy', () => {
     expect(pruned.ok).toBe(true)
     expect(pruned.message).toContain('Pruned 2 completed and 3 failed records')
     expect(pruned.snapshot).toBe(snapshot)
+    expect(controlWrites).toEqual(['pause:email', 'resume:email'])
   })
 
   it('rejects unknown Postgres queue pause and resume controls without throwing', async () => {
     const snapshot = postgresFixture()
+    const controlWrites: string[] = []
     const source = makePostgresSourceForTest(
-      runWithFixtureEffects(snapshot),
+      runWithFixtureEffects(snapshot, controlWrites),
       async () => snapshot,
       fixtureAdminEffects,
       () => Effect.succeed(snapshot),
@@ -230,6 +233,7 @@ describe('dashboard source policy', () => {
     expect(resumed.ok).toBe(false)
     expect(resumed.message).toContain('is not known')
     expect(resumed.snapshot).toBe(snapshot)
+    expect(controlWrites).toEqual([])
   })
 })
 
@@ -245,6 +249,12 @@ const postgresFixture = (): DashboardSnapshot => ({
   ),
   pausedQueues: ['email'],
 })
+
+const pausedQueueEntries = (snapshot: DashboardSnapshot) =>
+  snapshot.pausedQueues.map((queueName) => ({
+    queueName,
+    pausedAt: DateTime.makeUnsafe(snapshot.inspectedAt),
+  }))
 
 const readOnlyFixture = (): DashboardSnapshot => ({
   ...postgresFixture(),
@@ -276,7 +286,7 @@ const fixtureAdminEffects = {
 }
 
 const runWithFixtureEffects =
-  (snapshot: DashboardSnapshot) =>
+  (snapshot: DashboardSnapshot, controlWrites: string[] = []) =>
   <A, E>(effect: Effect.Effect<A, E, QffectStorage | Pg.PgClient>): Promise<A> => {
     const storage = QffectStorage.of({
       enqueueBatch: () => Effect.succeed([{ jobId: 'fixture', outcome: 'enqueued' }]),
@@ -289,8 +299,11 @@ const runWithFixtureEffects =
       release: () => Effect.succeed('stale'),
       pruneTerminalRecords: () => Effect.succeed({ deletedCompleted: 2, deletedFailed: 3 }),
       inspectQueues: () =>
-        Effect.succeed(makeQueueSnapshot(DateTime.makeUnsafe(snapshot.inspectedAt), [], snapshot.pausedQueues)),
-      setQueuePaused: () => Effect.void,
+        Effect.succeed(makeQueueSnapshot(DateTime.makeUnsafe(snapshot.inspectedAt), [], pausedQueueEntries(snapshot))),
+      setQueuePaused: (request) =>
+        Effect.sync(() => {
+          controlWrites.push(`${request.paused ? 'pause' : 'resume'}:${request.queueName}`)
+        }),
     })
 
     const provided = effect.pipe(
