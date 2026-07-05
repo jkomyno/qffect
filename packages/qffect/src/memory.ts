@@ -584,9 +584,9 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           // inspected queue selection only (ADR-0028). A paused queue is
           // reported even with no job group, so a fully drained paused queue
           // still surfaces; `jobNames` never narrows it.
-          const pausedInSelection = [...pausedQueues.keys()].filter(
-            (name) => queueNames === undefined || queueNames.has(name),
-          )
+          const pausedInSelection = [...pausedQueues]
+            .filter(([name]) => queueNames === undefined || queueNames.has(name))
+            .map(([queueName, pausedAt]) => ({ queueName, pausedAt }))
 
           return makeQueueSnapshot(
             request.now,
@@ -607,7 +607,9 @@ export const QffectStorageMemory: Layer.Layer<QffectStorage> = Layer.effect(
           // The single write path for paused state, idempotent by construction:
           // setting an already-set value is a no-op on the map (ADR-0028).
           if (request.paused) {
-            pausedQueues.set(request.queueName, request.now)
+            if (!pausedQueues.has(request.queueName)) {
+              pausedQueues.set(request.queueName, request.now)
+            }
           } else {
             pausedQueues.delete(request.queueName)
           }

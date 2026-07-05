@@ -232,12 +232,17 @@ export interface QueueSnapshot {
   readonly groups: readonly QueueJobSnapshot[]
   readonly totals: QueueSnapshotCounts
   /**
-   * The paused queues within the inspected selection (ADR-0028), sorted by
-   * name. A queue-level field, not a flag on each job group, so a paused queue
-   * that has fully drained — no queued or running records, hence no group —
-   * still reports as paused.
+   * The paused queues within the inspected selection (ADR-0028, ADR-0031),
+   * sorted by name. A queue-level field, not a flag on each job group, so a
+   * paused queue that has fully drained — no queued or running records, hence
+   * no group — still reports as paused.
    */
-  readonly pausedQueues: readonly string[]
+  readonly pausedQueues: readonly PausedQueueSnapshot[]
+}
+
+export interface PausedQueueSnapshot {
+  readonly queueName: string
+  readonly pausedAt: DateTime.Utc
 }
 
 type MutableQueueSnapshotCounts = {
@@ -282,10 +287,15 @@ const queueSnapshotGroupByCodeUnitNames: Order.Order<QueueJobSnapshot> = Order.c
   Order.mapInput(Order.String, (group: QueueJobSnapshot) => group.jobName),
 )
 
+const pausedQueueSnapshotByCodeUnitName: Order.Order<PausedQueueSnapshot> = Order.mapInput(
+  Order.String,
+  (queue: PausedQueueSnapshot) => queue.queueName,
+)
+
 export const makeQueueSnapshot = (
   inspectedAt: DateTime.Utc,
   groups: readonly QueueJobSnapshot[],
-  pausedQueues: readonly string[] = [],
+  pausedQueues: readonly PausedQueueSnapshot[] = [],
 ): QueueSnapshot => {
   const totals = emptyMutableQueueSnapshotCounts()
   for (const group of groups) {
@@ -295,7 +305,7 @@ export const makeQueueSnapshot = (
     inspectedAt,
     groups: [...groups].toSorted(queueSnapshotGroupByCodeUnitNames),
     totals,
-    pausedQueues: [...pausedQueues].toSorted(Order.String),
+    pausedQueues: [...pausedQueues].toSorted(pausedQueueSnapshotByCodeUnitName),
   }
 }
 

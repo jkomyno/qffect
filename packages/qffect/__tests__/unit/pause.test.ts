@@ -5,11 +5,13 @@ import { InvalidDefinitionError, Qffect, UnknownQueueError, defineQueue } from '
 import { QffectStorageMemory } from 'src/memory'
 import {
   inspectQueuesReportsPausedQueues,
+  inspectQueuesSortsPausedQueuesByName,
   pausedQueueAdmitsNothingWhileActiveQueuesClaim,
   pausedQueueDefersExpiredLeaseRecovery,
   pausedQueueExcludedFromAgedAndPriorityPhases,
   pausedQueueSettlesInflightWork,
   pausedQueueStillPrunesTerminalRecords,
+  repausingPausedQueuePreservesPausedAt,
 } from '../pause-contract'
 
 const EmailQueue = defineQueue({ name: 'pause-email', concurrency: 5 })
@@ -47,6 +49,14 @@ describe('Qffect queue pause storage contract (ADR-0028)', () => {
   it.effect('inspectQueues reports a paused queue, including a fully drained one with no job groups', () =>
     inspectQueuesReportsPausedQueues.pipe(Effect.provide(QffectStorageMemory)),
   )
+
+  it.effect('re-pausing an already-paused queue preserves the original pausedAt timestamp', () =>
+    repausingPausedQueuePreservesPausedAt.pipe(Effect.provide(QffectStorageMemory)),
+  )
+
+  it.effect('reports paused queues sorted by queue name', () =>
+    inspectQueuesSortsPausedQueuesByName.pipe(Effect.provide(QffectStorageMemory)),
+  )
 })
 
 describe('Qffect.pauseQueue / Qffect.resumeQueue (ADR-0028)', () => {
@@ -57,7 +67,10 @@ describe('Qffect.pauseQueue / Qffect.resumeQueue (ADR-0028)', () => {
       // Pausing an already-paused queue succeeds as a no-op.
       yield* qffect.pauseQueue(EmailQueue)
       const paused = yield* qffect.inspectQueues()
-      assert.deepStrictEqual(paused.pausedQueues, [EmailQueue.name])
+      assert.deepStrictEqual(
+        paused.pausedQueues.map((queue) => queue.queueName),
+        [EmailQueue.name],
+      )
 
       yield* qffect.resumeQueue(EmailQueue)
       // Resuming an already-active queue succeeds as a no-op.
@@ -100,7 +113,7 @@ describe('Qffect.pauseQueue / Qffect.resumeQueue (ADR-0028)', () => {
         Effect.gen(function* () {
           const snapshot = yield* qffect.inspectQueues()
           assert.deepStrictEqual(
-            snapshot.pausedQueues,
+            snapshot.pausedQueues.map((queue) => queue.queueName),
             [...expected].toSorted((left, right) => left.localeCompare(right)),
           )
         })

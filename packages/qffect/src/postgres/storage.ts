@@ -871,7 +871,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
             // claim enforces, so a fully drained paused queue with no job
             // group still reports. The `jobNames` selector never narrows it.
             const pausedRows = yield* tx
-              .select({ queueName: qffectQueues.queueName })
+              .select({ queueName: qffectQueues.queueName, pausedAt: qffectQueues.pausedAt })
               .from(qffectQueues)
               .where(pausedQueuesWhere(request))
 
@@ -920,7 +920,7 @@ export const makeStorage = Effect.fn('QffectStoragePostgres.makeStorage')(functi
       return makeQueueSnapshot(
         request.now,
         groups,
-        inspection.pausedRows.map((row) => row.queueName),
+        inspection.pausedRows.map((row) => ({ queueName: row.queueName, pausedAt: DateTime.makeUnsafe(row.pausedAt) })),
       )
     }),
 

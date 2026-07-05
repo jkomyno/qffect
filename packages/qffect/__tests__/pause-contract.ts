@@ -61,6 +61,14 @@ const claimFrom = (
 const ids = (records: ReadonlyArray<{ readonly jobId: string }>): readonly string[] =>
   records.map((record) => record.jobId).toSorted((left, right) => left.localeCompare(right))
 
+const pausedEntries = (
+  queues: ReadonlyArray<{ readonly queueName: string; readonly pausedAt: DateTime.Utc }>,
+): readonly { readonly queueName: string; readonly pausedAt: number }[] =>
+  queues.map((queue) => ({
+    queueName: queue.queueName,
+    pausedAt: DateTime.toEpochMillis(queue.pausedAt),
+  }))
+
 const expiredFailure: JobFailure = { kind: 'expected', message: 'pause contract failure', error: { _tag: 'PauseTest' } }
 
 /**
@@ -274,6 +282,47 @@ export const pausedQueueExcludedFromAgedAndPriorityPhases = Effect.gen(function*
 })
 
 /**
+ * Pausing is an idempotent no-op while the queue is already paused
+ * (ADR-0028, ADR-0031): re-pausing preserves the original `pausedAt`, while a
+ * resume followed by pause writes a fresh timestamp.
+ */
+export const repausingPausedQueuePreservesPausedAt = Effect.gen(function* () {
+  const storage = yield* QffectStorage
+  yield* storage.setQueuePaused({ queueName: pausedQueue, paused: true, now: minute(1) })
+  yield* storage.setQueuePaused({ queueName: pausedQueue, paused: true, now: minute(2) })
+
+  const afterRePause = yield* storage.inspectQueues({ now: minute(3), queueNames: [pausedQueue] })
+  assert.deepStrictEqual(pausedEntries(afterRePause.pausedQueues), [
+    { queueName: pausedQueue, pausedAt: DateTime.toEpochMillis(minute(1)) },
+  ])
+
+  yield* storage.setQueuePaused({ queueName: pausedQueue, paused: false, now: minute(4) })
+  yield* storage.setQueuePaused({ queueName: pausedQueue, paused: true, now: minute(5) })
+
+  const afterResumeAndPause = yield* storage.inspectQueues({ now: minute(6), queueNames: [pausedQueue] })
+  assert.deepStrictEqual(pausedEntries(afterResumeAndPause.pausedQueues), [
+    { queueName: pausedQueue, pausedAt: DateTime.toEpochMillis(minute(5)) },
+  ])
+})
+
+/**
+ * Paused queues are reported in queue-name code-unit order (ADR-0031), matching
+ * the rest of the snapshot ordering contract rather than adapter insertion
+ * order.
+ */
+export const inspectQueuesSortsPausedQueuesByName = Effect.gen(function* () {
+  const storage = yield* QffectStorage
+  yield* storage.setQueuePaused({ queueName: pausedQueue, paused: true, now: minute(1) })
+  yield* storage.setQueuePaused({ queueName: activeQueue, paused: true, now: minute(2) })
+
+  const snapshot = yield* storage.inspectQueues({ now: minute(3) })
+  assert.deepStrictEqual(pausedEntries(snapshot.pausedQueues), [
+    { queueName: activeQueue, pausedAt: DateTime.toEpochMillis(minute(2)) },
+    { queueName: pausedQueue, pausedAt: DateTime.toEpochMillis(minute(1)) },
+  ])
+})
+
+/**
  * The inspection half of the contract (ADR-0028): `inspectQueues` reports the
  * paused queues within the inspected selection in `pausedQueues`, including a
  * fully drained queue with no job group, and stops reporting one after resume.
@@ -285,7 +334,9 @@ export const inspectQueuesReportsPausedQueues = Effect.gen(function* () {
   yield* storage.setQueuePaused({ queueName: pausedQueue, paused: true, now: minute(1) })
 
   const selected = yield* storage.inspectQueues({ now: minute(2), queueNames: [pausedQueue, activeQueue] })
-  assert.deepStrictEqual(selected.pausedQueues, [pausedQueue])
+  assert.deepStrictEqual(pausedEntries(selected.pausedQueues), [
+    { queueName: pausedQueue, pausedAt: DateTime.toEpochMillis(minute(1)) },
+  ])
   // The paused queue produced no job group yet still reports as paused.
   assert.deepStrictEqual(
     selected.groups.map((group) => group.queueName),
@@ -294,11 +345,15 @@ export const inspectQueuesReportsPausedQueues = Effect.gen(function* () {
 
   // An inspection with no queue selector reports every paused queue.
   const unselected = yield* storage.inspectQueues({ now: minute(2) })
-  assert.deepStrictEqual(unselected.pausedQueues, [pausedQueue])
+  assert.deepStrictEqual(pausedEntries(unselected.pausedQueues), [
+    { queueName: pausedQueue, pausedAt: DateTime.toEpochMillis(minute(1)) },
+  ])
 
   // A `jobNames`-only selector never narrows the queue-level paused field.
   const byJob = yield* storage.inspectQueues({ now: minute(2), jobNames: [jobName] })
-  assert.deepStrictEqual(byJob.pausedQueues, [pausedQueue])
+  assert.deepStrictEqual(pausedEntries(byJob.pausedQueues), [
+    { queueName: pausedQueue, pausedAt: DateTime.toEpochMillis(minute(1)) },
+  ])
 
   // After resume the queue stops being reported.
   yield* storage.setQueuePaused({ queueName: pausedQueue, paused: false, now: minute(3) })
